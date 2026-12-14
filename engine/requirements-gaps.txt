@@ -1,0 +1,4 @@
+# `pip install --no-deps -r requirements-gaps.txt` 로 설치 (의존성은 requirements.txt 에 이미 있음).
+# resampy 버전 핀이 basic-pitch 와 충돌해서 분리함.
+piano-transcription-inference @ git+https://github.com/xavriley/piano_transcription_inference.git
+hf-midi-transcription @ git+https://github.com/xavriley/hf_midi_transcription

@@ -1,0 +1,196 @@
+"""One song, start to finish: media file -> stems -> guitar tab -> fingering -> score / ensemble -> PDF.
+
+This is the glue the Modal server (modal_app.py) calls. It only orchestrates; the musical work lives in
+fingering.py, melody.py, score.py and ensemble.py. Every stage reports progress through an optional callback
+so the web UI can show a progress bar.
+
+    run(src, workdir, arrangement="score", instrument="guitar", level="easy", title="...", device="cuda")
+
+arrangement: "score" (총보) | "duet" | "trio" | "quartet"
+level:       "faithful" (원곡 충실) | "easy" (쉬운 버전)
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).parent))  # score.py / ensemble.py import each other as top-level modules
+
+AUDIO_EXT = {".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aiff"}
+VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv"}
+STEMS = ("vocals", "guitar", "bass", "drums")
+PARTS = {"duet": 2, "trio": 3, "quartet": 4}
+
+STAGES = ("uploaded", "extracting", "separating", "transcribing", "arranging", "rendering", "done")
+# rough share of total time per stage, for the progress bar (sums to 100)
+STAGE_PROGRESS = {"uploaded": 0, "extracting": 3, "separating": 10, "transcribing": 45, "arranging": 80,
+                  "rendering": 90, "done": 100}
+
+Progress = Callable[[str, int, str], None]
+
+
+def _noop(stage: str, progress: int, message: str) -> None:
+    pass
+
+
+def _sh(cmd: list[str], env: dict | None = None, timeout: int = 1800) -> str:
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env={**os.environ, **(env or {})})
+    if p.returncode != 0:
+        raise RuntimeError(f"{cmd[0]} failed ({p.returncode}):\n{p.stderr[-4000:]}")
+    return p.stdout
+
+
+# ---------- stages ---------------------------------------------------------------------------------------------
+def extract_audio(src: Path, dst_wav: Path) -> Path:
+    """Any audio or video file -> 44.1 kHz stereo WAV (ffmpeg)."""
+    _sh(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-vn", "-ac", "2", "-ar", "44100",
+         "-acodec", "pcm_s16le", str(dst_wav)])
+    return dst_wav
+
+
+def duration_seconds(wav: Path) -> float:
+    out = _sh(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(wav)])
+    return float(out.strip() or 0)
+
+
+def separate(wav: Path, out_dir: Path, device: str) -> Path:
+    """Demucs htdemucs_6s -> out_dir/{vocals,guitar,bass,drums,other,piano}.wav"""
+    tmp = out_dir / "_demucs"
+    _sh([sys.executable, "-m", "demucs", "-n", "htdemucs_6s", "-d", device, "-o", str(tmp), str(wav)])
+    produced = next(tmp.glob("htdemucs_6s/*"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for f in produced.glob("*.wav"):
+        shutil.move(str(f), out_dir / f.name)
+    shutil.rmtree(tmp, ignore_errors=True)
+    missing = [s for s in STEMS if not (out_dir / f"{s}.wav").exists()]
+    if missing:
+        raise RuntimeError(f"Demucs did not produce stems: {missing}")
+    return out_dir
+
+
+def transcribe_guitar(guitar_wav: Path, out_dir: Path, device: str) -> Path:
+    """Guitab -> out_dir/guitar.gp5 (tab on Beat This! beat grid)."""
+    _sh(["guitab", "--audio", str(guitar_wav), "--out_dir", str(out_dir), "--name", "guitar", "--device", device])
+    gp5 = out_dir / "guitar.gp5"
+    if not gp5.exists():
+        found = list(out_dir.glob("*.gp5"))
+        if not found:
+            raise RuntimeError("Guitab produced no .gp5 file")
+        gp5 = found[0]
+    return gp5
+
+
+def transcribe_guitar_gaps(guitar_wav: Path, out_mid: Path, device: str) -> Path | None:
+    """Second guitar model (hf_midi_transcription, called GAPS in the PRD). Used for consensus in stage 2;
+    for now it only runs when available and never blocks the pipeline."""
+    try:
+        _sh(["midi_transcription", str(guitar_wav), str(out_mid), "--instrument", "guitar", "--device", device])
+        return out_mid
+    except Exception as e:  # noqa: BLE001 — optional stage
+        print(f"[pipeline] GAPS skipped: {e}", file=sys.stderr)
+        return None
+
+
+def correct_fingering(gp5: Path, out_gp5: Path, level: str) -> dict:
+    import fingering
+    return fingering.correct(str(gp5), str(out_gp5), level)
+
+
+def arrange(stems: Path, gp5: Path, out_base: Path, arrangement: str, instrument: str, level: str, title: str) -> dict:
+    if arrangement == "score":
+        from score import build_score
+        return build_score(stems, str(gp5), out_base, title)
+    from ensemble import build_ensemble
+    return build_ensemble(stems, str(gp5), out_base, PARTS[arrangement], instrument, level, title)
+
+
+def render_pdf(musicxml: Path, pdf: Path) -> Path:
+    """MuseScore 3 CLI, headless."""
+    _sh(["mscore3", "-o", str(pdf), str(musicxml)], env={"QT_QPA_PLATFORM": "offscreen"}, timeout=600)
+    return pdf
+
+
+def render_tab_pdf(gp5: Path, pdf: Path) -> Path | None:
+    """TAB PDF straight from the fingering-corrected .gp5 (MuseScore 3 imports Guitar Pro files)."""
+    try:
+        _sh(["mscore3", "-o", str(pdf), str(gp5)], env={"QT_QPA_PLATFORM": "offscreen"}, timeout=600)
+        return pdf
+    except Exception as e:  # noqa: BLE001 — optional output
+        print(f"[pipeline] TAB PDF skipped: {e}", file=sys.stderr)
+        return None
+
+
+# ---------- whole run -----------------------------------------------------------------------------------------
+def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instrument: str = "guitar",
+        level: str = "easy", title: str = "소리악보", device: str = "cuda", progress: Progress = _noop) -> dict:
+    """Returns {"files": {name: path}, "summary": {...}, "timings": {stage: seconds}}."""
+    if arrangement not in ("score", *PARTS):
+        raise ValueError(f"arrangement must be one of score/duet/trio/quartet, got {arrangement}")
+    if level not in ("faithful", "easy"):
+        raise ValueError(f"level must be faithful or easy, got {level}")
+    src, work = Path(src), Path(workdir)
+    work.mkdir(parents=True, exist_ok=True)
+    stems, tab, out = work / "stems", work / "tab", work / "out"
+    for d in (stems, tab, out):
+        d.mkdir(exist_ok=True)
+    timings: dict[str, float] = {}
+
+    def stage(name: str, msg: str):
+        progress(name, STAGE_PROGRESS[name], msg)
+        timings[name] = time.time()
+
+    stage("extracting", "소리 추출")
+    wav = extract_audio(src, work / "input.wav")
+
+    stage("separating", "악기 분리 (Demucs)")
+    separate(wav, stems, device)
+
+    stage("transcribing", "기타 채보 (Guitab)")
+    raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device)
+    transcribe_guitar_gaps(stems / "guitar.wav", tab / "guitar_gaps.mid", device)
+    fixed_gp5 = tab / f"guitar_{level}.gp5"
+    fing = correct_fingering(raw_gp5, fixed_gp5, level)
+
+    stage("arranging", "총보 만들기" if arrangement == "score" else f"{PARTS[arrangement]}중주 편곡")
+    base = out / "score"
+    summary = arrange(stems, fixed_gp5, base, arrangement, instrument, level, title)
+
+    stage("rendering", "PDF 만들기 (MuseScore)")
+    render_pdf(base.with_suffix(".musicxml"), base.with_suffix(".pdf"))
+    render_tab_pdf(fixed_gp5, out / "tab.pdf")
+    shutil.copy(fixed_gp5, out / "tab.gp5")
+
+    stage("done", "완료")
+    files = {"musicxml": base.with_suffix(".musicxml"), "midi": base.with_suffix(".mid"), "pdf": base.with_suffix(".pdf"),
+             "gp5": out / "tab.gp5"}
+    if (out / "tab.pdf").exists():
+        files["tab_pdf"] = out / "tab.pdf"
+
+    keys = list(timings)
+    secs = {k: round(timings[keys[i + 1]] - timings[k], 1) for i, k in enumerate(keys[:-1])}
+    return {"files": {k: str(v) for k, v in files.items()},
+            "summary": {**summary, "fingering": fing, "arrangement": arrangement, "instrument": instrument, "level": level},
+            "timings": secs}
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+
+    ap = argparse.ArgumentParser(description="로컬 실행: python engine/pipeline.py 곡.mp3 --out work/ --arrangement trio")
+    ap.add_argument("src")
+    ap.add_argument("--out", default="work")
+    ap.add_argument("--arrangement", choices=("score", "duet", "trio", "quartet"), default="score")
+    ap.add_argument("--instrument", choices=("guitar", "classical"), default="guitar")
+    ap.add_argument("--level", choices=("faithful", "easy"), default="easy")
+    ap.add_argument("--title", default=None)
+    ap.add_argument("--device", default="cuda")
+    a = ap.parse_args()
+    res = run(a.src, a.out, a.arrangement, a.instrument, a.level, a.title or Path(a.src).stem, a.device,
+              progress=lambda s, p, m: print(f"[{p:3d}%] {s}: {m}", flush=True))
+    print(json.dumps(res, ensure_ascii=False, indent=1))

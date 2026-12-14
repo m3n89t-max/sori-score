@@ -156,18 +156,13 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None)
     return part
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--stems", required=True)
-    ap.add_argument("--guitar_gp5", required=True)
-    ap.add_argument("--out", required=True, help="output path without extension")
-    ap.add_argument("--title", default="소리악보")
-    a = ap.parse_args()
-    stems, out = Path(a.stems), Path(a.out)
+def build_score(stems, guitar_gp5, out, title="소리악보") -> dict:
+    """Write <out>.musicxml and <out>.mid (full score: vocal, guitar, bass, drums) and return a summary."""
+    stems, out = Path(stems), Path(out)
 
     grid = make_grid(str(stems / "guitar.wav"), stems / "beat_grid.json")
     ts = f"{grid.num_beats}/4"
-    gtr = guitar_events(a.guitar_gp5, grid.tab_shift)
+    gtr = guitar_events(guitar_gp5, grid.tab_shift)
     import melody as mel
     raw, _ = mel.vocal_notes(str(stems / "vocals.wav"))
     voc = mel.to_line(mel.fix_octaves(raw)[0], grid)
@@ -187,7 +182,7 @@ def main():
         for p in ps:
             probe.insert(t / TPB, note.Note(p, quarterLength=max(l, GRID) / TPB))
     ks = probe.analyze("key")
-    md = metadata.Metadata(title=a.title)
+    md = metadata.Metadata(title=title)
     md.composer = "소리악보 자동 채보"
     score = stream.Score()
     score.insert(0, md)
@@ -210,9 +205,20 @@ def main():
         p.makeAccidentals(inPlace=True, overrideStatus=True, cautionaryNotImmediateRepeat=False)
     score.write("musicxml", fp=str(out.with_suffix(".musicxml")))
     score.write("midi", fp=str(out.with_suffix(".mid")))
-    print({"key": str(ks), "vocal_octave_shift": k, "tempo": grid.tempo, "time_signature": ts, "measures": end // measure,
-           "notes": {"vocal": len(voc), "guitar": sum(len(e[2]) for e in gtr), "bass": len(bas),
-                     "drums": sum(len(e[2]) for e in drm)}})
+    return {"key": str(ks), "vocal_octave_shift": k, "tempo": grid.tempo, "time_signature": ts,
+            "measures": end // measure,
+            "notes": {"vocal": len(voc), "guitar": sum(len(e[2]) for e in gtr), "bass": len(bas),
+                      "drums": sum(len(e[2]) for e in drm)}}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--stems", required=True)
+    ap.add_argument("--guitar_gp5", required=True)
+    ap.add_argument("--out", required=True, help="output path without extension")
+    ap.add_argument("--title", default="소리악보")
+    a = ap.parse_args()
+    print(build_score(a.stems, a.guitar_gp5, a.out, a.title))
 
 
 if __name__ == "__main__":

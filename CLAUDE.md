@@ -10,6 +10,8 @@
   - `score.py` 총보 생성 (보컬·기타·베이스·드럼 → MusicXML·MIDI)
   - `ensemble.py` 기타/클래식기타 2·3·4중주 편곡 (`--parts`, `--instrument`, `--level`)
   - `playability.py` 연주 난이도 점검, `compare_models.py` 채보 모델 비교, `run_yourmt3.py`
+  - `pipeline.py` 한 곡 처리 전체(ffmpeg→Demucs→Guitab→운지→악보→PDF), `modal_app.py` Modal 배포 정의
+  - `requirements.txt` 엔진 의존성 (Python 3.11, Linux)
 - `web/` — Next.js 화면 (아직 없음, 오늘 만들 것)
 - `docs/PRD.md` — 기획 문서
 
@@ -24,7 +26,11 @@ ffmpeg(동영상→소리) → Demucs htdemucs_6s(악기 분리) → Guitab(기�
 python engine/fingering.py guitar.gp5 fix_easy.gp5 --mode easy
 python engine/score.py --stems stems/ --guitar_gp5 fix_easy.gp5 --out 총보
 python engine/ensemble.py --stems stems/ --guitar_gp5 fix_easy.gp5 --parts 4 --instrument classical --level easy --out 4중주
+python engine/pipeline.py 곡.mp3 --out work/ --arrangement trio --level easy   # 한 곡 전체 (로컬, GPU 없으면 --device cpu)
+modal run engine/modal_app.py --audio 곡.mp3 --arrangement score --level easy   # Modal GPU에서 전체 실행 → out/
 ```
+
+이 PC(Windows)에는 Python이 없다. 엔진은 Linux(Modal)에서 돌리고, 로컬에서는 `modal` CLI만 쓴다.
 
 ## 규칙
 

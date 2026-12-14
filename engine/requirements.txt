@@ -1,0 +1,39 @@
+# 소리악보 채보 엔진 의존성 (Python 3.11, Linux)
+# engine/*.py 가 import 하는 패키지 + 파이프라인이 명령줄로 부르는 도구.
+# 모델 가중치는 여기 포함되지 않고 첫 실행(또는 Modal 이미지 빌드) 때 내려받는다.
+
+# 공통 수치·오디오
+numpy>=1.26,<2.0
+librosa>=0.10
+soundfile>=0.12
+pretty_midi>=0.2.10
+mir_eval>=0.7
+
+# 악보 생성 (score.py, ensemble.py)
+music21>=9.1
+pyguitarpro>=0.9
+
+# 악기 분리 (Demucs htdemucs_6s, Meta) — 가중치: dl.fbaipublicfiles.com
+torch>=2.4
+torchaudio>=2.4
+demucs>=4.0.1
+
+# 기타 채보 + Beat This! 박자 (Guitab, Python 3.11 필수) — 가중치: huggingface.co/danmor/guitab
+guitab @ git+https://github.com/DanieleMorotti/guitab
+
+# 보컬·베이스 채보 (Basic Pitch, Spotify) — 가중치는 패키지에 포함
+basic-pitch[onnx]>=0.4.0
+onnxruntime>=1.20
+
+# 기타 채보 합의용 (PRD에서 "GAPS"라 부르는 모델) — 가중치: huggingface.co/xavriley/midi-transcription-models
+# basic-pitch(resampy<0.4.3)와 piano-transcription-inference(resampy>=0.4.3)가 충돌하므로
+# 이 둘은 requirements-gaps.txt 로 `pip install --no-deps` 한다 (modal_app.py 참고). 아래는 그 둘의 실제 의존성.
+torchlibrosa>=0.1.0
+matplotlib>=3.7
+safetensors>=0.4
+
+# 변환 서버
+modal>=1.0
+fastapi>=0.110
+python-multipart>=0.0.9
+huggingface_hub>=0.23
