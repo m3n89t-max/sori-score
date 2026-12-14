@@ -159,7 +159,7 @@ function ScorePanel({
     <aside className={`${className} min-h-0 w-full flex-col border-line bg-paper/60 lg:w-[56%] lg:max-w-4xl lg:border-l xl:w-[60%]`}>
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-white/70 px-3 py-1.5 text-xs text-muted backdrop-blur">
         <span className="truncate">
-          🎼 악보 패널 · 보면서 왼쪽 대화로 고칠 수 있어요 (예: &quot;12마디 멜로디 두 번째 음을 라로&quot;)
+          🎼 보면서 왼쪽에 말하면 고쳐 드려요 — &quot;이 부분 쉽게&quot;, &quot;3마디 둘째 음을 솔로&quot;, &quot;반주를 피아노로&quot;
         </span>
         <button type="button" onClick={onClose} aria-label="악보 패널 닫기" className="hidden shrink-0 rounded px-2 py-1 hover:bg-line lg:block">
           ✕

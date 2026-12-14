@@ -645,8 +645,8 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
           </h1>
           <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-muted">
             {source
-              ? "예: 멜로디는 플루트, 반주는 피아노, 베이스는 첼로 — 몇 초면 새 악보가 나옵니다."
-              : "+ 버튼으로 음원·동영상을 올리면, 몇 가지를 여쭤본 뒤 악보로 만들어 드립니다. 코드가 적힌 악보 사진이나 PDF 를 같이 올리면 그 코드로 맞춰 드려요."}
+              ? "예: \"기타 둘이서 칠 거예요\", \"선율은 플루트, 반주는 피아노\" — 편곡은 제가 정해 드리고, 몇 초면 새 악보가 나옵니다."
+              : "+ 버튼으로 음원·동영상을 올리면 악보로 만들고, 원하는 악기 편성으로 편곡해 드립니다. 편곡을 몰라도 돼요 — \"기타 둘이서 칠 거예요\"처럼 말씀만 하시면 됩니다. 코드 악보 사진이나 PDF 를 같이 올리면 그 코드로 맞춰 드려요."}
           </p>
         </section>
       ) : (
