@@ -1,0 +1,4 @@
+# 로컬 환경 변수(로컬 Supabase 등)는 올리지 않는다 — 배포 값은 Vercel 환경 변수
+.env*
+node_modules
+.next

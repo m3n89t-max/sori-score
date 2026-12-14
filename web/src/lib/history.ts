@@ -4,8 +4,7 @@ import { useSyncExternalStore } from "react";
 import type { Arrangement, Level } from "./site";
 
 /**
- * 변환 기록 — 1단계는 로그인이 없으므로 브라우저 localStorage 에 둔다.
- * 3-2 에서 Supabase 로 옮길 때 이 모듈의 함수 시그니처만 유지하면 사이드바는 그대로 쓸 수 있다.
+ * 변환 기록 — 브라우저 localStorage 에 둔다 (작업 열쇠가 여기에만 있다). 삭제하면 변환 서버의 파일도 지운다.
  */
 export type HistoryItem = {
   jobId: string;
@@ -18,6 +17,7 @@ export type HistoryItem = {
   status: "running" | "done" | "error";
   description?: string; // 자유 편성이면 "멜로디 기타 · 반주 피아노"
   sourceJob?: string; // 다시 편곡한 작업이면 원본 작업
+  plan?: "full" | "member" | "preview"; // preview = 비회원 맛보기 (악보 앞부분만)
 };
 
 const KEY = "sori.history.v1";

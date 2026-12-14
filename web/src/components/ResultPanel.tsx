@@ -2,7 +2,10 @@
 
 import { useEffect, useMemo, useState } from "react";
 import ScoreViewer from "./ScoreViewer";
-import { fileUrl, type FileKind, type JobStatus } from "@/lib/api";
+import { fileUrl, unlockJob, type FileKind, type JobStatus } from "@/lib/api";
+import { refreshProfile, useAuth } from "@/lib/auth";
+import { history } from "@/lib/history";
+import { LoginButtons } from "./AccountBox";
 import { extractPart, listParts, prepareForVerovio } from "@/lib/musicxml";
 
 type Props = { apiUrl: string; jobId: string; accessKey: string; status: JobStatus };
@@ -21,6 +24,8 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
   const [xml, setXml] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [part, setPart] = useState<string>("all");
+  const [unlocked, setUnlocked] = useState(false);
+  const preview = status.plan === "preview" && !unlocked;
 
   useEffect(() => {
     let alive = true;
@@ -31,7 +36,7 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
     return () => {
       alive = false;
     };
-  }, [apiUrl, jobId, accessKey]);
+  }, [apiUrl, jobId, accessKey, unlocked]);
 
   const parts = useMemo(() => (xml ? listParts(xml) : []), [xml]);
   const shown = useMemo(
@@ -72,13 +77,25 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
       {err ? (
         <p className="text-sm text-red-600">{err}</p>
       ) : shown ? (
-        <ScoreViewer xml={shown} />
+        <ScoreViewer xml={shown} playable={!preview} />
       ) : (
         <p className="py-6 text-center text-sm text-muted">악보 파일을 받는 중…</p>
       )}
 
+      {preview && (
+        <UnlockBox
+          jobId={jobId}
+          title={status.title}
+          measures={status.preview_measures ?? 8}
+          onUnlocked={() => {
+            history.update(jobId, { plan: "member" });
+            setUnlocked(true);
+          }}
+        />
+      )}
+
       {/* 내려받기 */}
-      <div>
+      {!preview && <div>
         <div className="mb-1.5 text-xs font-medium text-muted">내려받기</div>
         <div className="flex flex-wrap gap-2">
           {DOWNLOADS.filter((d) => d.kind in files).map((d) => (
@@ -94,19 +111,7 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
           ))}
         </div>
         <p className="mt-1.5 text-xs text-muted">Guitar Pro 는 MusicXML 또는 GP5 로 열 수 있습니다. 파일은 30일 뒤 삭제됩니다.</p>
-      </div>
-
-      {/* 후속 요청 자리 (3단계) */}
-      <div className="flex items-center gap-2">
-        <input
-          disabled
-          placeholder="후속 요청 (준비 중) — 예: 9~12마디 기타2를 대선율로 바꿔줘"
-          className="flex-1 rounded-lg border border-line bg-paper px-3 py-2 text-sm text-muted"
-        />
-        <button disabled className="rounded-lg border border-line px-3 py-2 text-sm text-muted opacity-60">
-          보내기
-        </button>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -121,5 +126,54 @@ function Tab({ active, onClick, children }: { active: boolean; onClick: () => vo
     >
       {children}
     </button>
+  );
+}
+
+/** 맛보기 결과 아래: 비회원은 가입 버튼, 회원은 "전체 악보 열기 (1곡 사용)" */
+function UnlockBox({ jobId, title, measures, onUnlocked }: { jobId: string; title: string; measures: number; onUnlocked: () => void }) {
+  const { session, profile } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  async function unlock() {
+    setBusy(true);
+    setErr(null);
+    try {
+      await unlockJob(jobId, title);
+      await refreshProfile();
+      onUnlocked();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "전체 악보를 열지 못했습니다");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm">
+      <p className="font-medium">맛보기 악보입니다 — 앞 {measures}마디만 보여요.</p>
+      {!session ? (
+        <>
+          <p className="text-xs leading-relaxed text-muted">
+            회원가입하면 <b className="text-foreground">2곡</b>을 전체 악보로 보고, 들어 보고, PDF·MusicXML·MIDI 로 받을 수 있어요.
+            가입 후 이 곡도 바로 전체로 열 수 있습니다.
+          </p>
+          <div className="max-w-xs">
+            <LoginButtons compact />
+          </div>
+        </>
+      ) : profile && profile.credits > 0 ? (
+        <button
+          onClick={() => void unlock()}
+          disabled={busy}
+          className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white transition hover:opacity-90 disabled:opacity-60"
+        >
+          {busy ? "여는 중…" : `전체 악보 열기 (1곡 사용 · 남은 ${profile.credits}곡)`}
+        </button>
+      ) : (
+        <p className="text-xs text-muted">남은 변환 곡이 없습니다. 더 필요하시면 소개 페이지의 문의처로 연락해 주세요.</p>
+      )}
+      {err && <p className="text-xs text-red-600">{err}</p>}
+    </div>
   );
 }

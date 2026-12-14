@@ -5,7 +5,7 @@ import { cookies, headers } from "next/headers";
 import { serverEnv } from "./env";
 
 /**
- * 하루 사용량 제한 — 1단계(로그인 없음).
+ * 사용량 식별 — 회원 기능을 켜기 전(plan=full)에는 하루 횟수 제한, 켠 뒤 비회원 맛보기는 getIpQuotaId.
  * 사용자 식별: 브라우저 쿠키(익명 ID) + IP 를 합쳐 해시한 quota_id. 카운트는 변환 서버(modal.Dict)가 들고 있어
  * 별도 저장소(KV·Redis)가 필요 없다. 3-1 에서 로그인 사용자는 quota_id 를 사용자 ID 로 바꾸면 된다.
  */
@@ -43,4 +43,11 @@ export async function fetchQuota(quotaId: string): Promise<Quota | null> {
   } catch {
     return null;
   }
+}
+
+/** 비회원 맛보기용: IP 만으로 만든 ID (쿠키를 지워도 같은 값 → 하루 1곡 제한이 유지된다) */
+export async function getIpQuotaId(): Promise<string> {
+  const h = await headers();
+  const ip = (h.get("x-forwarded-for") ?? h.get("x-real-ip") ?? "").split(",")[0].trim() || "unknown";
+  return "ip-" + createHash("sha256").update(`preview|${ip}`).digest("hex").slice(0, 32);
 }

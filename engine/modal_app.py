@@ -51,7 +51,10 @@ INSTRUMENTS = ("guitar", "classical")
 LEVELS = ("faithful", "easy")
 RETENTION_DAYS = 30
 TICKET_SECONDS = 15 * 60                    # 업로드 티켓 유효 시간
-DAILY_LIMIT_DEFAULT = 3                     # 로그인 없는 사용자 하루 변환 횟수 (secret 의 DAILY_LIMIT 로 바꿀 수 있음)
+DAILY_LIMIT_DEFAULT = 3                     # (예전 화면용) 로그인 없는 하루 변환 횟수 (secret 의 DAILY_LIMIT)
+PREVIEW_DAILY = 1                           # 비회원 맛보기: 기기·IP 당 하루 1곡
+PREVIEW_MEASURES = 8                        # 맛보기 악보는 앞 8마디(첫 쪽 정도)만 내려준다
+PLANS = ("full", "member", "preview")       # full = 예전 방식(하루 횟수), member = 회원(곡 수는 Supabase), preview = 비회원
 KST_OFFSET = 9 * 3600                       # 하루 기준: 한국 시간 자정
 # 곡 길이 대비 처리 시간 비율 (예상 시간 계산용). CPU 4코어 실측 1.14, GPU는 추정치 — 실측 후 갱신
 SPEED_RATIO = {"cpu": 1.2, "gpu": 0.4}
@@ -143,10 +146,10 @@ def _daily_limit() -> int:
         return DAILY_LIMIT_DEFAULT
 
 
-def quota_state(quota_id: str) -> dict:
+def quota_state(quota_id: str, limit: int | None = None) -> dict:
     key = f"quota:{quota_id}:{_kst_day()}"
     used = int(status_dict.get(key) or 0)
-    limit = _daily_limit()
+    limit = _daily_limit() if limit is None else limit
     import calendar
     import datetime as dt
     tomorrow = dt.datetime.utcfromtimestamp(_now() + KST_OFFSET).date() + dt.timedelta(days=1)
@@ -251,6 +254,16 @@ def process_arrange(job_id: str) -> dict:
         return _set_status(job_id, status="error", error=str(e)[-1500:], seconds=round(_now() - started, 1))
 
 
+def preview_xml(xml: str, measures: int) -> str:
+    """MusicXML 의 각 파트에서 앞 `measures` 마디만 남긴다 (비회원 맛보기)."""
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(xml.encode("utf-8"))
+    for part in root.findall("part"):
+        for m in part.findall("measure")[measures:]:
+            part.remove(m)
+    return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(root, encoding="unicode")
+
+
 # ---------- HTTP API -------------------------------------------------------------------------------------------
 @app.function(image=image, cpu=1.0, memory=2048, timeout=300, volumes={"/data": jobs_volume}, secrets=[api_secret],
               min_containers=0)
@@ -270,7 +283,7 @@ def api():
     web = FastAPI(title="소리악보 변환 API", version="0.2")
     # 브라우저가 파일을 직접 올리므로 CORS 허용. 허용 주소는 배포 시 ALLOWED_ORIGINS (쉼표 구분, * 는 전체).
     origins = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
-    web.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"],
+    web.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST", "DELETE"],
                        allow_headers=["Authorization", "X-Upload-Ticket", "X-Access-Key", "Content-Type"])
     token_expected = os.environ.get("TRANSCRIBE_API_TOKEN", "")
 
@@ -289,7 +302,7 @@ def api():
 
     def consume_ticket(ticket: str) -> dict:
         info = status_dict.pop(f"ticket:{ticket}", None)
-        if not info or _now() - info.get("created_at", 0) > TICKET_SECONDS:
+        if not info or info.get("failed") or _now() - info.get("created_at", 0) > TICKET_SECONDS:
             raise HTTPException(403, "업로드 티켓이 없거나 만료되었습니다. 다시 시도해 주세요")
         return info
 
@@ -365,14 +378,23 @@ def api():
         return quota_state(quota_id)
 
     @web.post("/tickets", dependencies=[Depends(auth)])
-    def create_ticket(quota_id: str | None = Query(default=None)):
-        """브라우저 직접 업로드용 1회용 티켓. quota_id 가 있으면 하루 사용량을 검사한다 (차감은 작업 생성 때)."""
-        quota = quota_state(quota_id) if quota_id else None
+    def create_ticket(quota_id: str | None = Query(default=None), plan: str = Query(default="full"),
+                      user: str | None = Query(default=None)):
+        """브라우저 직접 업로드용 1회용 티켓 (Next.js 서버만 발급 요청).
+        plan=member: 회원 — 곡 수는 Next.js 가 Supabase 에서 이미 차감했으므로 여기선 검사하지 않는다.
+        plan=preview: 비회원 맛보기 — 기기·IP(quota_id) 당 하루 PREVIEW_DAILY 곡, 결과는 앞부분 악보만.
+        plan=full: 예전 화면 — quota_id 당 하루 DAILY_LIMIT 회."""
+        if plan not in PLANS:
+            raise HTTPException(400, f"plan 은 {PLANS} 중 하나")
+        limit = PREVIEW_DAILY if plan == "preview" else None
+        quota = quota_state(quota_id, limit) if quota_id and plan != "member" else None
         if quota and quota["remaining"] <= 0:
-            raise HTTPException(429, f"오늘 사용량({quota['limit']}회)을 모두 썼습니다. 내일 다시 시도해 주세요",
-                                headers={"X-Quota-Resets-At": str(quota["resets_at"])})
+            msg = ("오늘 맛보기를 이미 썼습니다. 회원가입하면 2곡을 전체 악보로 변환할 수 있어요" if plan == "preview"
+                   else f"오늘 사용량({quota['limit']}회)을 모두 썼습니다. 내일 다시 시도해 주세요")
+            raise HTTPException(429, msg, headers={"X-Quota-Resets-At": str(quota["resets_at"])})
         ticket = secrets.token_urlsafe(24)
-        status_dict[f"ticket:{ticket}"] = {"created_at": _now(), "quota_id": quota_id}
+        status_dict[f"ticket:{ticket}"] = {"created_at": _now(), "quota_id": quota_id, "plan": plan, "user": user,
+                                           "limit": limit}
         return {"ticket": ticket, "expires_in": TICKET_SECONDS, "quota": quota}
 
     @web.post("/jobs")
@@ -385,11 +407,25 @@ def api():
             ticket_info = {}
         elif x_upload_ticket:
             ticket_info = consume_ticket(x_upload_ticket)
-            qid = ticket_info.get("quota_id")
-            if qid and quota_state(qid)["remaining"] <= 0:   # 티켓을 여러 장 받아 두고 쓰는 경우
-                raise HTTPException(429, "오늘 사용량을 모두 썼습니다. 내일 다시 시도해 주세요")
+            ticket_info["ticket"] = x_upload_ticket
         else:
             raise HTTPException(401, "Authorization: Bearer <token> 또는 X-Upload-Ticket 이 필요합니다")
+        try:
+            return await _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info)
+        except HTTPException:
+            if ticket_info.get("plan") == "member":   # 회원 곡을 되돌릴 수 있게 실패한 티켓으로 남긴다
+                status_dict[f"ticket:{ticket_info['ticket']}"] = {**ticket_info, "failed": True, "created_at": _now()}
+            raise
+
+    @web.delete("/tickets/{ticket}", dependencies=[Depends(auth)])
+    def revoke_ticket(ticket: str):
+        """아직 안 쓴(또는 업로드가 실패한) 티켓을 없앤다. revoked=True 일 때만 Next.js 가 회원 곡을 되돌린다."""
+        return {"revoked": status_dict.pop(f"ticket:{ticket}", None) is not None}
+
+    async def _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info):
+        qid = ticket_info.get("quota_id") if ticket_info.get("plan") != "member" else None
+        if qid and quota_state(qid, ticket_info.get("limit"))["remaining"] <= 0:   # 티켓을 여러 장 받아 두고 쓰는 경우
+            raise HTTPException(429, "오늘 사용량을 모두 썼습니다. 내일 다시 시도해 주세요")
         if arrangement not in ARRANGEMENTS:
             raise HTTPException(400, f"arrangement 는 {ARRANGEMENTS} 중 하나")
         if instrument not in INSTRUMENTS:
@@ -427,12 +463,14 @@ def api():
                     size=size, filename=file.filename, title=safe_title(title or file.filename or ""),
                     arrangement=arrangement, instrument=instrument, level=level, access_key=access_key,
                     parts=part_list, chord_sheet=sheet, quota_id=ticket_info.get("quota_id"),
+                    plan=ticket_info.get("plan", "full"), user=ticket_info.get("user"),
                     eta_seconds=int(duration * SPEED_RATIO["gpu" if GPU else "cpu"]))
-        if ticket_info.get("quota_id"):
+        counted = ticket_info.get("quota_id") and ticket_info.get("plan") != "member"
+        if counted:
             quota_consume(ticket_info["quota_id"])
         call = process_job.spawn(job_id)
         _set_status(job_id, call_id=call.object_id)
-        quota = quota_state(ticket_info["quota_id"]) if ticket_info.get("quota_id") else None
+        quota = quota_state(ticket_info["quota_id"], ticket_info.get("limit")) if counted else None
         return JSONResponse({"job_id": job_id, "access_key": access_key, "quota": quota}, status_code=202)
 
     @web.get("/jobs/{job_id}")
@@ -441,7 +479,9 @@ def api():
         st = job_auth(job_id, authorization, x_access_key, key)
         public = {k: st.get(k) for k in ("status", "progress", "message", "eta_seconds", "error", "title", "arrangement",
                                           "instrument", "level", "duration", "files", "summary", "timings", "seconds",
-                                          "created_at", "updated_at", "parts", "source_job")}
+                                          "created_at", "updated_at", "parts", "source_job", "plan")}
+        if st.get("plan") == "preview":
+            public["preview_measures"] = PREVIEW_MEASURES
         public["job_id"] = job_id
         if st.get("status") == "queued":
             public["queue_position"] = queue_position(job_id)
@@ -466,6 +506,8 @@ def api():
         """끝난 작업을 다른 편성으로 다시 편곡 (2-3). 본문 JSON: {arrangement, instrument, level, parts, title}.
         원본 작업의 access_key 로 요청하고, 새 작업의 job_id·access_key 를 돌려준다. 하루 사용량은 쓰지 않는다."""
         st = job_auth(job_id, authorization, x_access_key, key)
+        if st.get("plan") == "preview":
+            raise HTTPException(403, "맛보기 악보는 다시 편곡할 수 없습니다. 회원가입 후 전체 악보로 열어 주세요")
         if st.get("source_job"):                       # 다시 편곡한 작업에서 또 편곡하면 원본을 기준으로
             job_id, st = st["source_job"], status_dict.get(st["source_job"]) or {}
         if st.get("status") != "done":
@@ -492,10 +534,36 @@ def api():
         _set_status(new_id, status="queued", progress=0, message="대기 중", created_at=_now(),
                     duration=st.get("duration"), title=safe_title(body.get("title") or st.get("title", "")),
                     arrangement=arrangement, instrument=instrument, level=level, parts=part_list,
-                    chord_sheet=sheet, access_key=access, source_job=job_id, eta_seconds=15)
+                    chord_sheet=sheet, access_key=access, source_job=job_id, eta_seconds=15,
+                    plan=st.get("plan", "full"), user=st.get("user"))
         call = process_arrange.spawn(new_id)
         _set_status(new_id, call_id=call.object_id)
         return JSONResponse({"job_id": new_id, "access_key": access}, status_code=202)
+
+    @web.post("/jobs/{job_id}/unlock", dependencies=[Depends(auth)])
+    def unlock_job(job_id: str, user: str | None = Query(default=None)):
+        """맛보기 → 전체 악보 (Next.js 서버가 회원의 곡 1개를 차감한 뒤 부른다)."""
+        st = status_dict.get(job_id)
+        if st is None:
+            raise HTTPException(404, "작업을 찾을 수 없습니다")
+        _set_status(job_id, plan="member", user=user or st.get("user"), unlocked_at=_now())
+        return {"job_id": job_id, "plan": "member"}
+
+    @web.delete("/jobs/{job_id}")
+    def delete_job(job_id: str, authorization: str | None = Header(default=None),
+                   x_access_key: str | None = Header(default=None), key: str | None = Query(default=None)):
+        """변환 기록 삭제: 올린 음원과 결과 파일을 지운다 (진행 중이면 먼저 멈춘다)."""
+        st = job_auth(job_id, authorization, x_access_key, key)
+        if st.get("status") not in ("done", "error") and st.get("call_id"):
+            try:
+                modal.FunctionCall.from_id(st["call_id"]).cancel()
+            except Exception:  # noqa: BLE001
+                pass
+        jobs_volume.reload()
+        shutil.rmtree(JOBS_ROOT / job_id, ignore_errors=True)
+        jobs_volume.commit()
+        status_dict.pop(job_id, None)
+        return {"job_id": job_id, "deleted": True}
 
     @web.get("/jobs/{job_id}/files/{name}")
     def get_file(job_id: str, name: str, authorization: str | None = Header(default=None),
@@ -505,10 +573,16 @@ def api():
             raise HTTPException(404, f"name 은 {tuple(FILE_NAMES)} 중 하나")
         if st.get("status") != "done" or name not in (st.get("files") or {}):
             raise HTTPException(409, "아직 결과가 없습니다")
+        if st.get("plan") == "preview" and name != "musicxml":
+            raise HTTPException(403, "맛보기는 악보 앞부분 보기만 됩니다. 회원가입하면 전체 악보와 파일을 받을 수 있어요")
         jobs_volume.reload()
         path = JOBS_ROOT / job_id / "out" / FILE_NAMES[name]
         if not path.exists():
             raise HTTPException(410, "결과 파일이 삭제되었습니다 (30일 보관)")
+        if st.get("plan") == "preview":                # 앞 PREVIEW_MEASURES 마디만
+            from fastapi.responses import Response
+            return Response(preview_xml(path.read_text(encoding="utf-8"), PREVIEW_MEASURES),
+                            media_type=FILE_TYPES["musicxml"])
         suffix = {"tab_pdf": "_tab.pdf"}.get(name, Path(FILE_NAMES[name]).suffix)
         download_name = f"{st.get('title', '소리악보')}_{st.get('arrangement')}_{st.get('level')}{suffix}"
         return FileResponse(str(path), media_type=FILE_TYPES[name], filename=download_name)

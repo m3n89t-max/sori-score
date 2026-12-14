@@ -1,16 +1,17 @@
 "use client";
 
-import { ARRANGEMENTS, DAILY_FREE_QUOTA, site } from "@/lib/site";
-import { useHistory } from "@/lib/history";
-
-import type { Quota } from "@/lib/api";
+import { useState } from "react";
+import { ARRANGEMENTS, site } from "@/lib/site";
+import { history, useHistory, type HistoryItem } from "@/lib/history";
+import { deleteJob } from "@/lib/api";
+import AccountBox from "./AccountBox";
 
 type Props = {
   activeJobId?: string | null;
   onNew: () => void;
   onSelect: (jobId: string) => void;
+  onDeleted?: (jobId: string) => void;
   onClose?: () => void; // 모바일 드로어 닫기
-  quota?: Quota | null;
 };
 
 function formatDate(iso: string) {
@@ -18,11 +19,27 @@ function formatDate(iso: string) {
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-export default function Sidebar({ activeJobId, onNew, onSelect, onClose, quota }: Props) {
+export default function Sidebar({ activeJobId, onNew, onSelect, onDeleted, onClose }: Props) {
   const items = useHistory();
   const label = (v: string) => ARRANGEMENTS.find((a) => a.value === v)?.label ?? v;
-  const limit = quota?.limit ?? DAILY_FREE_QUOTA;
-  const remaining = quota?.remaining ?? limit;
+  const [confirming, setConfirming] = useState<string | null>(null); // 한 번 더 누르면 삭제
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function remove(h: HistoryItem) {
+    setBusy(h.jobId);
+    setError(null);
+    try {
+      if (h.apiUrl && h.accessKey) await deleteJob(h.apiUrl, h.jobId, h.accessKey);
+      history.remove(h.jobId);
+      onDeleted?.(h.jobId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "삭제하지 못했습니다");
+    } finally {
+      setBusy(null);
+      setConfirming(null);
+    }
+  }
 
   return (
     <aside className="flex h-full w-72 flex-col border-r border-line bg-paper">
@@ -49,6 +66,7 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onClose, quota }
 
       <div className="px-4 pt-3 pb-1 text-xs font-medium text-muted">변환 기록</div>
       <nav className="flex-1 overflow-y-auto px-2">
+        {error && <p className="px-2 py-1 text-xs text-red-600">{error}</p>}
         {items.length === 0 ? (
           <p className="px-2 py-6 text-center text-sm leading-relaxed text-muted">
             아직 변환한 곡이 없습니다.
@@ -58,10 +76,10 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onClose, quota }
         ) : (
           <ul className="space-y-0.5">
             {items.map((h) => (
-              <li key={h.jobId}>
+              <li key={h.jobId} className="group relative">
                 <button
                   onClick={() => onSelect(h.jobId)}
-                  className={`w-full rounded-md px-2 py-2 text-left transition hover:bg-line/60 ${
+                  className={`w-full rounded-md py-2 pr-9 pl-2 text-left transition hover:bg-line/60 ${
                     h.jobId === activeJobId ? "bg-line/80" : ""
                   }`}
                 >
@@ -69,11 +87,35 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onClose, quota }
                   <div className="mt-0.5 flex items-center gap-2 text-xs text-muted">
                     <span>{formatDate(h.createdAt)}</span>
                     <span>·</span>
-                    <span>{label(h.arrangement)}</span>
-                    {h.status === "running" && <span className="text-accent">변환 중</span>}
-                    {h.status === "error" && <span className="text-red-600">실패</span>}
+                    <span className="truncate">{label(h.arrangement)}</span>
+                    {h.plan === "preview" && <span className="shrink-0 text-amber-700">맛보기</span>}
+                    {h.status === "running" && <span className="shrink-0 text-accent">변환 중</span>}
+                    {h.status === "error" && <span className="shrink-0 text-red-600">실패</span>}
                   </div>
                 </button>
+                {confirming === h.jobId ? (
+                  <div className="absolute inset-y-1 right-1 flex items-center gap-1 rounded-md bg-white px-1 shadow-sm">
+                    <button
+                      onClick={() => void remove(h)}
+                      disabled={busy === h.jobId}
+                      className="rounded px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-50"
+                    >
+                      {busy === h.jobId ? "삭제 중…" : "삭제"}
+                    </button>
+                    <button onClick={() => setConfirming(null)} className="rounded px-2 py-1 text-xs text-muted hover:bg-line">
+                      취소
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    onClick={() => setConfirming(h.jobId)}
+                    aria-label={`${h.title} 기록 삭제`}
+                    title="기록과 파일 삭제"
+                    className="absolute top-1/2 right-1 -translate-y-1/2 rounded p-1.5 text-muted opacity-60 transition hover:bg-line hover:text-red-600 group-hover:opacity-100 md:opacity-0"
+                  >
+                    🗑
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -85,15 +127,7 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onClose, quota }
           소개 · 사용법 · 자주 묻는 질문
         </a>
       </div>
-      <div className="border-t border-line px-4 py-3 text-xs text-muted">
-        <div className="flex items-center justify-between">
-          <span>오늘 남은 사용량</span>
-          <span className={`font-medium ${remaining === 0 ? "text-red-600" : "text-foreground"}`}>
-            {remaining}회 / {limit}회
-          </span>
-        </div>
-        <div className="mt-1">{remaining === 0 ? "내일 자정(한국 시간)에 다시 채워집니다" : "로그인 없이 사용 중 · 결과 파일은 30일 뒤 삭제"}</div>
-      </div>
+      <AccountBox />
     </aside>
   );
 }

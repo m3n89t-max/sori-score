@@ -68,5 +68,3 @@ export const UPLOAD_LIMITS = {
   accept: [".mp3", ".wav", ".m4a", ".mp4", ".mov"],
 } as const;
 
-/** 로그인 없이 쓰는 1단계 하루 사용량 (1-7 에서 서버 검사로 바뀜) */
-export const DAILY_FREE_QUOTA = 3;

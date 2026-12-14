@@ -2,15 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import JobCard from "./JobCard";
-import { arrangeJob, createTicket, readMediaDuration, uploadJob } from "@/lib/api";
+import { arrangeJob, attachJob, createTicket, readMediaDuration, refundTicket, uploadJob } from "@/lib/api";
+import { refreshProfile } from "@/lib/auth";
 import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, RearrangeInput, StartInput } from "@/lib/chat";
 import { history, useHistory } from "@/lib/history";
 import { isSheetFile, readSheet, SHEET_ACCEPT, SHEET_MAX_FILES, type SheetAttachment } from "@/lib/sheet";
 import { ARRANGEMENTS, describeParts, site, UPLOAD_LIMITS } from "@/lib/site";
 
 type Props = {
-  /** 변환을 시작해 사이드바 사용량이 바뀌었을 때 */
-  onQuotaChange?: () => void;
   /** 사용자가 처음 말을 걸었을 때 (새로 고침 복원 기능이 대화를 가리지 않도록 페이지에 알림) */
   onFirstMessage?: () => void;
   /** 지난 변환을 다른 편성으로 바꾸려고 연 대화 (사이드바의 "다른 악기로 편곡") */
@@ -49,7 +48,7 @@ function pendingToolUses(messages: ApiMessage[]): ToolUse[] {
  * 메인 채팅 (2-1). 입력창 하나 + 왼쪽 + 버튼(파일 첨부). AI 가 버튼으로 편성·난이도를 물은 뒤 변환을 시작한다.
  * 파일은 브라우저에 머물다가 AI 가 start_transcription 을 부르면 변환 서버로 바로 올라간다.
  */
-export default function Chat({ onQuotaChange, onFirstMessage, source }: Props) {
+export default function Chat({ onFirstMessage, source }: Props) {
   const items = useHistory();
   const [messages, setMessages] = useState<ApiMessage[]>([]);
   const [runs, setRuns] = useState<Record<string, Run>>({});
@@ -103,14 +102,19 @@ export default function Chat({ onQuotaChange, onFirstMessage, source }: Props) {
     } else {
       const title = input.title?.trim() || file.file.name.replace(/\.[^.]+$/, "");
       setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio: 0, title } }));
+      let pending: Awaited<ReturnType<typeof createTicket>> | null = null;
       try {
-        const { ticket, apiUrl } = await createTicket();
+        const t = await createTicket({ title, arrangement: input.arrangement });
+        pending = t;
+        const { ticket, apiUrl, plan } = t;
         const parts = input.arrangement === "custom" ? input.parts : undefined;
         const chordSheet = input.chord_sheet?.length ? input.chord_sheet : undefined;
         const opts = { arrangement: input.arrangement, instrument: input.instrument, level: input.level, title, parts, chordSheet };
         const { job_id, access_key } = await uploadJob(apiUrl, ticket, file.file, opts, (ratio) =>
           setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio, title } })),
         );
+        pending = null;
+        if (plan === "member") void attachJob(job_id);
         history.add({
           jobId: job_id,
           accessKey: access_key,
@@ -121,16 +125,24 @@ export default function Chat({ onQuotaChange, onFirstMessage, source }: Props) {
           description: labelOf(input.arrangement, parts),
           createdAt: new Date().toISOString(),
           status: "running",
+          plan,
         });
         setRuns((r) => ({ ...r, [tool.id]: { state: "started", jobId: job_id } }));
         setFile(null);
-        result = { content: `변환을 시작했습니다 (작업 ${job_id}). 진행 상황은 화면 카드에 표시됩니다.` };
+        result = {
+          content:
+            plan === "preview"
+              ? `변환을 시작했습니다 (작업 ${job_id}). 비회원 맛보기라 결과는 악보 앞부분만 보입니다 — 회원가입(구글·카카오)하면 2곡을 전체 악보·재생·내려받기로 쓸 수 있다고 한 줄로 알려 주세요.`
+              : `변환을 시작했습니다 (작업 ${job_id}). 진행 상황은 화면 카드에 표시됩니다.`
+              + (plan === "member" && t.credits != null ? ` 회원 남은 곡: ${t.credits}곡.` : ""),
+        };
       } catch (e) {
+        if (pending?.plan === "member") await refundTicket(pending.ticket);
         const msg = e instanceof Error ? e.message : "업로드하지 못했습니다";
         setRuns((r) => ({ ...r, [tool.id]: { state: "failed", error: msg } }));
         result = { content: `시작하지 못했습니다: ${msg}`, is_error: true };
       } finally {
-        onQuotaChange?.();
+        void refreshProfile();
       }
     }
     await ask([
@@ -171,6 +183,7 @@ export default function Chat({ onQuotaChange, onFirstMessage, source }: Props) {
           sourceJob: src.sourceJob ?? src.jobId,
           createdAt: new Date().toISOString(),
           status: "running",
+          plan: src.plan,
         });
         setRuns((r) => ({ ...r, [tool.id]: { state: "started", jobId: job_id } }));
         result = { content: `다시 편곡을 시작했습니다 (작업 ${job_id}, 원본 ${src.sourceJob ?? src.jobId}). 몇 초 뒤 화면 카드에 결과가 나옵니다.` };

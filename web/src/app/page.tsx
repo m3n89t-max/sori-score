@@ -14,7 +14,6 @@ export default function Home() {
   // undefined = 아직 고르지 않음(자동: 새로 고침 전 '변환 중'이던 작업), null = 채팅, 문자열 = 사이드바에서 고른 작업
   const [chosen, setChosen] = useState<string | null | undefined>(undefined);
   const [chatKey, setChatKey] = useState(0); // 바뀌면 새 대화
-  const [quotaVersion, setQuotaVersion] = useState(0);
   // 지난 곡을 다른 편성으로 바꾸려고 연 대화 (2-3)
   const [source, setSource] = useState<{ jobId: string; title: string } | null>(null);
 
@@ -37,7 +36,10 @@ export default function Home() {
         setChatKey((k) => k + 1);
       }}
       onSelect={setChosen}
-      quotaVersion={quotaVersion}
+      onDeleted={(id) => {
+        if (id === chosen) setChosen(null);
+        if (id === source?.jobId) setSource(null);
+      }}
     >
       {active && active.apiUrl ? (
         <div className="mx-auto w-full max-w-3xl space-y-4 px-4 py-8">
@@ -50,7 +52,7 @@ export default function Home() {
             }}
           />
           <div className="grid gap-2 sm:grid-cols-2">
-            {active.status === "done" && (
+            {active.status === "done" && active.plan !== "preview" && (
               <button
                 type="button"
                 onClick={() => {
@@ -80,7 +82,6 @@ export default function Home() {
         <Chat
           key={chatKey}
           source={source ?? undefined}
-          onQuotaChange={() => setQuotaVersion((v) => v + 1)}
           onFirstMessage={() => setChosen((c) => (c === undefined ? null : c))}
         />
       )}

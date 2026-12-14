@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { VerovioToolkit } from "verovio/esm";
 import { parseMidi, Player } from "@/lib/playback";
 
-type Props = { xml: string };
+type Props = { xml: string; /** false 면 듣기 막대·음표 눌러 듣기를 숨긴다 (비회원 맛보기) */ playable?: boolean };
 
 /** Verovio 는 WASM(수 MB)이라 처음 필요할 때 한 번만 읽는다. 악보마다 자기 toolkit 을 쓴다(재생 위치가 섞이지 않게). */
 let modulePromise: Promise<{ mod: unknown; Toolkit: typeof VerovioToolkit }> | null = null;
@@ -35,7 +35,7 @@ type PlayState = "idle" | "loading" | "playing" | "paused";
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 /** MusicXML → 악보 SVG (페이지 넘기기, 폭이 바뀌면 다시 그리기) + 재생(지금 나는 음표 표시, 음표를 누르면 거기서부터). */
-export default function ScoreViewer({ xml }: Props) {
+export default function ScoreViewer({ xml, playable = true }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const svgBox = useRef<HTMLDivElement>(null);
   const tkRef = useRef<VerovioToolkit | null>(null);
@@ -218,6 +218,7 @@ export default function ScoreViewer({ xml }: Props) {
 
   /** 음표를 누르면 거기서부터 재생 */
   function onScoreClick(e: React.MouseEvent) {
+    if (!playable) return;
     const tk = tkRef.current;
     const g = (e.target as Element).closest("g.note, g.chord, g.rest");
     if (!tk || !g?.id) return;
@@ -232,7 +233,7 @@ export default function ScoreViewer({ xml }: Props) {
 
   return (
     <div ref={box} className="w-full">
-      {current && !current.error && (
+      {playable && current && !current.error && (
         <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-paper px-2 py-1.5 text-xs">
           <button
             type="button"

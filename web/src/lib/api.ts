@@ -1,5 +1,6 @@
 "use client";
 
+import { authHeader } from "./auth";
 import type { Arrangement, Instrument, Level, PartSpec } from "./site";
 
 /** 변환 서버와 주고받는 작업 상태 (engine/modal_app.py 의 get_job 응답) */
@@ -22,6 +23,8 @@ export type JobStatus = {
   queue_position?: number;
   parts?: PartSpec[] | null;
   source_job?: string | null;
+  plan?: "full" | "member" | "preview";
+  preview_measures?: number; // 맛보기면 내려주는 악보 마디 수
 };
 
 export type FileKind = "musicxml" | "midi" | "pdf" | "tab_pdf" | "gp5" | "analysis";
@@ -43,11 +46,12 @@ export class ApiError extends Error {
   ) {
     super(message);
   }
+  code?: string;
 }
 
 async function readError(res: Response, fallback: string): Promise<string> {
   try {
-    const body = (await res.json()) as { detail?: string; error?: string };
+    const body = (await res.clone().json()) as { detail?: string; error?: string };
     return body.detail ?? body.error ?? fallback;
   } catch {
     return fallback;
@@ -56,19 +60,58 @@ async function readError(res: Response, fallback: string): Promise<string> {
 
 export type Quota = { used: number; limit: number; remaining: number; resets_at: number | null };
 
-/** 1) Next.js 서버에서 업로드 티켓을 받는다 (여기서 사용량 제한이 걸린다 — 초과면 429). */
-export async function createTicket(): Promise<{ ticket: string; apiUrl: string; quota: Quota | null }> {
-  const res = await fetch("/api/tickets", { method: "POST" });
-  if (!res.ok) throw new ApiError(await readError(res, "티켓을 받지 못했습니다"), res.status);
+export type Ticket = { ticket: string; apiUrl: string; plan: "full" | "member" | "preview"; credits: number | null };
+
+/** 1) 업로드 티켓. 회원이면 서버가 남은 곡 1개를 먼저 쓴다 (업로드 실패 시 refundTicket). */
+export async function createTicket(info: { title: string; arrangement: string }): Promise<Ticket> {
+  const res = await fetch("/api/tickets", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(await authHeader()) },
+    body: JSON.stringify(info),
+  });
+  if (!res.ok) {
+    const err = new ApiError(await readError(res, "티켓을 받지 못했습니다"), res.status);
+    err.code = ((await res.json().catch(() => ({}))) as { code?: string }).code;
+    throw err;
+  }
   return res.json();
 }
 
-/** 오늘 남은 사용량 */
-export async function getQuota(): Promise<Quota> {
-  const res = await fetch("/api/quota", { cache: "no-store" });
-  if (!res.ok) throw new ApiError("사용량을 읽지 못했습니다", res.status);
+/** 업로드가 실패하면 쓴 곡을 되돌린다 (아직 안 쓴 티켓일 때만 서버가 받아 준다) */
+export async function refundTicket(ticket: string): Promise<void> {
+  await fetch("/api/account", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(await authHeader()) },
+    body: JSON.stringify({ action: "refund", ticket }),
+  }).catch(() => {});
+}
+
+/** 업로드가 끝난 회원 변환에 작업 번호를 남긴다 (관리 화면 기록) */
+export async function attachJob(jobId: string): Promise<void> {
+  await fetch("/api/account", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(await authHeader()) },
+    body: JSON.stringify({ action: "attach", job: jobId }),
+  }).catch(() => {});
+}
+
+/** 맛보기 악보를 전체 악보로 (회원 곡 1개) */
+export async function unlockJob(jobId: string, title: string): Promise<{ credits: number }> {
+  const res = await fetch(`/api/jobs/${jobId}/unlock`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(await authHeader()) },
+    body: JSON.stringify({ title }),
+  });
+  if (!res.ok) throw new ApiError(await readError(res, "전체 악보를 열지 못했습니다"), res.status);
   return res.json();
 }
+
+/** 변환 기록 삭제: 변환 서버의 음원·결과 파일까지 지운다 (이미 지워졌으면 그냥 넘어감) */
+export async function deleteJob(apiUrl: string, jobId: string, accessKey: string): Promise<void> {
+  const res = await fetch(`${apiUrl}/jobs/${jobId}`, { method: "DELETE", headers: { "X-Access-Key": accessKey } });
+  if (!res.ok && res.status !== 404) throw new ApiError(await readError(res, "삭제하지 못했습니다"), res.status);
+}
+
 
 /** 2) 티켓으로 변환 서버에 파일을 직접 올린다. 진행률 콜백은 0~1. */
 export function uploadJob(
@@ -111,7 +154,7 @@ export function uploadJob(
   });
 }
 
-/** 끝난 곡을 다른 편성으로 다시 편곡 (2-3) — 악기 분리·채보 없이 몇 초. 하루 사용량을 쓰지 않는다. */
+/** 끝난 곡을 다른 편성으로 다시 편곡 (2-3) — 악기 분리·채보 없이 몇 초. 회원 곡 수를 쓰지 않는다. */
 export async function arrangeJob(
   apiUrl: string,
   jobId: string,

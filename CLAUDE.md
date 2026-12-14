@@ -17,7 +17,9 @@
   - `pipeline.py` 한 곡 처리 전체(ffmpeg→Demucs→Guitab→운지→악보→PDF), `modal_app.py` Modal 배포 정의
   - `requirements.txt` 엔진 의존성 (Python 3.11, Linux)
 - `web/` — Next.js 화면 (Vercel 프로젝트 `sori-score`, 팀 saerons-projects-5494f259). 배포 주소 https://soriscore.com (Vercel에서 구입, www→대표 주소 308), 예비 주소 https://sori-score-sooty.vercel.app
-  - `src/app/api/tickets`·`api/quota` 서버 토큰은 여기서만 사용. `scripts/e2e.mjs` 배포 사이트 끝-끝 시험
+  - `src/app/api/tickets`(회원이면 곡 1개 차감 후 plan=member, 비회원 plan=preview)·`api/account`(되돌리기)·`api/jobs/[id]/unlock` 서버 토큰은 여기서만 사용. `scripts/e2e.mjs` 배포 사이트 끝-끝 시험
+  - 회원: `src/lib/auth.ts`(브라우저, 구글·카카오) · `server-auth.ts`(사용자 토큰으로 DB 함수 호출, 비밀 키 안 씀) · `app/admin` 관리 화면
+- `supabase/migrations/` — 회원 DB(profiles·conversions·DB 함수). 운영 설정 절차는 `docs/SUPABASE_SETUP.md`. 로컬은 Docker + `npx supabase start`
 - `docs/PRD.md` — 기획 문서
 
 ## 엔진 파이프라인
