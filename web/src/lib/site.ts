@@ -1,0 +1,41 @@
+/** 사이트 공통 정보 — 메타 태그·OG·JSON-LD(1-8)와 화면 문구가 모두 여기서 읽는다. */
+export const site = {
+  name: "소리악보",
+  nameEn: "Sori Score",
+  tagline: "음원을 올리면 악보가 됩니다",
+  description:
+    "음원·동영상을 올리면 보컬·기타·베이스·드럼 총보로 채보하고, 기타 2·3·4중주로 편곡해 MusicXML·MIDI·PDF·TAB으로 내려받는 무료 웹사이트.",
+  keywords: ["음원 악보 변환", "기타 채보", "기타 3중주 편곡", "클래식기타 편곡", "자동 채보", "MusicXML", "TAB 악보"],
+  url: process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000",
+  locale: "ko_KR",
+} as const;
+
+/** 편성·난이도 선택지 (API 의 arrangement / instrument / level 값과 1:1) */
+export const ARRANGEMENTS = [
+  { value: "score", label: "총보", hint: "보컬·기타·베이스·드럼을 한 악보에" },
+  { value: "duet", label: "기타 2중주", hint: "멜로디 + 반주" },
+  { value: "trio", label: "기타 3중주", hint: "멜로디 + 반주 + 베이스" },
+  { value: "quartet", label: "기타 4중주", hint: "멜로디 + 화음 선율 + 반주 + 베이스" },
+] as const;
+export const INSTRUMENTS = [
+  { value: "guitar", label: "기타" },
+  { value: "classical", label: "클래식기타" },
+] as const;
+export const LEVELS = [
+  { value: "faithful", label: "원곡 충실", hint: "모든 음을 살리고 줄·프렛만 다시 배치" },
+  { value: "easy", label: "쉬운 버전", hint: "7프렛 안에서, 어려운 화음은 정리" },
+] as const;
+
+export type Arrangement = (typeof ARRANGEMENTS)[number]["value"];
+export type Instrument = (typeof INSTRUMENTS)[number]["value"];
+export type Level = (typeof LEVELS)[number]["value"];
+
+/** 업로드 제한 (변환 서버와 같은 값) */
+export const UPLOAD_LIMITS = {
+  maxBytes: 50 * 1024 * 1024,
+  maxSeconds: 10 * 60,
+  accept: [".mp3", ".wav", ".m4a", ".mp4", ".mov"],
+} as const;
+
+/** 로그인 없이 쓰는 1단계 하루 사용량 (1-7 에서 서버 검사로 바뀜) */
+export const DAILY_FREE_QUOTA = 3;
