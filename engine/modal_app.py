@@ -191,8 +191,8 @@ def link_error_message(stderr: str) -> str:
     """yt-dlp 오류를 사용자에게 보여 줄 한 문장으로."""
     s = stderr or ""
     if "Sign in to confirm" in s or "not a bot" in s:
-        return ("유튜브가 변환 서버의 접근을 막았습니다(로봇 확인). 본인 영상이면 유튜브 스튜디오에서 내려받아 파일로 올려 주세요. "
-                "구글드라이브·드롭박스 링크나 직접 파일 주소는 됩니다")
+        return ("유튜브가 변환 서버의 접근을 막았습니다(로봇 확인). PC 크롬·엣지에서는 입력창의 🎙 탭 소리 녹음으로 유튜브 탭의 소리를 "
+                "녹음해 변환할 수 있고, 휴대폰은 화면 녹화 파일을 올리면 됩니다. 구글드라이브·드롭박스 링크나 직접 파일 주소도 됩니다")
     if "Private video" in s or "Sign in" in s or "login" in s.lower():
         return "비공개 영상이거나 로그인이 필요한 링크입니다. 공개 링크(또는 공유 링크)로 다시 주세요"
     if "Video unavailable" in s or "404" in s or "not found" in s.lower():
@@ -459,7 +459,15 @@ def api():
         try:
             return float(p.stdout.strip())
         except ValueError:
-            raise HTTPException(400, "음원·동영상 파일을 읽을 수 없습니다") from None
+            pass
+        # 브라우저 녹음(MediaRecorder webm)은 길이 메타데이터가 없다 → 끝까지 해독해 마지막 time= 으로 잰다
+        d = subprocess.run(["ffmpeg", "-v", "info", "-i", str(path), "-vn", "-f", "null", "-"],
+                           capture_output=True, text=True, timeout=120)
+        m = re.findall(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)", d.stderr)
+        if m:
+            h, mi, s = m[-1]
+            return int(h) * 3600 + int(mi) * 60 + float(s)
+        raise HTTPException(400, "음원·동영상 파일을 읽을 수 없습니다")
 
     def safe_title(name: str) -> str:
         stem = Path(name).stem

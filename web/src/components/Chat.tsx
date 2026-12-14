@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import JobCard from "./JobCard";
 import { arrangeJob, attachJob, createTicket, readMediaDuration, refundTicket, uploadJob, uploadJobFromLink } from "@/lib/api";
 import { refreshProfile } from "@/lib/auth";
@@ -34,6 +34,15 @@ const LINK_PREFIX = "[링크] ";
 const LINK_NOTICE_KEY = "sori.link.notice.v1"; // 링크 채보 안내 문구를 확인한 브라우저
 const TOOL_NAMES = new Set(["start_transcription", "rearrange"]);
 
+/** 탭 소리 녹음이 되는 환경인지 (PC 크롬·엣지 등 화면 공유 + MediaRecorder). 바뀌지 않으므로 구독은 비어 있다 */
+function subscribeNever() {
+  return () => {};
+}
+function canRecordNow(): boolean {
+  const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  return !mobile && typeof navigator.mediaDevices?.getDisplayMedia === "function" && typeof MediaRecorder !== "undefined";
+}
+
 function labelOf(arrangement: StartInput["arrangement"], parts?: StartInput["parts"]): string | undefined {
   if (arrangement === "custom" && parts?.length) return describeParts(parts);
   return ARRANGEMENTS.find((a) => a.value === arrangement)?.label;
@@ -57,8 +66,12 @@ export default function Chat({ onFirstMessage, source }: Props) {
   const [file, setFile] = useState<{ file: File; duration: number | null } | null>(null);
   const [sheets, setSheets] = useState<SheetAttachment[]>([]);
   const [text, setText] = useState("");
-  // 링크 채보 안내 문구: 처음 링크를 붙이면 보여 주고 "확인했어요"를 눌러야 보낸다 (보내려던 글을 들고 있는다)
-  const [linkNotice, setLinkNotice] = useState<{ text: string; link: string } | null>(null);
+  // 링크 채보·탭 녹음 안내 문구: 처음 쓸 때 보여 주고 "확인했어요"를 눌러야 진행한다 (보내려던 글을 들고 있는다)
+  const [linkNotice, setLinkNotice] = useState<{ kind: "link"; text: string; link: string } | { kind: "record" } | null>(null);
+  // 탭 소리 녹음 (2-4 대안): PC 브라우저의 화면 공유로 다른 탭(유튜브 등)의 소리만 녹음해 첨부한다
+  const canRecord = useSyncExternalStore(subscribeNever, canRecordNow, () => false);   // 서버 렌더는 false
+  const [rec, setRec] = useState<{ seconds: number } | null>(null);
+  const recRef = useRef<{ recorder: MediaRecorder; stream: MediaStream; chunks: Blob[]; timer: number; started: number; mime: string } | null>(null);
   const [thinking, setThinking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -214,7 +227,7 @@ export default function Chat({ onFirstMessage, source }: Props) {
     // 링크 채보 (2-4): 글에 변환할 수 있는 링크가 있으면 [링크] 로 표시해 AI 에게 알린다. 처음엔 안내 문구부터.
     const link = !file && typed ? findMediaLink(typed) : null;
     if (link && !opts.linkAccepted && typeof window !== "undefined" && window.localStorage.getItem(LINK_NOTICE_KEY) !== "1") {
-      setLinkNotice({ text: typed, link });
+      setLinkNotice({ kind: "link", text: typed, link });
       return;
     }
     const pending = pendingToolUses(messages).filter((t) => t.name === "ask_choices");
@@ -254,7 +267,7 @@ export default function Chat({ onFirstMessage, source }: Props) {
     for (const f of Array.from(list ?? [])) await pick(f);
   }
 
-  async function pick(f: File | undefined) {
+  async function pick(f: File | undefined, knownDuration?: number) {
     setError(null);
     if (!f) return;
     const ext = `.${f.name.split(".").pop()?.toLowerCase() ?? ""}`;
@@ -280,13 +293,83 @@ export default function Chat({ onFirstMessage, source }: Props) {
       setError(`파일이 ${fmtBytes(f.size)} 입니다. 50MB 이하만 올릴 수 있습니다.`);
       return;
     }
-    const duration = await readMediaDuration(f);
+    // 브라우저 녹음(MediaRecorder) 파일은 길이 정보가 없어 읽히지 않으므로 잰 시간을 그대로 쓴다
+    const duration = knownDuration ?? (await readMediaDuration(f));
     if (duration !== null && duration > UPLOAD_LIMITS.maxSeconds) {
       setError(`길이가 ${fmtSec(duration)} 입니다. 10분 이하 음원만 올릴 수 있습니다.`);
       return;
     }
     setFile({ file: f, duration });
     textRef.current?.focus();
+  }
+
+  /** 탭 소리 녹음 시작: 화면 공유 창에서 소리를 낼 탭(유튜브 등)을 고르게 하고, 그 탭의 소리만 10분까지 녹음한다 */
+  async function startRecording() {
+    setError(null);
+    if (recRef.current) return;
+    if (window.localStorage.getItem(LINK_NOTICE_KEY) !== "1") {
+      setLinkNotice({ kind: "record" });
+      return;
+    }
+    let stream: MediaStream;
+    try {
+      // 크롬·엣지: "Chrome 탭"을 고르고 "탭 오디오 공유"가 켜져 있어야 소리가 온다. video 는 필수(소리만 요청은 안 됨)
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: true,
+        // 크롬 전용 힌트: 이 사이트 탭은 목록에서 빼고, 시스템 소리도 허용
+        ...({ selfBrowserSurface: "exclude", systemAudio: "include", preferCurrentTab: false } as object),
+      });
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === "NotAllowedError")) setError("화면 공유를 시작하지 못했습니다. 크롬·엣지 PC 브라우저에서 다시 시도해 주세요.");
+      return;
+    }
+    const audioTracks = stream.getAudioTracks();
+    if (audioTracks.length === 0) {
+      stream.getTracks().forEach((t) => t.stop());
+      setError("소리가 함께 공유되지 않았습니다. 공유 창에서 'Chrome 탭'을 고르고 '탭 오디오 공유'를 켜 주세요.");
+      return;
+    }
+    const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((m) => MediaRecorder.isTypeSupported(m)) ?? "";
+    const recorder = new MediaRecorder(new MediaStream(audioTracks), mime ? { mimeType: mime, audioBitsPerSecond: 128_000 } : undefined);
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (e) => {
+      if (e.data.size > 0) chunks.push(e.data);
+    };
+    recorder.onstop = () => {
+      const r = recRef.current;
+      recRef.current = null;
+      const started = r?.started ?? Date.now();
+      window.clearInterval(r?.timer);
+      stream.getTracks().forEach((t) => t.stop());
+      setRec(null);
+      const seconds = Math.min(UPLOAD_LIMITS.maxSeconds, Math.round((Date.now() - started) / 1000));
+      if (seconds < 3 || chunks.length === 0) {
+        setError("녹음이 너무 짧습니다. 공유를 시작한 뒤 그 탭에서 재생해 주세요.");
+        return;
+      }
+      const ext = mime.includes("mp4") ? "m4a" : "webm";
+      const stamp = new Date().toISOString().slice(0, 16).replace("T", " ").replace(":", "");
+      const f = new File(chunks, `탭 녹음 ${stamp}.${ext}`, { type: mime || "audio/webm" });
+      void pick(f, seconds);
+    };
+    // 사용자가 브라우저의 "공유 중지"를 누르면 녹음도 끝낸다
+    for (const t of stream.getTracks()) t.addEventListener("ended", () => stopRecording());
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      const s = Math.floor((Date.now() - started) / 1000);
+      setRec({ seconds: s });
+      if (s >= UPLOAD_LIMITS.maxSeconds) stopRecording();
+    }, 500);
+    recRef.current = { recorder, stream, chunks, timer, started, mime };
+    setRec({ seconds: 0 });
+    recorder.start(1000);
+  }
+
+  function stopRecording() {
+    const r = recRef.current;
+    if (!r) return;
+    if (r.recorder.state !== "inactive") r.recorder.stop();   // onstop 에서 정리·첨부
   }
 
   const empty = messages.length === 0;
@@ -348,8 +431,11 @@ export default function Chat({ onFirstMessage, source }: Props) {
             {LINK_NOTICE.items.map((line) => (
               <li key={line}>{line}</li>
             ))}
-            {isYouTubeLink(linkNotice.link) && (
-              <li>유튜브는 서버 접근을 막아 실패할 수 있습니다. 본인 영상이면 유튜브 스튜디오에서 내려받아 파일로 올리는 쪽이 확실합니다.</li>
+            {linkNotice.kind === "link" && isYouTubeLink(linkNotice.link) && (
+              <li>유튜브는 서버 접근을 막아 실패할 수 있습니다. PC 크롬·엣지에서는 🎙 탭 소리 녹음으로, 휴대폰은 화면 녹화 파일로 올리면 됩니다.</li>
+            )}
+            {linkNotice.kind === "record" && (
+              <li>다음 창에서 &quot;Chrome 탭&quot; → 소리를 낼 탭(유튜브 등)을 고르고 &quot;탭 오디오 공유&quot;를 켠 뒤, 그 탭에서 재생하세요. 최대 10분.</li>
             )}
           </ul>
           <div className="mt-2.5 flex gap-2">
@@ -357,9 +443,10 @@ export default function Chat({ onFirstMessage, source }: Props) {
               type="button"
               onClick={() => {
                 window.localStorage.setItem(LINK_NOTICE_KEY, "1");
-                const pending = linkNotice.text;
+                const n = linkNotice;
                 setLinkNotice(null);
-                send({ text: pending, linkAccepted: true });
+                if (n.kind === "link") send({ text: n.text, linkAccepted: true });
+                else void startRecording();
               }}
               className="rounded-full bg-accent px-4 py-1.5 text-sm font-medium text-white transition hover:bg-accent-ink"
             >
@@ -387,6 +474,32 @@ export default function Chat({ onFirstMessage, source }: Props) {
             e.target.value = "";
           }}
         />
+        {rec ? (
+          <div className="flex h-10 flex-1 items-center gap-3 px-2 text-sm" aria-live="polite">
+            <span className="inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" aria-hidden />
+            <span className="font-medium">녹음 중 {fmtSec(rec.seconds)}</span>
+            <span className="truncate text-muted">고른 탭에서 재생하세요. 끝나면 정지를 누르거나 브라우저의 공유 중지를 누르세요.</span>
+            <button
+              type="button"
+              onClick={stopRecording}
+              className="ml-auto shrink-0 rounded-full bg-red-500 px-4 py-1.5 text-sm font-medium text-white transition hover:bg-red-600"
+            >
+              정지
+            </button>
+          </div>
+        ) : (
+          <>
+        {canRecord && !file && (
+          <button
+            type="button"
+            onClick={() => void startRecording()}
+            aria-label="탭 소리 녹음"
+            title="다른 탭(유튜브 등)에서 나는 소리를 녹음해 변환합니다 (PC 크롬·엣지, 최대 10분)"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line text-lg text-muted transition hover:border-accent hover:text-accent-ink"
+          >
+            🎙
+          </button>
+        )}
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
@@ -423,6 +536,8 @@ export default function Chat({ onFirstMessage, source }: Props) {
         >
           ↑
         </button>
+          </>
+        )}
       </div>
     </div>
   );

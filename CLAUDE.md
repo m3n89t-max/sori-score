@@ -15,7 +15,7 @@
   - `ensemble.py` 기타/클래식기타 2·3·4중주 편곡 (`--parts`, `--instrument`, `--level`)
   - `playability.py` 연주 난이도 점검, `compare_models.py` 채보 모델 비교, `run_yourmt3.py`
   - `pipeline.py` 한 곡 처리 전체(ffmpeg→Demucs→Guitab→운지→악보→PDF), `modal_app.py` Modal 배포 정의
-  - 링크 채보(2-4): `POST /jobs/link`(url 폼) → 변환 컨테이너가 yt-dlp 로 소리만 받아 같은 파이프라인. 받은 소리는 변환 뒤 지움. 유튜브는 Modal IP 를 "로봇 확인"으로 막아 실패함(우회하지 않기로 함, 사용자에게 이유 표시). `yt_probe.py` 는 그 실측 스크립트
+  - 링크 채보(2-4): `POST /jobs/link`(url 폼) → 변환 컨테이너가 yt-dlp 로 소리만 받아 같은 파이프라인. 받은 소리는 변환 뒤 지움. 유튜브는 Modal IP 를 "로봇 확인"으로 막아 실패함(우회하지 않기로 함, 사용자에게 이유 표시). `yt_probe.py` 는 그 실측 스크립트. 유튜브 대안은 화면의 🎙 탭 소리 녹음(Chat.tsx, PC 크롬·엣지 화면 공유 + MediaRecorder) — `web/scripts/diag-record.mjs` 로 시험
   - `requirements.txt` 엔진 의존성 (Python 3.11, Linux)
 - `web/` — Next.js 화면 (Vercel 프로젝트 `sori-score`, 팀 saerons-projects-5494f259). 배포 주소 https://soriscore.com (Vercel에서 구입, www→대표 주소 308), 예비 주소 https://sori-score-sooty.vercel.app
   - `src/app/api/tickets`(회원이면 곡 1개 차감 후 plan=member, 비회원 plan=preview)·`api/account`(되돌리기)·`api/jobs/[id]/unlock` 서버 토큰은 여기서만 사용. `scripts/e2e.mjs` 배포 사이트 끝-끝 시험
