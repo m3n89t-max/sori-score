@@ -58,7 +58,11 @@ export default function Home() {
           </button>
         </div>
       ) : (
-        <Chat key={chatKey} onQuotaChange={() => setQuotaVersion((v) => v + 1)} />
+        <Chat
+          key={chatKey}
+          onQuotaChange={() => setQuotaVersion((v) => v + 1)}
+          onFirstMessage={() => setChosen((c) => (c === undefined ? null : c))}
+        />
       )}
     </AppShell>
   );

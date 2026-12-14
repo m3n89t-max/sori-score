@@ -10,6 +10,8 @@ import { site, UPLOAD_LIMITS } from "@/lib/site";
 type Props = {
   /** 변환을 시작해 사이드바 사용량이 바뀌었을 때 */
   onQuotaChange?: () => void;
+  /** 사용자가 처음 말을 걸었을 때 (새로 고침 복원 기능이 대화를 가리지 않도록 페이지에 알림) */
+  onFirstMessage?: () => void;
 };
 
 /** start_transcription 도구 하나의 실행 상태 (tool_use id 별) */
@@ -36,7 +38,7 @@ function pendingToolUses(messages: ApiMessage[]): ToolUse[] {
  * 메인 채팅 (2-1). 입력창 하나 + 왼쪽 + 버튼(파일 첨부). AI 가 버튼으로 편성·난이도를 물은 뒤 변환을 시작한다.
  * 파일은 브라우저에 머물다가 AI 가 start_transcription 을 부르면 변환 서버로 바로 올라간다.
  */
-export default function Chat({ onQuotaChange }: Props) {
+export default function Chat({ onQuotaChange, onFirstMessage }: Props) {
   const items = useHistory();
   const [messages, setMessages] = useState<ApiMessage[]>([]);
   const [runs, setRuns] = useState<Record<string, Run>>({});
@@ -146,6 +148,7 @@ export default function Chat({ onQuotaChange }: Props) {
     else if (typed) content.push({ type: "text", text: typed });
     if (content.length === 0) return;
     setText("");
+    if (messages.length === 0) onFirstMessage?.();
     void ask([...messages, { role: "user", content }]);
   }
 
