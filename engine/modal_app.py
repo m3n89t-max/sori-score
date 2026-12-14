@@ -14,6 +14,7 @@
 
 GPU는 비용이 낮은 T4로 시작한다. 더 빠른 GPU가 필요하면 환경변수 SORI_GPU=A10G 또는 L4.
 Modal에 결제수단이 없으면 GPU를 못 쓰므로 SORI_GPU=cpu 로 돌릴 수 있다 (느리지만 파이프라인 확인용).
+브라우저 직접 업로드를 허용할 사이트는 ALLOWED_ORIGINS (쉼표 구분). 기본값은 soriscore.com·Vercel 주소·localhost:3000.
 
 인증 (두 층)
 - 서버 토큰  : `Authorization: Bearer <TRANSCRIBE_API_TOKEN>` — Next.js 서버(Route Handler)만 가진다. 모든 요청 허용.
@@ -31,6 +32,11 @@ import modal
 
 APP_NAME = "sori-score"
 _gpu_env = os.environ.get("SORI_GPU", "T4")          # 로컬(modal run / deploy 시점)에서만 읽힌다
+# 브라우저가 Modal에 직접 올리므로 허용할 사이트 주소(CORS). 배포 시점에 ALLOWED_ORIGINS 로 바꿀 수 있다.
+_origins_env = os.environ.get(
+    "ALLOWED_ORIGINS",
+    "https://soriscore.com,https://www.soriscore.com,https://sori-score-sooty.vercel.app,http://localhost:3000",
+)
 GPU = None if _gpu_env.lower() in ("cpu", "none", "") else _gpu_env
 ENGINE_DIR = Path(__file__).parent          # engine/ (이 파일이 있는 폴더)
 REMOTE_ENGINE = "/root/engine"
@@ -91,7 +97,8 @@ image = (
     .pip_install_from_requirements(str(ENGINE_DIR / "requirements-gaps.txt"), extra_options="--no-deps")
     .env({"QT_QPA_PLATFORM": "offscreen", "HF_HUB_DISABLE_TELEMETRY": "1", "PYTHONUNBUFFERED": "1"})
     .run_function(_download_weights, gpu=None)
-    .env({"SORI_GPU": _gpu_env})   # 배포 시점의 GPU 설정을 컨테이너에도 전달 (/health 표기, 예상 시간 계산)
+    # 배포 시점의 GPU 설정·허용 사이트를 컨테이너에도 전달 (/health 표기, 예상 시간 계산, CORS)
+    .env({"SORI_GPU": _gpu_env, "ALLOWED_ORIGINS": _origins_env})
     .add_local_dir(str(ENGINE_DIR), remote_path=REMOTE_ENGINE,
                    ignore=["__pycache__", "*.pyc", "weights", "*.wav", "*.mp3"])
 )
@@ -215,7 +222,7 @@ def api():
     from fastapi.responses import FileResponse, JSONResponse
 
     web = FastAPI(title="소리악보 변환 API", version="0.2")
-    # 브라우저가 파일을 직접 올리므로 CORS 허용. 배포 후 ALLOWED_ORIGINS 에 사이트 주소를 넣어 좁힌다.
+    # 브라우저가 파일을 직접 올리므로 CORS 허용. 허용 주소는 배포 시 ALLOWED_ORIGINS (쉼표 구분, * 는 전체).
     origins = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
     web.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"],
                        allow_headers=["Authorization", "X-Upload-Ticket", "X-Access-Key", "Content-Type"])
@@ -276,7 +283,7 @@ def api():
 
     @web.get("/health")
     def health():
-        return {"ok": True, "gpu": GPU or "cpu"}
+        return {"ok": True, "gpu": GPU or "cpu", "origins": origins}
 
     @web.get("/quota/{quota_id}", dependencies=[Depends(auth)])
     def get_quota(quota_id: str):

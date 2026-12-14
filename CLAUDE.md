@@ -12,7 +12,8 @@
   - `playability.py` 연주 난이도 점검, `compare_models.py` 채보 모델 비교, `run_yourmt3.py`
   - `pipeline.py` 한 곡 처리 전체(ffmpeg→Demucs→Guitab→운지→악보→PDF), `modal_app.py` Modal 배포 정의
   - `requirements.txt` 엔진 의존성 (Python 3.11, Linux)
-- `web/` — Next.js 화면 (아직 없음, 오늘 만들 것)
+- `web/` — Next.js 화면 (Vercel 프로젝트 `sori-score`, 팀 saerons-projects-5494f259). 배포 주소 https://sori-score-sooty.vercel.app, 도메인 soriscore.com 연결 예정
+  - `src/app/api/tickets`·`api/quota` 서버 토큰은 여기서만 사용. `scripts/e2e.mjs` 배포 사이트 끝-끝 시험
 - `docs/PRD.md` — 기획 문서
 
 ## 엔진 파이프라인
@@ -30,7 +31,9 @@ python engine/pipeline.py 곡.mp3 --out work/ --arrangement trio --level easy   
 modal run engine/modal_app.py --audio 곡.mp3 --arrangement score --level easy   # Modal GPU에서 전체 실행 → out/
 ```
 
-이 PC(Windows)에는 Python이 없다. 엔진은 Linux(Modal)에서 돌리고, 로컬에서는 `modal` CLI만 쓴다.
+이 PC(Windows)의 Python 3.11은 PATH에 없다(`%LOCALAPPDATA%\Programs\Python\Python311\python.exe`, `modal`은 같은 곳의 `Scripts`). 엔진은 Linux(Modal)에서 돌리고, 로컬에서는 `modal` CLI만 쓴다.
+Modal은 결제수단 등록 전이라 `SORI_GPU=cpu`로 배포 중(4분 곡 ≈ 5분). 카드 등록 후 `modal deploy engine/modal_app.py`로 T4 전환.
+`modal deploy` 뒤에도 요청을 계속 받는 기존 API 컨테이너는 새 코드로 바뀌지 않는다. 확인 전에 2~3분 요청을 멈춰 컨테이너가 내려가게 둘 것(`/health`의 origins 로 새 버전 판별). Windows 셸에서는 `PYTHONIOENCODING=utf-8` 없이 `modal` 출력이 cp949 오류로 끊길 수 있다.
 
 ## 규칙
 
