@@ -31,3 +31,6 @@ outputs/
 Thumbs.db
 .vercel
 *.log
+
+# 시험용 음원과 채보 결과 (저작권 곡)
+sample/
