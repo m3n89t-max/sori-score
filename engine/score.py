@@ -177,7 +177,7 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
     return part
 
 
-def build_score(an: dict, level: str, out, title="소리악보") -> dict:
+def build_score(an: dict, level: str, out, title="소리악보", edits: list[dict] | None = None) -> dict:
     """Write <out>.musicxml, <out>.mid and <out>_tab.gp5 (full score) from analysis.json data.
 
     Only the parts the song actually has (rhythm.parts_present: requested sources x transcribed notes).
@@ -186,6 +186,7 @@ def build_score(an: dict, level: str, out, title="소리악보") -> dict:
     """
     import analysis as A
     import chords as ch
+    import edits as E
     import fretted
     import melody as mel
     import rhythm as R
@@ -194,9 +195,12 @@ def build_score(an: dict, level: str, out, title="소리악보") -> dict:
     grid = A.GridInfo(an["grid"])
     bpb = grid.num_beats
     ts = f"{bpb}/4"
+    measure = bpb * TPB
     present = R.parts_present(an)
     segs, ckey = A.chord_data(an)
     scale = ckey.scale
+    off = R.bar_offset(an)                                  # 마디 1 = 틱 0 (모든 편성 공통)
+    segs = E.apply_chords(segs, edits, measure, off)        # 3-3: 코드 수정은 반주를 만들기 전에
 
     gtr = R.guitar_events(an, level, segs) if present["guitar"] else []
     voc = R.melody_line(an, level) if present["vocals"] else []
@@ -212,15 +216,15 @@ def build_score(an: dict, level: str, out, title="소리악보") -> dict:
     bas, moved_b = ch.snap_line(bas, segs, scale, max_len=2 * GRID)
     gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
 
+    gtr, voc, bas, drm = ([(t + off, l, p) for t, l, p in ev if t + off >= 0] for ev in (gtr, voc, bas, drm))
+    roles = E.apply_parts({"melody": voc, "accomp": gtr, "bass": bas, "drums": drm}, edits, measure)   # 3-3
+    voc, gtr, bas, drm = roles["melody"], roles["accomp"], roles["bass"], roles["drums"]
     allev = gtr + voc + bas + drm
     if not allev:
         raise ValueError("만들 음표가 없습니다")
-    measure = bpb * TPB
-    start = min(e[0] for e in allev)
-    off = -(start // measure) * measure  # whole bars, so barlines stay where the beat grid put them
-    gtr, voc, bas, drm = ([(t + off, l, p) for t, l, p in ev] for ev in (gtr, voc, bas, drm))
-    end = max(e[0] + e[1] for e in gtr + voc + bas + drm)
+    end = max(e[0] + e[1] for e in allev)
     end = (end // measure + 1) * measure
+    bpm = E.tempo(edits, grid.tempo)
 
     ks = key.Key(ch.NAMES_SHARP[ckey.tonic], ckey.mode)   # the key the chords were extracted in (chord names match)
     md = metadata.Metadata(title=title)
@@ -236,7 +240,7 @@ def build_score(an: dict, level: str, out, title="소리악보") -> dict:
         parts.append(build_part("베이스", instrument.ElectricBass(), bas, clef.Bass8vbClef(), ts, end, ks=ks))
     if drm:
         parts.append(build_part("드럼", instrument.UnpitchedPercussion(), drm, clef.PercussionClef(), ts, end, drums=True))
-    parts[0].insert(0, m21tempo.MetronomeMark(number=grid.tempo))
+    parts[0].insert(0, m21tempo.MetronomeMark(number=bpm))
     segs = ch.shifted(segs, off)
     for p in parts:
         score.insert(0, p)
@@ -257,14 +261,17 @@ def build_score(an: dict, level: str, out, title="소리악보") -> dict:
     if gtr:   # TAB that matches the staff (the Guitab tab is at the raw rhythm / old tempo)
         tab_path = out.with_name(out.name + "_tab.gp5")
         fretted.write_gp5([("Guitar", "guitar", fretted.fret_events(gtr, level, fretted.GUITAR), False)],
-                          segs, ckey, grid.tempo, bpb, TPB, end, title, tab_path)
+                          segs, ckey, bpm, bpb, TPB, end, title, tab_path)
+    parts_path = out.with_name(out.name + "_parts.json")
+    E.write_parts(parts_path, roles, segs, ckey, measure, bpm)
     return {"key": str(ks), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
             "parts": [p for p, ev in (("vocals", voc), ("guitar", gtr), ("bass", bas), ("drums", drm)) if ev],
-            "tab_gp5": str(tab_path) if tab_path else None,
+            "tab_gp5": str(tab_path) if tab_path else None, "parts_json": str(parts_path),
+            "edits": E.describe(edits),
             "tempo_fix": an.get("tempo_fix", 1.0),
             "chord_tone_ratio": {"guitar": ch.chord_tone_ratio(gtr, segs), "bass": ch.chord_tone_ratio(bas, segs)},
             "snapped": {"vocal": moved_v, "bass": moved_b, "guitar_dropped": dropped_g},
-            "vocal_octave_shift": k, "tempo": grid.tempo, "time_signature": ts,
+            "vocal_octave_shift": k, "tempo": bpm, "time_signature": ts,
             "measures": end // measure,
             "notes": {"vocal": len(voc), "guitar": sum(len(e[2]) for e in gtr), "bass": len(bas),
                       "drums": sum(len(e[2]) for e in drm)}}

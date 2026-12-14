@@ -18,6 +18,7 @@ export type HistoryItem = {
   description?: string; // 자유 편성이면 "멜로디 기타 · 반주 피아노"
   sourceJob?: string; // 다시 편곡한 작업이면 원본 작업
   plan?: "full" | "member" | "preview"; // preview = 비회원 맛보기 (악보 앞부분만)
+  updatedAt?: string; // 부분 수정(3-3) 뒤 카드가 상태를 다시 읽게 하는 신호
 };
 
 const KEY = "sori.history.v1";
@@ -52,6 +53,10 @@ export const history = {
   },
   remove(jobId: string) {
     write(read().filter((h) => h.jobId !== jobId));
+  },
+  /** 서버에서 다시 만들기 시작했으니(부분 수정) 카드가 다시 폴링하게 */
+  touch(jobId: string) {
+    write(read().map((h) => (h.jobId === jobId ? { ...h, status: "running" as const, updatedAt: new Date().toISOString() } : h)));
   },
 };
 

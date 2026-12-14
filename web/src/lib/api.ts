@@ -25,9 +25,25 @@ export type JobStatus = {
   source_job?: string | null;
   plan?: "full" | "member" | "preview";
   preview_measures?: number; // 맛보기면 내려주는 악보 마디 수
+  version?: number; // 부분 수정(3-3)으로 다시 만들 때마다 1씩 오름
+  edits?: ScoreEdit[] | null; // 지금까지 누적된 수정
 };
 
-export type FileKind = "musicxml" | "midi" | "pdf" | "tab_pdf" | "gp5" | "analysis";
+/** 악보 부분 수정 한 건 (3-3). 쓰지 않는 값은 비워 둔다. engine/edits.py 와 같은 뜻 */
+export type ScoreEdit = {
+  op: "set_pitch" | "delete_note" | "transpose" | "clear" | "simplify" | "set_chord" | "remove_part" | "set_tempo";
+  part?: "melody" | "accomp" | "bass" | "harmony" | "drums";
+  bar?: number;
+  bar_end?: number;
+  index?: number;
+  pitch?: string;
+  semitones?: number;
+  chord?: string;
+  beat?: number;
+  tempo?: number;
+};
+
+export type FileKind = "musicxml" | "midi" | "pdf" | "tab_pdf" | "gp5" | "analysis" | "parts";
 
 export type UploadOptions = {
   arrangement: Arrangement;
@@ -196,6 +212,30 @@ export async function arrangeJob(
   return res.json();
 }
 
+/** 악보 부분 수정 (3-3): 수정 목록을 보내면 같은 편성으로 제자리에서 다시 만든다 (몇 초). 끝나면 status.version 이 오른다. */
+export async function editJob(
+  apiUrl: string,
+  jobId: string,
+  accessKey: string,
+  edits: ScoreEdit[],
+  reset = false,
+): Promise<{ job_id: string; edits: string[]; count: number }> {
+  const res = await fetch(`${apiUrl}/jobs/${jobId}/edit`, {
+    method: "POST",
+    headers: { "X-Access-Key": accessKey, "Content-Type": "application/json" },
+    body: JSON.stringify({ edits, reset }),
+  });
+  if (!res.ok) throw new ApiError(await readError(res, "수정을 적용하지 못했습니다"), res.status);
+  return res.json();
+}
+
+/** 역할별 음표 목록 (parts.json) — 대화에서 악보를 읽을 때 */
+export async function fetchParts<T>(apiUrl: string, jobId: string, accessKey: string, version?: number): Promise<T> {
+  const res = await fetch(fileUrl(apiUrl, jobId, accessKey, "parts", version), { cache: "no-store" });
+  if (!res.ok) throw new ApiError(await readError(res, "악보 음표 목록을 받지 못했습니다"), res.status);
+  return res.json();
+}
+
 /** 3) 작업 상태 조회 — access_key 로 그 작업만 읽는다. */
 export async function getJob(apiUrl: string, jobId: string, accessKey: string): Promise<JobStatus> {
   const res = await fetch(`${apiUrl}/jobs/${jobId}`, { headers: { "X-Access-Key": accessKey }, cache: "no-store" });
@@ -210,8 +250,8 @@ export async function retryJob(apiUrl: string, jobId: string, accessKey: string)
 }
 
 /** 4) 결과 파일 주소 — <a href> 로 바로 내려받을 수 있게 key 를 쿼리로 붙인다. */
-export function fileUrl(apiUrl: string, jobId: string, accessKey: string, kind: FileKind): string {
-  return `${apiUrl}/jobs/${jobId}/files/${kind}?key=${encodeURIComponent(accessKey)}`;
+export function fileUrl(apiUrl: string, jobId: string, accessKey: string, kind: FileKind, version?: number): string {
+  return `${apiUrl}/jobs/${jobId}/files/${kind}?key=${encodeURIComponent(accessKey)}${version ? `&v=${version}` : ""}`;
 }
 
 /** 브라우저에서 음원·동영상 길이(초)를 읽는다. 못 읽으면 null (서버가 다시 검사한다). */

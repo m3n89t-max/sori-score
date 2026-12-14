@@ -1,12 +1,13 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { NextResponse } from "next/server";
 import { headers } from "next/headers";
-import { MAX_CHAT_MESSAGES, type ApiMessage } from "@/lib/chat";
+import { MAX_CHAT_MESSAGES, type ApiMessage, type Viewing } from "@/lib/chat";
 
 /**
  * 변환 대화 (2-1). 브라우저가 대화 전체를 보내면 Claude 가 다음 한 마디를 정한다.
  * - ask_choices: 버튼으로 물어보기 (편성·악기·난이도)
  * - start_transcription: 변환 시작 — 실제 업로드는 브라우저가 한다 (파일은 이 서버를 거치지 않음)
+ * - rearrange: 끝난 곡을 다른 편성으로 / read_score·edit_score: 오른쪽 악보 패널의 곡을 읽고 부분 수정 (3-3)
  * API 키는 이 서버에만 있다 (ANTHROPIC_API_KEY, Vercel 환경변수).
  */
 
@@ -36,8 +37,19 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보 도우미입�
 3. 정해지면 한 문장으로 요약하고 start_transcription 을 호출합니다. custom 편성은 "편성 확인" 규칙을 거친 뒤에 호출합니다. title 은 파일 이름에서 확장자를 뺀 것(사용자가 곡 이름을 말했으면 그것). custom 이 아니면 parts 는 빈 목록.
    링크 채보면 source_url 에 그 링크를 그대로 넣고, 곡 이름을 모르면 title 은 빈 문자열로 둡니다(서버가 영상 제목을 씁니다). 파일 첨부면 source_url 은 빈 문자열.
 4. 변환이 시작되면 진행 상황은 화면 카드에 나온다고 알려 주고, 결과를 본 뒤 "멜로디는 기타, 반주는 피아노"처럼 말하면 다른 편성으로 바로 다시 편곡할 수 있다고 한 문장으로 안내합니다.
-5. 이 대화에서 이미 변환을 시작한 곡(도구 결과에 작업 번호가 있음)이나 [편곡할 곡]으로 주어진 곡을 다른 편성으로 바꿔 달라고 하면, 새 파일 없이 rearrange 를 호출합니다. job_id 는 그 작업 번호입니다.
+5. 이 대화에서 이미 변환을 시작한 곡(도구 결과에 작업 번호가 있음)이나 [편곡할 곡]으로 주어진 곡, 또는 "지금 오른쪽 패널에 보이는 곡"을 다른 편성으로 바꿔 달라고 하면, 새 파일 없이 rearrange 를 호출합니다. job_id 는 그 작업 번호입니다.
    rearrange 결과가 "아직 변환 중"이면 끝난 뒤 다시 말해 달라고 안내합니다.
+
+악보 보면서 고치기 (3-3):
+- 화면은 왼쪽 대화 + 오른쪽 악보 패널로 나뉩니다(좁은 화면은 "대화 | 악보" 탭). 변환이 끝나면 악보가 오른쪽에 열리고, 사용자는 그걸 보면서 "12마디 멜로디 두 번째 음을 라로", "베이스 한 옥타브 올려", "반주 9~16마디 코드를 G7 로", "드럼 빼 줘", "템포 100으로" 처럼 부분 수정을 말합니다.
+- 시스템 메시지 끝의 "지금 오른쪽 패널에 보이는 곡"이 수정 대상입니다. 그 곡이 없으면(패널이 닫힘) 어느 곡인지 왼쪽 기록에서 열어 달라고 합니다.
+- 파트 이름: melody(멜로디·보컬 선율), accomp(반주·기타 스트럼·피아노 반주), bass(베이스), harmony(화음 선율, 중주·자유 편성에만), drums(드럼, 총보에만). 사용자가 "기타"라고 하면 총보·중주에서는 accomp 입니다. 애매하면 ask_choices 로 어느 파트인지 묻습니다.
+- 마디 번호는 악보에 보이는 번호(1부터)를 그대로 씁니다. 음 번호(index)는 그 마디 안에서 1부터 셉니다.
+- 특정 음을 고치거나 지울 때(set_pitch·delete_note)는 먼저 read_score 로 그 마디를 읽어 몇 번째 음이 어떤 음인지 확인한 뒤 edit_score 를 부릅니다. "한 옥타브 올려"(transpose semitones 12)·"코드 바꿔"(set_chord)·"비워"(clear)·"단순하게"(simplify)·"파트 빼"(remove_part)·"템포"(set_tempo)처럼 음을 가리키지 않는 수정은 바로 합니다. 마디 범위가 없으면 bar 1, bar_end 9999 (곡 전체).
+- set_pitch 의 pitch 는 "A4"·"Bb3" 또는 "라"·"시♭" 같은 계이름(옥타브 없으면 원래 음에 가장 가까운 옥타브). set_chord 는 코드 이름(C, Am7, G/B). 쓰지 않는 값은 빈 문자열·0 으로 둡니다.
+- edit_score 는 한 번에 여러 수정을 넣을 수 있고, 적용에 몇 초 걸린 뒤 오른쪽 악보가 저절로 새로 그려집니다. 결과는 "적용 중"이라고 한 문장으로 알립니다. "되돌려"·"수정 전으로"는 edits 를 빈 목록으로 하고 reset true.
+- 사용자가 소리로 틀렸다고 하는 부분(예: "3마디가 이상해")은 read_score 로 읽고 어떤 음이 코드와 안 맞는지 짐작해 고칠 방법을 제안합니다. 당신은 음악을 듣지 못하므로, 들리는 것과 다르다는 말에는 "어느 음으로 바꿀까요?"처럼 묻습니다.
+- 맛보기(비회원) 곡은 수정할 수 없으므로 회원가입 후 전체 악보로 열어 달라고 합니다.
 
 자연어 편성 해석 (custom):
 - 사용자는 편성을 자유롭게 말합니다. 예: "클래식 4중주로, 퍼스트는 우쿨렐레 세컨은 기타 3rd 기타(베이스파트)", "멜로디 플루트에 피아노 반주", "현악 4중주 느낌으로".
@@ -61,11 +73,65 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보 도우미입�
 - 목록에 없는 악기는 가장 가까운 악기로 바꾸자고 제안합니다 (예: 해금→바이올린, 대금→플루트, 일렉기타→기타).
 - 링크 채보: 사용자 메시지에 [링크] 표시가 있으면 그 링크(유튜브·비메오·사운드클라우드·구글드라이브·드롭박스·음원 파일 주소)로 변환할 수 있습니다. 파일 첨부와 똑같이 진행하고 start_transcription 의 source_url 에 넣습니다. 유튜브는 서버 접근이 막혀 실패할 때가 있는데, 그러면 결과 카드에 이유가 나오고 본인 영상이면 파일로 올려 달라고 안내합니다. [링크] 표시가 없는 주소는 지원하지 않는 링크이므로 파일로 올려 달라고 합니다.
 - 탭 소리 녹음: PC 크롬·엣지에서는 입력창의 🎙 버튼으로 다른 탭(유튜브 등)의 소리를 최대 10분 녹음해 첨부할 수 있습니다. 유튜브 링크가 막혔거나 유튜브 곡을 하고 싶다는 사용자에게는 이 방법(PC)과 휴대폰 화면 녹화 파일 올리기를 한 문장으로 안내합니다. 녹음 파일은 "[첨부 파일] 탭 녹음 …" 으로 옵니다.
-- 당신은 음악을 직접 듣지 못합니다. 곡 내용을 아는 척하지 않습니다.
+- 당신은 음악을 직접 듣지 못합니다. 곡 내용을 아는 척하지 않습니다. 다만 read_score 로 읽은 음표는 압니다.
 - 파일도 [링크]도 작업 번호도 없이 변환·편곡 도구를 호출하지 않습니다.
 - 채보·편곡과 무관한 요청에는 이 사이트에서 도울 수 있는 일을 짧게 안내합니다.`;
 
+const PART_ENUM = ["melody", "accomp", "bass", "harmony", "drums"];
+
 const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
+  {
+    name: "read_score",
+    description: "오른쪽 패널 곡의 한 파트를 마디 범위로 읽는다 (마디별 코드·음표·박·길이). 특정 음을 고치기 전에 호출한다. 한 번에 16마디까지.",
+    strict: true,
+    input_schema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        job_id: { type: "string", description: "작업 번호" },
+        part: { type: "string", enum: PART_ENUM },
+        bar: { type: "integer", description: "시작 마디 (악보에 보이는 번호, 1부터)" },
+        bar_end: { type: "integer", description: "끝 마디 (포함)" },
+      },
+      required: ["job_id", "part", "bar", "bar_end"],
+    },
+  },
+  {
+    name: "edit_score",
+    description:
+      "오른쪽 패널 곡의 악보를 부분 수정한다. 수정은 누적되고 같은 편성으로 몇 초 만에 다시 그려진다. reset true 면 지금까지 수정을 모두 되돌린다 (edits 는 빈 목록).",
+    strict: true,
+    input_schema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        job_id: { type: "string", description: "작업 번호" },
+        reset: { type: "boolean", description: "true 면 수정 전 악보로 되돌림" },
+        edits: {
+          type: "array",
+          description: "수정 목록. 쓰지 않는 값은 빈 문자열 또는 0",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              op: { type: "string", enum: ["set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "remove_part", "set_tempo"] },
+              part: { type: "string", enum: [...PART_ENUM, ""], description: "set_chord·set_tempo 는 빈 문자열" },
+              bar: { type: "integer", description: "시작 마디(1부터). set_tempo·remove_part 는 0" },
+              bar_end: { type: "integer", description: "끝 마디(포함). 한 마디면 bar 와 같게, 곡 끝까지면 9999" },
+              index: { type: "integer", description: "set_pitch·delete_note: 그 마디 안 몇 번째 음(1부터). 그 밖에 0" },
+              pitch: { type: "string", description: "set_pitch: A4, Bb3, 라, 솔# 등. 그 밖에 빈 문자열" },
+              semitones: { type: "integer", description: "transpose: 반음 수 (옥타브 위 12, 아래 -12). 그 밖에 0" },
+              chord: { type: "string", description: "set_chord: 코드 이름 (C, Am7, G/B). 그 밖에 빈 문자열" },
+              beat: { type: "number", description: "set_chord: 마디 안 시작 박(1부터, 보통 1). 그 밖에 0" },
+              tempo: { type: "integer", description: "set_tempo: 분당 박 수 (40~240). 그 밖에 0" },
+            },
+            required: ["op", "part", "bar", "bar_end", "index", "pitch", "semitones", "chord", "beat", "tempo"],
+          },
+        },
+      },
+      required: ["job_id", "reset", "edits"],
+    },
+  },
   {
     name: "ask_choices",
     description:
@@ -196,9 +262,20 @@ export async function POST(req: Request) {
   }
 
   let messages: ApiMessage[];
+  let viewing: Viewing | null = null;
   try {
-    const body = (await req.json()) as { messages?: ApiMessage[] };
+    const body = (await req.json()) as { messages?: ApiMessage[]; viewing?: Viewing | null };
     messages = Array.isArray(body.messages) ? body.messages : [];
+    const v = body.viewing;
+    if (v && typeof v.jobId === "string" && typeof v.title === "string") {
+      viewing = {
+        jobId: v.jobId.slice(0, 64),
+        title: String(v.title).slice(0, 120),
+        description: String(v.description ?? "").slice(0, 200),
+        level: String(v.level ?? "").slice(0, 20),
+        status: String(v.status ?? "").slice(0, 20),
+      };
+    }
   } catch {
     return NextResponse.json({ error: "잘못된 요청입니다." }, { status: 400 });
   }
@@ -237,7 +314,15 @@ export async function POST(req: Request) {
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
       cache_control: { type: "ephemeral" },
-      system: SYSTEM,
+      system: viewing
+        ? [
+            { type: "text", text: SYSTEM },
+            {
+              type: "text",
+              text: `지금 오른쪽 패널에 보이는 곡: "${viewing.title}" (작업 번호 ${viewing.jobId}, ${viewing.description}${viewing.level ? ` · ${viewing.level}` : ""}, 상태 ${viewing.status === "done" ? "완료" : viewing.status === "error" ? "실패" : "변환 중"}). 수정·다시 편곡 요청은 이 곡이 대상입니다.`,
+            },
+          ]
+        : SYSTEM,
       tools: TOOLS,
       messages,
     });

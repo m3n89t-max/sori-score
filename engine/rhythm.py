@@ -325,6 +325,18 @@ def root_bass(segs, beats_per_bar: int, lo: int = 28, hi: int = 52) -> list[Even
 
 
 # ---------- 편곡기가 쓰는 입구 --------------------------------------------------------------------------------
+def bar_offset(an: dict) -> int:
+    """마디 1 이 틱 0 에 오도록 모든 편곡에 똑같이 더하는 값 (온마디 단위). 채보 결과와 코드만 보고 정하므로
+    편성이 달라도 마디 번호가 같다 — 대화로 "12마디"를 고칠 때 그 번호가 모든 악보에서 같은 자리다."""
+    import analysis as A
+    measure = an["grid"]["num_beats"] * TPB
+    firsts = [t for t, _, _ in an["melody"] + an["guitar"]["easy"] + an["guitar"]["faithful"] + an["bass"] + an["drums"]]
+    firsts += [s.tick for s in A.chord_data(an)[0] if s.root >= 0]
+    if not firsts:
+        return 0
+    return -(min(firsts) // measure) * measure
+
+
 def parts_present(an: dict) -> dict[str, bool]:
     """곡에 실제로 있는 파트. 요청한 구성(an["sources"])과 채보 결과(음표 수)를 함께 본다."""
     bar = an["grid"]["num_beats"] * TPB

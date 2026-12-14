@@ -29,6 +29,29 @@ export type StartInput = {
   sources: ("vocals" | "guitar" | "bass" | "drums")[]; // 곡에 있는 파트 (3-2). 빈 목록이면 전부
 };
 
+/** 악보 부분 수정 (edit_score 도구, 3-3) */
+export type EditInput = {
+  job_id: string;
+  edits: {
+    op: "set_pitch" | "delete_note" | "transpose" | "clear" | "simplify" | "set_chord" | "remove_part" | "set_tempo";
+    part: "melody" | "accomp" | "bass" | "harmony" | "drums" | "";
+    bar: number;
+    bar_end: number;
+    index: number;
+    pitch: string;
+    semitones: number;
+    chord: string;
+    beat: number;
+    tempo: number;
+  }[];
+};
+
+/** 악보 읽기 (read_score 도구, 3-3): 한 파트의 마디 범위를 글로 받는다 */
+export type ReadInput = { job_id: string; part: "melody" | "accomp" | "bass" | "harmony" | "drums"; bar: number; bar_end: number };
+
+/** 오른쪽 패널에 보이는 곡 — 대화 요청마다 같이 보내 "이 곡"이 무엇인지 알린다 */
+export type Viewing = { jobId: string; title: string; description: string; level: string; status: string };
+
 /** AI 가 끝난 곡을 다른 편성으로 다시 편곡할 때 (rearrange 도구) */
 export type RearrangeInput = {
   job_id: string;

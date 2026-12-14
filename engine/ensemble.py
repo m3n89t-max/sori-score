@@ -101,7 +101,8 @@ def arrange(gtr, line, n_parts, level, scale=None):
     return accomp, bass, harmony
 
 
-def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", title="소리악보") -> dict:
+def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", title="소리악보",
+                   edits: list[dict] | None = None) -> dict:
     """Write <out>.musicxml and <out>.mid for a guitar duo / trio / quartet (from analysis.json data)."""
     import analysis as A
     import chords as ch
@@ -110,11 +111,15 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     if instrument not in INSTRUMENTS or level not in RANGE:
         raise ValueError(f"unknown instrument/level: {instrument}/{level}")
 
+    import edits as E
     import rhythm as R
     grid = A.GridInfo(an["grid"])
+    measure = grid.num_beats * TPB
     # 2-2: chord progression first; it gives the key and cleans the melody and the guitar chords
     segs, ckey = A.chord_data(an)
     scale = ckey.scale
+    off = R.bar_offset(an)
+    segs = E.apply_chords(segs, edits, measure, off)        # 3-3
     # 3-1: rhythm-cleaned lines; easy level: accompaniment rewritten from the chords; no vocal: guitar top line
     gtr = R.guitar_events(an, level, segs)
     line = R.melody_line(an, level)
@@ -127,24 +132,28 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
     accomp, bass, harmony = arrange(gtr, line, parts, level, scale)
 
-    measure = grid.num_beats * TPB
+    line, accomp, bass, harmony = ([(t + off, l, p) for t, l, p in ev if t + off >= 0]
+                                   for ev in (line, accomp, bass, harmony))
+    roles = E.apply_parts({"melody": line, "harmony": harmony, "accomp": accomp, "bass": bass}, edits, measure)   # 3-3
+    line, harmony, accomp, bass = roles["melody"], roles["harmony"], roles["accomp"], roles["bass"]
     allev = line + accomp + bass + harmony
     if not allev:
         raise ValueError("만들 음표가 없습니다")
-    off = -(min(e[0] for e in allev) // measure) * measure
-    line, accomp, bass, harmony = ([(t + off, l, p) for t, l, p in ev] for ev in (line, accomp, bass, harmony))
-    end = (max(e[0] + e[1] for e in line + accomp + bass + harmony) // measure + 1) * measure
+    end = (max(e[0] + e[1] for e in allev) // measure + 1) * measure
+    bpm = E.tempo(edits, grid.tempo)
 
     ks = key.Key(ch.NAMES_SHARP[ckey.tonic], ckey.mode)   # the key the chords were extracted in (chord names match)
 
     name, inst_cls, clef_cls = INSTRUMENTS[instrument]
     ts = f"{grid.num_beats}/4"
     if parts == 4:
-        roles = [("1 (멜로디)", line), ("2 (화음 선율)", harmony), ("3 (반주)", accomp), ("4 (베이스)", bass)]
+        staves = [("1 (멜로디)", line), ("2 (화음 선율)", harmony), ("3 (반주)", accomp), ("4 (베이스)", bass)]
+        roles_named = [("melody", 1), ("harmony", 2), ("accomp", 3), ("bass", 4)]
     else:
-        roles = [("1 (멜로디)", line), ("2 (반주)", accomp)] + ([("3 (베이스)", bass)] if parts == 3 else [])
-    m21parts = [build_part(f"{name} {r}", inst_cls(), ev, clef_cls(), ts, end, ks=ks) for r, ev in roles]
-    m21parts[0].insert(0, m21tempo.MetronomeMark(number=grid.tempo))
+        staves = [("1 (멜로디)", line), ("2 (반주)", accomp)] + ([("3 (베이스)", bass)] if parts == 3 else [])
+        roles_named = [("melody", 1), ("accomp", 2)] + ([("bass", 3)] if parts == 3 else [])
+    m21parts = [build_part(f"{name} {r}", inst_cls(), ev, clef_cls(), ts, end, ks=ks) for r, ev in staves]
+    m21parts[0].insert(0, m21tempo.MetronomeMark(number=bpm))
     segs = ch.shifted(segs, off)
 
     md = metadata.Metadata(title=title)
@@ -166,9 +175,12 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     drop_empty_voices(score)
     score.write("musicxml", fp=str(out.with_suffix(".musicxml")))
     score.write("midi", fp=str(out.with_suffix(".mid")))
+    parts_path = out.with_name(out.name + "_parts.json")
+    E.write_parts(parts_path, {r: ev for r, ev in roles.items() if r in {q for q, _ in roles_named}}, segs, ckey, measure, bpm)
     return {"key": str(ks), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
-            "snapped": {"melody": moved_v, "guitar_dropped": dropped_g},
-            "tempo": grid.tempo, "time_signature": ts, "melody_octave_shift": k,
+            "snapped": {"melody": moved_v, "guitar_dropped": dropped_g}, "parts_json": str(parts_path),
+            "edits": E.describe(edits),
+            "tempo": bpm, "time_signature": ts, "melody_octave_shift": k,
             "vocal_noise_removed": quiet + dropped, "octave_slips_fixed": moved, "melody_notes": len(line),
             "harmony_notes": len(harmony), "accomp_events": len(accomp), "bass_notes": len(bass),
             "measures": end // measure}

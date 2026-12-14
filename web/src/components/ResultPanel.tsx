@@ -27,16 +27,17 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
   const [unlocked, setUnlocked] = useState(false);
   const preview = status.plan === "preview" && !unlocked;
 
+  const version = status.version ?? 0;   // 부분 수정(3-3)으로 다시 만들면 오름 → 악보를 다시 받는다
   useEffect(() => {
     let alive = true;
-    fetch(fileUrl(apiUrl, jobId, accessKey, "musicxml"))
+    fetch(fileUrl(apiUrl, jobId, accessKey, "musicxml", version), { cache: "no-store" })
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`악보 파일을 받지 못했습니다 (${r.status})`))))
       .then((t) => alive && setXml(t))
       .catch((e) => alive && setErr(e instanceof Error ? e.message : "악보 파일을 받지 못했습니다"));
     return () => {
       alive = false;
     };
-  }, [apiUrl, jobId, accessKey, unlocked]);
+  }, [apiUrl, jobId, accessKey, unlocked, version]);
 
   const parts = useMemo(() => (xml ? listParts(xml) : []), [xml]);
   const shown = useMemo(
@@ -46,7 +47,9 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
   const files = status.files ?? {};
   const s = (status.summary ?? {}) as Record<string, unknown>;
 
+  const edits = Array.isArray(status.edits) ? status.edits.length : 0;
   const summaryLine = [
+    edits ? `수정 ${edits}개 적용` : null,
     s.key ? `${String(s.key).replace(" major", "장조").replace(" minor", "단조")}` : null,
     s.tempo ? `♩= ${s.tempo}` : null,
     s.time_signature ? `${s.time_signature} 박자` : null,
@@ -101,7 +104,7 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
           {DOWNLOADS.filter((d) => d.kind in files).map((d) => (
             <a
               key={d.kind}
-              href={fileUrl(apiUrl, jobId, accessKey, d.kind)}
+              href={fileUrl(apiUrl, jobId, accessKey, d.kind, version)}
               download
               title={d.hint}
               className="rounded-lg border border-line bg-white px-3 py-1.5 text-sm transition hover:border-accent hover:text-accent-ink"

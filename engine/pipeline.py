@@ -109,15 +109,15 @@ ARRANGEMENTS = ("score", *PARTS, "custom")
 
 
 def arrange(an: dict, out_base: Path, arrangement: str, instrument: str, level: str, title: str,
-            parts: list[dict] | None = None) -> dict:
+            parts: list[dict] | None = None, edits: list[dict] | None = None) -> dict:
     if arrangement == "score":
         from score import build_score
-        return build_score(an, level, out_base, title)
+        return build_score(an, level, out_base, title, edits)
     if arrangement == "custom":
         import orchestrate
-        return orchestrate.build(an, parts or [], level, out_base, title)
+        return orchestrate.build(an, parts or [], level, out_base, title, edits)
     from ensemble import build_ensemble
-    return build_ensemble(an, out_base, PARTS[arrangement], instrument, level, title)
+    return build_ensemble(an, out_base, PARTS[arrangement], instrument, level, title, edits)
 
 
 def arrange_label(arrangement: str, parts: list[dict] | None) -> str:
@@ -215,6 +215,8 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
              "gp5": out / "tab.gp5", "analysis": out / "analysis.json"}
     if (out / "tab.pdf").exists():
         files["tab_pdf"] = out / "tab.pdf"
+    if summary.get("parts_json"):
+        files["parts"] = Path(summary["parts_json"])
 
     keys = list(timings)
     secs = {k: round(timings[keys[i + 1]] - timings[k], 1) for i, k in enumerate(keys[:-1])}
@@ -227,8 +229,10 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
 
 def rearrange(analysis_json: str | Path, workdir: str | Path, arrangement: str = "custom", instrument: str = "guitar",
               level: str = "easy", title: str = "소리악보", progress: Progress = _noop,
-              parts: list[dict] | None = None, chord_sheet: list[str] | None = None) -> dict:
-    """Another arrangement of an already transcribed song (seconds, no GPU): analysis.json -> score + PDF."""
+              parts: list[dict] | None = None, chord_sheet: list[str] | None = None,
+              edits: list[dict] | None = None) -> dict:
+    """Another arrangement of an already transcribed song (seconds, no GPU): analysis.json -> score + PDF.
+    edits: 3-3 partial edits ("bar 12 melody 2nd note -> A"), applied after rhythm cleanup, before notation."""
     _check(arrangement, level, parts)
     import analysis as A
     an = A.load(analysis_json)
@@ -239,7 +243,7 @@ def rearrange(analysis_json: str | Path, workdir: str | Path, arrangement: str =
     t0 = time.time()
     progress("arranging", STAGE_PROGRESS["arranging"], arrange_label(arrangement, parts))
     base = work / "score"
-    summary = arrange(an, base, arrangement, instrument, level, title, parts)
+    summary = arrange(an, base, arrangement, instrument, level, title, parts, edits)
     t1 = time.time()
     progress("rendering", STAGE_PROGRESS["rendering"], "PDF 만들기 (MuseScore)")
     render_pdf(base.with_suffix(".musicxml"), base.with_suffix(".pdf"))
@@ -252,6 +256,8 @@ def rearrange(analysis_json: str | Path, workdir: str | Path, arrangement: str =
         files["gp5"] = gp5
         if render_tab_pdf(gp5, work / "tab.pdf"):
             files["tab_pdf"] = work / "tab.pdf"
+    if summary.get("parts_json"):
+        files["parts"] = Path(summary["parts_json"])
     return {"files": {k: str(v) for k, v in files.items()},
             "summary": {**summary, "arrangement": arrangement, "instrument": instrument, "level": level,
                         "chord_sheet": an.get("chord_sheet")},

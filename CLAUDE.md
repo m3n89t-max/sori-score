@@ -10,6 +10,7 @@
   - `chords.py` 코드 추출(박마다 크로마 → 장·단3화음 + Viterbi) → 악보 위 코드 이름, 코드·조에 안 맞는 짧은 음 정리 (2-2)
   - `analysis.py` 채보 결과(박자·멜로디·기타 두 난이도·베이스·드럼·코드)를 `analysis.json` 하나로 저장 → 편곡은 이 파일만으로 다시 만듦. `sources`(곡에 있는 파트)로 없는 파트는 비움
   - `rhythm.py` 박자 정리 (3-1): 템포 절반·두 배 검사(`fix_tempo`, 저장·불러올 때 한 번), 틈 메우기·같은 음 합치기·난이도별 격자 양자화, 쉬운 버전 반주·베이스를 코드 진행으로 새로 씀(`strum_pattern`·`root_bass`), 음표 거의 없는 파트 제외(`parts_present`). 총보·중주·자유 편성은 모두 `melody_line`·`guitar_events`·`bass_line`·`drum_events`로 재료를 받는다
+  - `edits.py` 악보 부분 수정 (3-3): 대화에서 온 수정 목록(set_pitch·delete_note·transpose·clear·simplify·set_chord·remove_part·set_tempo, 파트는 역할 이름, 마디는 악보에 보이는 번호)을 `score.py`·`ensemble.py`·`orchestrate.py` 가 만들기 직전에 적용. `bar_offset`(rhythm.py)로 편성마다 마디 번호를 맞춤. 결과에 `<out>_parts.json`(역할별 음표·코드)을 써서 화면이 AI 에게 악보를 글로 읽어 줌(`web/src/lib/score-text.ts`)
   - `fretted.py` 자유 편성의 기타·우쿨렐레 TAB(GP5, 우쿨렐레 코드 운지표)
   - `orchestrate.py` 자유 편성 (2-3): 역할(melody/harmony/accomp/bass) × 악기 18종, `--parts` JSON
   - `score.py` 총보 생성 (곡에 있는 파트만: 보컬·기타·베이스·드럼 → MusicXML·MIDI, 정리된 기타 파트의 TAB GP5)
@@ -18,7 +19,7 @@
   - `pipeline.py` 한 곡 처리 전체(ffmpeg→Demucs→Guitab→운지→악보→PDF; `--sources guitar`면 분리 생략), `modal_app.py` Modal 배포 정의
   - 링크 채보(2-4): `POST /jobs/link`(url 폼) → 변환 컨테이너가 yt-dlp 로 소리만 받아 같은 파이프라인. 받은 소리는 변환 뒤 지움. 유튜브는 Modal IP 를 "로봇 확인"으로 막아 실패함(우회하지 않기로 함, 사용자에게 이유 표시). `yt_probe.py` 는 그 실측 스크립트. 유튜브 대안은 화면의 🎙 탭 소리 녹음(Chat.tsx, PC 크롬·엣지 화면 공유 + MediaRecorder) — `web/scripts/diag-record.mjs` 로 시험
   - `requirements.txt` 엔진 의존성 (Python 3.11, Linux)
-- `web/` — Next.js 화면 (Vercel 프로젝트 `sori-score`, 팀 saerons-projects-5494f259). 배포 주소 https://soriscore.com (Vercel에서 구입, www→대표 주소 308), 예비 주소 https://sori-score-sooty.vercel.app
+- `web/` — Next.js 화면 (Vercel 프로젝트 `sori-score`, 팀 saerons-projects-5494f259). 메인(`app/page.tsx`)은 왼쪽 대화(`Chat.tsx`) + 오른쪽 악보 패널(1024px 미만은 "대화 | 악보" 탭). 대화 도구는 `api/chat/route.ts`(ask_choices·start_transcription·rearrange·read_score·edit_score), 수정은 `POST /jobs/{id}/edit`(Modal)로 제자리 재생성 → `status.version` 이 오르면 `ResultPanel` 이 악보를 다시 받음. 배포 주소 https://soriscore.com (Vercel에서 구입, www→대표 주소 308), 예비 주소 https://sori-score-sooty.vercel.app
   - `src/app/api/tickets`(회원이면 곡 1개 차감 후 plan=member, 비회원 plan=preview)·`api/account`(되돌리기)·`api/jobs/[id]/unlock` 서버 토큰은 여기서만 사용. `scripts/e2e.mjs` 배포 사이트 끝-끝 시험
   - 회원: `src/lib/auth.ts`(브라우저, 구글·카카오) · `server-auth.ts`(사용자 토큰으로 DB 함수 호출, 비밀 키 안 씀) · `app/admin` 관리 화면
 - `supabase/migrations/` — 회원 DB(profiles·conversions·DB 함수). 운영 설정 절차는 `docs/SUPABASE_SETUP.md`. 로컬은 Docker + `npx supabase start`

@@ -11,6 +11,9 @@ type Props = {
   apiUrl: string;
   uploadRatio?: number | null; // 업로드 중이면 0~1
   onStatus?: (s: JobStatus) => void;
+  /** 대화 안의 작은 카드: 악보는 그리지 않고 "악보 보기" 버튼으로 오른쪽 패널을 연다 (3-3) */
+  compact?: boolean;
+  onOpen?: () => void;
 };
 
 /** 화면에 보여 주는 5단계. 서버 status → 단계 번호 */
@@ -33,7 +36,7 @@ const POLL_MS = 3000;
  * 작업 카드: 업로드 진행 → 3초마다 상태 폴링 → 5단계 진행 표시 → 완료/실패(다시 시도).
  * 악보 미리보기·내려받기는 1-6 에서 이 카드 아래에 붙는다.
  */
-export default function JobCard({ item, apiUrl, uploadRatio, onStatus }: Props) {
+export default function JobCard({ item, apiUrl, uploadRatio, onStatus, compact, onOpen }: Props) {
   const [status, setStatus] = useState<JobStatus | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -63,7 +66,7 @@ export default function JobCard({ item, apiUrl, uploadRatio, onStatus }: Props) 
       clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.jobId, item.accessKey, uploadRatio, pollKey]);
+  }, [item.jobId, item.accessKey, uploadRatio, pollKey, item.updatedAt]);   // updatedAt: 부분 수정 뒤 다시 폴링
 
   const retry = useCallback(async () => {
     if (!item.accessKey) return;
@@ -129,7 +132,20 @@ export default function JobCard({ item, apiUrl, uploadRatio, onStatus }: Props) 
             </button>
           </div>
         ) : status.status === "done" ? (
-          item.accessKey ? (
+          compact ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-accent-ink">변환 완료{status.version && status.version > 1 ? ` · 수정 ${status.version - 1}회` : ""}</p>
+              {onOpen && (
+                <button
+                  type="button"
+                  onClick={onOpen}
+                  className="rounded-lg border border-accent bg-accent px-3 py-1.5 text-sm font-medium text-white transition hover:opacity-90"
+                >
+                  악보 보기 →
+                </button>
+              )}
+            </div>
+          ) : item.accessKey ? (
             <ResultPanel apiUrl={apiUrl} jobId={item.jobId} accessKey={item.accessKey} status={status} />
           ) : (
             <p className="text-accent-ink">변환 완료</p>

@@ -248,15 +248,19 @@ def describe(parts: list[dict]) -> str:
     return ", ".join(f"{ROLE_KO[p['role']]} {CATALOG[p['instrument']].ko}" for p in parts)
 
 
-def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악보") -> dict:
+def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악보", edits: list[dict] | None = None) -> dict:
     """Write <out>.musicxml and <out>.mid for the requested instrumentation and return a summary."""
     parts = validate(parts)
     if level not in ("easy", "faithful"):
         raise ValueError("level 은 easy / faithful")
+    import edits as E
     grid = A.GridInfo(an["grid"])
     bpb = grid.num_beats
+    measure = bpb * TPB
     segs, key = A.chord_data(an)
     scale = key.scale
+    off = R.bar_offset(an)
+    segs = E.apply_chords(segs, edits, measure, off)        # 3-3
     melody = R.melody_line(an, level)            # 3-1: rhythm-cleaned; no vocal -> guitar top line
     melody, _ = ch.snap_line(melody, segs, scale, max_len=2 * GRID)
     has_bass = any(p["role"] == "bass" for p in parts)
@@ -281,15 +285,22 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
             inst = CATALOG[p["instrument"]]
             content[i] = (p, accomp_part(an, segs, mel_ref, inst, level, bpb, has_bass))
 
-    # 2) whole-bar offset so the music starts in bar 1
-    measure = bpb * TPB
+    # 2) whole-bar offset so the music starts in bar 1 (rhythm.bar_offset: the same bar numbers in every arrangement)
+    content = [(p, [(t + off, length, ps) for t, length, ps in ev if t + off >= 0]) for p, ev in content]
+    # 3-3: edits by role; a role used twice (two accomp parts) gets the edit on both ("accomp", "accomp 2")
+    seen_roles: dict[str, int] = {}
+    keyed = []
+    for p, ev in content:
+        seen_roles[p["role"]] = seen_roles.get(p["role"], 0) + 1
+        keyed.append(p["role"] if seen_roles[p["role"]] == 1 else f"{p['role']} {seen_roles[p['role']]}")
+    roles = E.apply_parts({k: ev for k, (_, ev) in zip(keyed, content)}, edits, measure)
+    content = [(p, roles[k]) for k, (p, _) in zip(keyed, content)]
     allev = [e for _, ev in content for e in ev]
     if not allev:
         raise ValueError("만들 음표가 없습니다")
-    off = -(min(e[0] for e in allev) // measure) * measure
-    content = [(p, [(t + off, length, ps) for t, length, ps in ev]) for p, ev in content]
-    end = (max(e[0] + e[1] for e in allev) + off) // measure * measure + measure
+    end = max(e[0] + e[1] for e in allev) // measure * measure + measure
     segs = ch.shifted(segs, off)
+    bpm = E.tempo(edits, grid.tempo)
 
     # 3) music21 parts; piano roles share one grand staff
     ts = f"{bpb}/4"
@@ -333,7 +344,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
         label = f"{inst.ko}{num} ({ROLE_KO[p['role']]})"
         m21parts.append(build_part(label, inst.make(), ev, inst.clef(), ts, end))
 
-    m21parts[0].insert(0, m21tempo.MetronomeMark(number=grid.tempo))
+    m21parts[0].insert(0, m21tempo.MetronomeMark(number=bpm))
 
     score = stream.Score()
     md = metadata.Metadata(title=title)
@@ -380,9 +391,12 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     tab_path = None
     if tab_tracks:
         tab_path = out.with_name(out.name + "_tab.gp5")
-        fretted.write_gp5(tab_tracks, segs, key, grid.tempo, bpb, TPB, end, title, tab_path)
+        fretted.write_gp5(tab_tracks, segs, key, bpm, bpb, TPB, end, title, tab_path)
+    parts_path = out.with_name(out.name + "_parts.json")
+    E.write_parts(parts_path, roles, segs, key, measure, bpm)
     return {"arrangement": "custom", "parts": parts, "tab_gp5": str(tab_path) if tab_path else None, "description": describe(parts), "key": str(key),
-            "tempo": grid.tempo, "time_signature": ts, "measures": end // measure, "chord_symbols": n_symbols,
+            "parts_json": str(parts_path), "edits": E.describe(edits),
+            "tempo": bpm, "time_signature": ts, "measures": end // measure, "chord_symbols": n_symbols,
             "chords": ch.to_json(segs, key, TPB),
             "notes": {f"{ROLE_KO[p['role']]} {CATALOG[p['instrument']].ko}": sum(len(e[2]) for e in ev)
                       for p, ev in content}}

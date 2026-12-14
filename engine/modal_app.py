@@ -55,6 +55,7 @@ LINK_TIMEOUT = 240                          # 링크에서 소리 받기 제한 
 ARRANGEMENTS = ("score", "duet", "trio", "quartet", "custom")
 SOURCES = ("vocals", "guitar", "bass", "drums")   # 곡에 있는 파트 (3-2)
 MAX_REARRANGE = 30                          # 한 곡에서 다시 편곡할 수 있는 횟수 (남용 방지)
+STAGE_PROGRESS_ARRANGING = 80               # pipeline.STAGE_PROGRESS["arranging"]
 INSTRUMENTS = ("guitar", "classical")
 LEVELS = ("faithful", "easy")
 RETENTION_DAYS = 30
@@ -68,9 +69,10 @@ KST_OFFSET = 9 * 3600                       # 하루 기준: 한국 시간 자�
 SPEED_RATIO = {"cpu": 1.2, "gpu": 0.4}
 
 FILE_NAMES = {"musicxml": "score.musicxml", "midi": "score.mid", "pdf": "score.pdf", "tab_pdf": "tab.pdf", "gp5": "tab.gp5",
-              "analysis": "analysis.json"}
+              "analysis": "analysis.json", "parts": "parts.json"}
 FILE_TYPES = {"musicxml": "application/vnd.recordare.musicxml+xml", "midi": "audio/midi", "pdf": "application/pdf",
-              "tab_pdf": "application/pdf", "gp5": "application/octet-stream", "analysis": "application/json"}
+              "tab_pdf": "application/pdf", "gp5": "application/octet-stream", "analysis": "application/json",
+              "parts": "application/json"}
 
 app = modal.App(APP_NAME)
 
@@ -332,8 +334,9 @@ def process_arrange(job_id: str) -> dict:
 
     jobs_volume.reload()
     st = status_dict.get(job_id) or {}
-    src_dir = JOBS_ROOT / st.get("source_job", "")
+    src_dir = JOBS_ROOT / (st.get("source_job") or job_id)   # 부분 수정(3-3)은 원본 작업 자신을 제자리에서 다시 만든다
     started = _now()
+    old_files = dict(st.get("files") or {})
 
     def progress(stage: str, pct: int, msg: str):
         _set_status(job_id, status=stage, progress=pct, message=msg, eta_seconds=10, device="cpu")
@@ -342,7 +345,8 @@ def process_arrange(job_id: str) -> dict:
         work = Path("/tmp") / f"arr_{job_id}"
         res = pipeline.rearrange(src_dir / "out" / FILE_NAMES["analysis"], work, st.get("arrangement", "custom"),
                                  st.get("instrument", "guitar"), st.get("level", "easy"), st.get("title", "소리악보"),
-                                 progress=progress, parts=st.get("parts"), chord_sheet=st.get("chord_sheet"))
+                                 progress=progress, parts=st.get("parts"), chord_sheet=st.get("chord_sheet"),
+                                 edits=st.get("edits"))
         out = JOBS_ROOT / job_id / "out"
         out.mkdir(parents=True, exist_ok=True)
         files = {}
@@ -352,12 +356,18 @@ def process_arrange(job_id: str) -> dict:
         for key in ("tab_pdf", "gp5", "analysis"):   # 새 편성에 TAB 이 없으면 원본의 기타 TAB·분석 파일
             f = src_dir / "out" / FILE_NAMES[key]
             if key not in files and f.exists():
-                shutil.copy(f, out / FILE_NAMES[key])
+                if f.resolve() != (out / FILE_NAMES[key]).resolve():
+                    shutil.copy(f, out / FILE_NAMES[key])
                 files[key] = FILE_NAMES[key]
+        for key, name in old_files.items():        # 제자리 수정: 이번에 안 만든 파일(원본의 분석 파일 등)은 그대로
+            if key not in files and (out / name).exists():
+                files[key] = name
         jobs_volume.commit()
         shutil.rmtree(work, ignore_errors=True)
+        summary = {**(st.get("summary") or {}), **res["summary"]} if st.get("edits") and not st.get("source_job") else res["summary"]
         return _set_status(job_id, status="done", progress=100, message="완료", eta_seconds=0, files=files,
-                           summary=res["summary"], timings=res["timings"], seconds=round(_now() - started, 1))
+                           summary=summary, timings=res["timings"], seconds=round(_now() - started, 1),
+                           version=int(st.get("version", 0)) + 1)
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         return _set_status(job_id, status="error", error=str(e)[-1500:], seconds=round(_now() - started, 1))
@@ -663,7 +673,7 @@ def api():
         st = job_auth(job_id, authorization, x_access_key, key)
         public = {k: st.get(k) for k in ("status", "progress", "message", "eta_seconds", "error", "title", "arrangement",
                                           "instrument", "level", "duration", "files", "summary", "timings", "seconds",
-                                          "created_at", "updated_at", "parts", "source_job", "plan", "sources")}
+                                          "created_at", "updated_at", "parts", "source_job", "plan", "sources", "edits", "version")}
         if st.get("plan") == "preview":
             public["preview_measures"] = PREVIEW_MEASURES
         public["job_id"] = job_id
@@ -723,6 +733,41 @@ def api():
         call = process_arrange.spawn(new_id)
         _set_status(new_id, call_id=call.object_id)
         return JSONResponse({"job_id": new_id, "access_key": access}, status_code=202)
+
+    @web.post("/jobs/{job_id}/edit")
+    async def edit_job(job_id: str, request: Request, authorization: str | None = Header(default=None),
+                       x_access_key: str | None = Header(default=None), key: str | None = Query(default=None)):
+        """악보 부분 수정 (3-3). 본문 JSON: {"edits": [{op, part, bar, ...}]} 또는 {"edits": [], "reset": true}.
+        편집은 이 작업에 누적되고, 같은 편성으로 제자리에서 다시 만든다 (몇 초, 사용량 안 씀). 끝나면 version 이 1 오른다."""
+        st = job_auth(job_id, authorization, x_access_key, key)
+        if st.get("plan") == "preview":
+            raise HTTPException(403, "맛보기 악보는 수정할 수 없습니다. 회원가입 후 전체 악보로 열어 주세요")
+        if st.get("status") != "done":
+            raise HTTPException(409, "변환이 아직 끝나지 않았습니다")
+        try:
+            body = await request.json()
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(400, "JSON 본문이 필요합니다") from e
+        import sys
+        sys.path.insert(0, REMOTE_ENGINE)
+        import edits as E
+        try:
+            new = E.validate(body.get("edits") or [])
+        except (ValueError, TypeError) as e:
+            raise HTTPException(400, f"수정 내용이 올바르지 않습니다: {e}") from e
+        current = [] if body.get("reset") else list(st.get("edits") or [])
+        current += new
+        if len(current) > E.MAX_EDITS:
+            raise HTTPException(429, f"한 곡에 수정은 {E.MAX_EDITS}개까지입니다")
+        jobs_volume.reload()
+        src = JOBS_ROOT / (st.get("source_job") or job_id) / "out" / FILE_NAMES["analysis"]
+        if not src.exists():
+            raise HTTPException(410, "이 곡은 수정할 수 없습니다 (예전 방식으로 변환된 곡). 새로 변환해 주세요")
+        _set_status(job_id, edits=current, status="arranging", progress=STAGE_PROGRESS_ARRANGING, message="수정 적용 중",
+                    eta_seconds=10)
+        call = process_arrange.spawn(job_id)
+        _set_status(job_id, call_id=call.object_id)
+        return JSONResponse({"job_id": job_id, "edits": E.describe(current), "count": len(current)}, status_code=202)
 
     @web.post("/jobs/{job_id}/unlock", dependencies=[Depends(auth)])
     def unlock_job(job_id: str, user: str | None = Query(default=None)):

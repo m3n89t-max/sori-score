@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import JobCard from "./JobCard";
-import { arrangeJob, attachJob, createTicket, readMediaDuration, refundTicket, uploadJob, uploadJobFromLink } from "@/lib/api";
+import { arrangeJob, attachJob, createTicket, editJob, fetchParts, readMediaDuration, refundTicket, uploadJob, uploadJobFromLink, type ScoreEdit } from "@/lib/api";
 import { refreshProfile } from "@/lib/auth";
-import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, RearrangeInput, StartInput } from "@/lib/chat";
+import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, EditInput, ReadInput, RearrangeInput, StartInput, Viewing } from "@/lib/chat";
+import { describeBars, type PartsJson } from "@/lib/score-text";
 import { history, useHistory } from "@/lib/history";
 import { isSheetFile, readSheet, SHEET_ACCEPT, SHEET_MAX_FILES, type SheetAttachment } from "@/lib/sheet";
 import { ARRANGEMENTS, describeParts, findMediaLink, isYouTubeLink, LINK_NOTICE, site, UPLOAD_LIMITS } from "@/lib/site";
@@ -14,10 +15,18 @@ type Props = {
   onFirstMessage?: () => void;
   /** 지난 변환을 다른 편성으로 바꾸려고 연 대화 (사이드바의 "다른 악기로 편곡") */
   source?: { jobId: string; title: string };
+  /** 오른쪽 악보 패널에 보이는 곡 (3-3) — 대화 요청마다 AI 에게 알려 "이 곡"의 대상을 정한다 */
+  viewing?: Viewing | null;
+  /** 변환이 시작되거나 결과를 보려 할 때 오른쪽 패널에 그 곡을 연다 */
+  onOpenJob?: (jobId: string) => void;
 };
 
 /** start_transcription 도구 하나의 실행 상태 (tool_use id 별) */
-type Run = { state: "uploading"; ratio: number; title: string } | { state: "started"; jobId: string } | { state: "failed"; error: string };
+type Run =
+  | { state: "uploading"; ratio: number; title: string }
+  | { state: "started"; jobId: string }
+  | { state: "edited"; summary: string[] }
+  | { state: "failed"; error: string };
 
 type ToolUse = Extract<AssistantBlock, { type: "tool_use" }>;
 
@@ -32,7 +41,8 @@ const SOURCE_PREFIX = "[편곡할 곡] ";
 const SHEET_PREFIX = "[코드 악보] ";
 const LINK_PREFIX = "[링크] ";
 const LINK_NOTICE_KEY = "sori.link.notice.v1"; // 링크 채보 안내 문구를 확인한 브라우저
-const TOOL_NAMES = new Set(["start_transcription", "rearrange"]);
+const TOOL_NAMES = new Set(["start_transcription", "rearrange", "edit_score", "read_score"]);
+const READ_MAX_BARS = 16;
 
 /** 탭 소리 녹음이 되는 환경인지 (PC 크롬·엣지 등 화면 공유 + MediaRecorder). 바뀌지 않으므로 구독은 비어 있다 */
 function subscribeNever() {
@@ -59,7 +69,7 @@ function pendingToolUses(messages: ApiMessage[]): ToolUse[] {
  * 메인 채팅 (2-1). 입력창 하나 + 왼쪽 + 버튼(파일 첨부). AI 가 버튼으로 편성·난이도를 물은 뒤 변환을 시작한다.
  * 파일은 브라우저에 머물다가 AI 가 start_transcription 을 부르면 변환 서버로 바로 올라간다.
  */
-export default function Chat({ onFirstMessage, source }: Props) {
+export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Props) {
   const items = useHistory();
   const [messages, setMessages] = useState<ApiMessage[]>([]);
   const [runs, setRuns] = useState<Record<string, Run>>({});
@@ -92,14 +102,19 @@ export default function Chat({ onFirstMessage, source }: Props) {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: next }),
+        body: JSON.stringify({ messages: next, viewing: viewing ?? null }),
       });
       const body = (await res.json()) as ChatResponse;
       if (!res.ok || "error" in body) throw new Error("error" in body ? body.error : `오류 (${res.status})`);
       const withReply: ApiMessage[] = [...next, { role: "assistant", content: body.content as unknown as ApiBlock[] }];
       setMessages(withReply);
       const action = body.content.find((b): b is ToolUse => b.type === "tool_use" && TOOL_NAMES.has(b.name));
-      if (action) void (action.name === "rearrange" ? runRearrange(action, withReply) : runStart(action, withReply));
+      if (action) {
+        if (action.name === "rearrange") void runRearrange(action, withReply);
+        else if (action.name === "edit_score") void runEdit(action, withReply);
+        else if (action.name === "read_score") void runRead(action, withReply);
+        else void runStart(action, withReply);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "AI 응답을 받지 못했습니다");
     } finally {
@@ -151,6 +166,7 @@ export default function Chat({ onFirstMessage, source }: Props) {
         });
         setRuns((r) => ({ ...r, [tool.id]: { state: "started", jobId: job_id } }));
         setFile(null);
+        onOpenJob?.(job_id);
         result = {
           content:
             plan === "preview"
@@ -208,11 +224,88 @@ export default function Chat({ onFirstMessage, source }: Props) {
           plan: src.plan,
         });
         setRuns((r) => ({ ...r, [tool.id]: { state: "started", jobId: job_id } }));
+        onOpenJob?.(job_id);
         result = { content: `다시 편곡을 시작했습니다 (작업 ${job_id}, 원본 ${src.sourceJob ?? src.jobId}). 몇 초 뒤 화면 카드에 결과가 나옵니다.` };
       } catch (e) {
         const msg = e instanceof Error ? e.message : "다시 편곡하지 못했습니다";
         setRuns((r) => ({ ...r, [tool.id]: { state: "failed", error: msg } }));
         result = { content: `시작하지 못했습니다: ${msg}`, is_error: true };
+      }
+    }
+    await ask([
+      ...current,
+      { role: "user", content: [{ type: "tool_result", tool_use_id: tool.id, content: result.content, is_error: result.is_error }] },
+    ]);
+  }
+
+  /** 악보 부분 수정 (3-3): 오른쪽 패널 곡에 수정을 보내면 서버가 같은 편성으로 제자리에서 다시 만든다 */
+  async function runEdit(tool: ToolUse, current: ApiMessage[]) {
+    if (startedRef.current.has(tool.id)) return;
+    startedRef.current.add(tool.id);
+    const input = tool.input as EditInput & { reset?: boolean };
+    const job = history.all().find((h) => h.jobId === input.job_id);
+    let result: { content: string; is_error?: boolean };
+    if (!job?.accessKey || !job.apiUrl) {
+      setRuns((r) => ({ ...r, [tool.id]: { state: "failed", error: "곡을 찾지 못했습니다" } }));
+      result = { content: "그 작업 번호의 곡을 이 브라우저 기록에서 찾지 못했습니다. 왼쪽 기록에서 곡을 열어 달라고 안내하세요.", is_error: true };
+    } else if (job.plan === "preview") {
+      setRuns((r) => ({ ...r, [tool.id]: { state: "failed", error: "맛보기 악보는 수정할 수 없습니다" } }));
+      result = { content: "맛보기(비회원) 악보는 수정할 수 없습니다. 회원가입 후 '전체 악보 열기'를 누르면 수정할 수 있다고 안내하세요.", is_error: true };
+    } else {
+      // 빈 값("", 0)은 빼고 보낸다
+      const edits: ScoreEdit[] = (input.edits ?? []).map((e) => {
+        const out: ScoreEdit = { op: e.op };
+        if (e.part) out.part = e.part;
+        if (e.bar) out.bar = e.bar;
+        if (e.bar_end) out.bar_end = e.bar_end;
+        if (e.index) out.index = e.index;
+        if (e.pitch) out.pitch = e.pitch;
+        if (e.semitones) out.semitones = e.semitones;
+        if (e.chord) out.chord = e.chord;
+        if (e.beat) out.beat = e.beat;
+        if (e.tempo) out.tempo = e.tempo;
+        return out;
+      });
+      try {
+        const res = await editJob(job.apiUrl, job.jobId, job.accessKey, edits, !!input.reset);
+        history.touch(job.jobId);
+        onOpenJob?.(job.jobId);
+        setRuns((r) => ({ ...r, [tool.id]: { state: "edited", summary: res.edits } }));
+        result = {
+          content: res.count
+            ? `수정을 적용하는 중입니다 (누적 ${res.count}개): ${res.edits.join("; ")}. 몇 초 뒤 오른쪽 악보가 새로 그려집니다.`
+            : "수정을 모두 되돌렸습니다. 몇 초 뒤 오른쪽 악보가 새로 그려집니다.",
+        };
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "수정을 적용하지 못했습니다";
+        setRuns((r) => ({ ...r, [tool.id]: { state: "failed", error: msg } }));
+        result = { content: `수정을 적용하지 못했습니다: ${msg}`, is_error: true };
+      }
+    }
+    await ask([
+      ...current,
+      { role: "user", content: [{ type: "tool_result", tool_use_id: tool.id, content: result.content, is_error: result.is_error }] },
+    ]);
+  }
+
+  /** 악보 읽기 (3-3): 서버의 parts.json 을 받아 마디별 음표를 글로 만들어 AI 에게 준다 */
+  async function runRead(tool: ToolUse, current: ApiMessage[]) {
+    if (startedRef.current.has(tool.id)) return;
+    startedRef.current.add(tool.id);
+    const input = tool.input as ReadInput;
+    const job = history.all().find((h) => h.jobId === input.job_id);
+    let result: { content: string; is_error?: boolean };
+    if (!job?.accessKey || !job.apiUrl) {
+      result = { content: "그 작업 번호의 곡을 이 브라우저 기록에서 찾지 못했습니다.", is_error: true };
+    } else {
+      try {
+        const data = await fetchParts<PartsJson>(job.apiUrl, job.jobId, job.accessKey, Date.now());
+        const bar = Math.max(1, input.bar || 1);
+        const end = Math.min(Math.max(bar, input.bar_end || bar), bar + READ_MAX_BARS - 1);
+        result = { content: describeBars(data, input.part, bar, end) };
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "악보를 읽지 못했습니다";
+        result = { content: `악보를 읽지 못했습니다: ${msg}. 변환이 끝난 곡인지, 예전 방식으로 변환된 곡(수정 불가)은 아닌지 확인하세요.`, is_error: true };
       }
     }
     await ask([
@@ -628,8 +721,24 @@ export default function Chat({ onFirstMessage, source }: Props) {
                     if (run.state === "failed") {
                       return (
                         <p key={j} className="text-sm text-red-600">
-                          {b.name === "rearrange" ? "편곡을" : "변환을"} 시작하지 못했습니다: {run.error}
+                          {b.name === "edit_score" ? "수정을 적용하지 못했습니다" : `${b.name === "rearrange" ? "편곡을" : "변환을"} 시작하지 못했습니다`}: {run.error}
                         </p>
+                      );
+                    }
+                    if (run.state === "edited") {
+                      return (
+                        <div key={j} className="rounded-xl border border-line bg-white px-3 py-2 text-xs text-muted shadow-sm">
+                          <span className="font-medium text-foreground">악보 수정</span>
+                          {run.summary.length ? (
+                            <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                              {run.summary.map((s, k) => (
+                                <li key={k}>{s}</li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <span className="ml-2">수정 전으로 되돌림</span>
+                          )}
+                        </div>
                       );
                     }
                     if (run.state === "uploading") {
@@ -658,6 +767,8 @@ export default function Chat({ onFirstMessage, source }: Props) {
                         key={run.jobId}
                         item={item}
                         apiUrl={item.apiUrl}
+                        compact
+                        onOpen={onOpenJob ? () => onOpenJob(item.jobId) : undefined}
                         onStatus={(s) => {
                           if (s.status === "done" || s.status === "error") history.update(item.jobId, { status: s.status });
                           // 링크 채보는 서버가 받은 뒤에야 제목(영상 제목)을 안다
