@@ -19,7 +19,15 @@ from score import GRID, TPB, build_part, guitar_events, make_grid
 
 STD = [64, 59, 55, 50, 45, 40]           # standard tuning, string 1 first
 RANGE = {"easy": (40, 79), "faithful": (40, 83)}   # E2 .. G5 (fret 15) / B5 (fret 19)
-INSTRUMENTS = {"guitar": ("기타", instrument.AcousticGuitar, clef.Treble8vbClef)}
+def _classical():
+    inst = instrument.AcousticGuitar()
+    inst.instrumentName = "Classical Guitar"
+    inst.midiProgram = 24  # GM nylon-string guitar
+    return inst
+
+
+INSTRUMENTS = {"guitar": ("기타", instrument.AcousticGuitar, clef.Treble8vbClef),
+               "classical": ("클래식기타", _classical, clef.Treble8vbClef)}
 
 
 def playable(ps, level):
@@ -48,13 +56,32 @@ def melody_at(line, t):
     return None
 
 
-def arrange(gtr, line, n_parts, level):
+def arrange(gtr, line, n_parts, level, scale=None):
     lo, hi = RANGE[level]
-    accomp, bass = [], []
+    accomp, bass, harmony = [], [], []
     for t, length, ps in gtr:
         ps = sorted(ps)
         top = melody_at(line, t)
         ceiling = (top - 2) if top else hi
+        if n_parts == 4:
+            b = fold(ps[0], 40, 55)
+            if t % TPB == 0 or (t % (TPB // 2) == 0 and (not bass or bass[-1][2][0] != b)):
+                bass.append((t, length, [b]))
+            upper = sorted({fold(p, 55, 76) for p in ps[1:]})
+            if top:  # harmony voice sits a third to a sixth under the melody
+                diat = [top - d for d in (3, 4) if scale is None or (top - d) % 12 in scale]
+                cand = [p for p in upper if 3 <= top - p <= 9] or [fold((diat or [top - 4])[0], 55, 76)]
+                h = max(cand)
+            else:    # melody resting: the harmony voice carries the top of the accompaniment
+                h = upper[-1] if upper else None
+            if h is not None and (not harmony or harmony[-1][2][0] != h or t % TPB == 0):
+                harmony.append((t, length, [h]))
+            inner = sorted({fold(p, 48, 67) for p in ps[1:]} - ({h} if h else set()))
+            inner = [p for p in inner if p > b and (h is None or p < h)][-2:]
+            inner = playable(inner, level)
+            if inner:
+                accomp.append((t, length, inner))
+            continue
         if n_parts == 3:
             b = fold(ps[0], 40, 55)
             on_beat = t % TPB == 0
@@ -69,14 +96,14 @@ def arrange(gtr, line, n_parts, level):
         rest = playable(rest, level)
         if rest:
             accomp.append((t, length, rest))
-    return accomp, bass
+    return accomp, bass, harmony
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--stems", required=True)
     ap.add_argument("--guitar_gp5", required=True)
-    ap.add_argument("--parts", type=int, choices=(2, 3), default=3)
+    ap.add_argument("--parts", type=int, choices=(2, 3, 4), default=3)
     ap.add_argument("--instrument", choices=INSTRUMENTS, default="guitar")
     ap.add_argument("--level", choices=("easy", "faithful"), default="easy")
     ap.add_argument("--out", required=True)
@@ -94,13 +121,18 @@ def main():
     k = mel.melody_shift(line, gtr, hi)
     line = mel.apply_shift(line, k, hi, 52)
 
-    accomp, bass = arrange(gtr, line, a.parts, a.level)
+    pre = stream.Stream()
+    for t, l, ps in line + gtr:
+        for p in ps:
+            pre.insert(t / TPB, note.Note(p, quarterLength=max(l, GRID) / TPB))
+    scale = {pt.pitchClass for pt in pre.analyze("key").getScale().getPitches()}
+    accomp, bass, harmony = arrange(gtr, line, a.parts, a.level, scale)
 
     measure = grid.num_beats * TPB
-    allev = line + accomp + bass
+    allev = line + accomp + bass + harmony
     off = -(min(e[0] for e in allev) // measure) * measure
-    line, accomp, bass = ([(t + off, l, p) for t, l, p in ev] for ev in (line, accomp, bass))
-    end = (max(e[0] + e[1] for e in line + accomp + bass) // measure + 1) * measure
+    line, accomp, bass, harmony = ([(t + off, l, p) for t, l, p in ev] for ev in (line, accomp, bass, harmony))
+    end = (max(e[0] + e[1] for e in line + accomp + bass + harmony) // measure + 1) * measure
 
     probe = stream.Stream()
     for t, l, ps in line + accomp:
@@ -110,7 +142,10 @@ def main():
 
     name, inst_cls, clef_cls = INSTRUMENTS[a.instrument]
     ts = f"{grid.num_beats}/4"
-    roles = [("1 (멜로디)", line), ("2 (반주)", accomp)] + ([("3 (베이스)", bass)] if a.parts == 3 else [])
+    if a.parts == 4:
+        roles = [("1 (멜로디)", line), ("2 (화음 선율)", harmony), ("3 (반주)", accomp), ("4 (베이스)", bass)]
+    else:
+        roles = [("1 (멜로디)", line), ("2 (반주)", accomp)] + ([("3 (베이스)", bass)] if a.parts == 3 else [])
     parts = [build_part(f"{name} {r}", inst_cls(), ev, clef_cls(), ts, end, ks=ks) for r, ev in roles]
     parts[0].insert(0, m21tempo.MetronomeMark(number=grid.tempo))
 
@@ -133,7 +168,7 @@ def main():
     score.write("midi", fp=str(out.with_suffix(".mid")))
     print({"key": str(ks), "melody_octave_shift": k, "vocal_noise_removed": quiet + dropped,
            "octave_slips_fixed": moved, "melody_notes": len(line),
-           "accomp_events": len(accomp), "bass_notes": len(bass), "measures": end // measure})
+           "harmony_notes": len(harmony), "accomp_events": len(accomp), "bass_notes": len(bass), "measures": end // measure})
 
 
 if __name__ == "__main__":
