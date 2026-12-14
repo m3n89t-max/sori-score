@@ -156,7 +156,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     fixed_gp5 = tab / f"guitar_{level}.gp5"
     fing = correct_fingering(raw_gp5, fixed_gp5, level)
 
-    stage("arranging", "총보 만들기" if arrangement == "score" else f"{PARTS[arrangement]}중주 편곡")
+    stage("arranging", "코드 추출 · " + ("총보 만들기" if arrangement == "score" else f"{PARTS[arrangement]}중주 편곡"))
     base = out / "score"
     summary = arrange(stems, fixed_gp5, base, arrangement, instrument, level, title)
 

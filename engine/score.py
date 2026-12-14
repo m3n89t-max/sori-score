@@ -170,6 +170,14 @@ def build_score(stems, guitar_gp5, out, title="소리악보") -> dict:
     voc = mel.apply_shift(voc, k, 84, 55)
     bas = monophonic_events(str(stems / "bass.wav"), grid, 28, 55, "bottom", min_amp=0.45, min_len=2 * GRID)
     drm = drum_events(str(stems / "drums.wav"), grid)
+
+    # 2-2: chord progression first, then snap stray notes to it
+    import chords as ch
+    segs, ckey = ch.for_grid(stems, grid, TPB)
+    voc, moved_v = ch.snap_line(voc, segs, ckey.scale, max_len=2 * GRID)
+    bas, moved_b = ch.snap_line(bas, segs, ckey.scale, max_len=2 * GRID)
+    gtr, dropped_g = ch.clean_chords(gtr, segs, ckey.scale)
+
     measure = grid.num_beats * TPB
     start = min(e[0] for e in gtr + voc + bas + drm)
     off = -(start // measure) * measure  # whole bars, so barlines stay where the beat grid put them
@@ -193,6 +201,8 @@ def build_score(stems, guitar_gp5, out, title="소리악보") -> dict:
         build_part("드럼", instrument.UnpitchedPercussion(), drm, clef.PercussionClef(), ts, end, drums=True),
     ]
     parts[0].insert(0, m21tempo.MetronomeMark(number=grid.tempo))
+    segs = ch.shifted(segs, off)
+    n_symbols = ch.add_symbols(parts[0], segs, ckey, TPB, end)
     for p in parts:
         score.insert(0, p)
     score.insert(0, layout.StaffGroup(parts, symbol="bracket"))
@@ -205,7 +215,10 @@ def build_score(stems, guitar_gp5, out, title="소리악보") -> dict:
         p.makeAccidentals(inPlace=True, overrideStatus=True, cautionaryNotImmediateRepeat=False)
     score.write("musicxml", fp=str(out.with_suffix(".musicxml")))
     score.write("midi", fp=str(out.with_suffix(".mid")))
-    return {"key": str(ks), "vocal_octave_shift": k, "tempo": grid.tempo, "time_signature": ts,
+    return {"key": str(ks), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
+            "chord_tone_ratio": {"guitar": ch.chord_tone_ratio(gtr, segs), "bass": ch.chord_tone_ratio(bas, segs)},
+            "snapped": {"vocal": moved_v, "bass": moved_b, "guitar_dropped": dropped_g},
+            "vocal_octave_shift": k, "tempo": grid.tempo, "time_signature": ts,
             "measures": end // measure,
             "notes": {"vocal": len(voc), "guitar": sum(len(e[2]) for e in gtr), "bass": len(bas),
                       "drums": sum(len(e[2]) for e in drm)}}

@@ -7,6 +7,7 @@
 - `engine/` — Python 채보 엔진 (이미 동작함, 샘플 곡으로 검증)
   - `fingering.py` 운지 보정 (faithful / easy)
   - `melody.py` 보컬 잡음 정리·옥타브 보정·멜로디 옥타브 자동 올림
+  - `chords.py` 코드 추출(박마다 크로마 → 장·단3화음 + Viterbi) → 악보 위 코드 이름, 코드·조에 안 맞는 짧은 음 정리 (2-2)
   - `score.py` 총보 생성 (보컬·기타·베이스·드럼 → MusicXML·MIDI)
   - `ensemble.py` 기타/클래식기타 2·3·4중주 편곡 (`--parts`, `--instrument`, `--level`)
   - `playability.py` 연주 난이도 점검, `compare_models.py` 채보 모델 비교, `run_yourmt3.py`
@@ -19,7 +20,7 @@
 ## 엔진 파이프라인
 
 ffmpeg(동영상→소리) → Demucs htdemucs_6s(악기 분리) → Guitab(기타 → .gp5) + GAPS(기타, 합의용)
-→ Basic Pitch(보컬·베이스) → Beat This!(박자, Guitab 내부) → fingering.py → score.py / ensemble.py
+→ Basic Pitch(보컬·베이스) → Beat This!(박자, Guitab 내부) → fingering.py → chords.py(코드 추출·정리) → score.py / ensemble.py
 → MuseScore 3 CLI(`mscore3 -o out.pdf in.musicxml`, 화면 없는 서버는 `QT_QPA_PLATFORM=offscreen`)
 
 수동 실행 예:

@@ -117,11 +117,12 @@ def build_ensemble(stems, guitar_gp5, out, parts=3, instrument="guitar", level="
     k = mel.melody_shift(line, gtr, hi)
     line = mel.apply_shift(line, k, hi, 52)
 
-    pre = stream.Stream()
-    for t, l, ps in line + gtr:
-        for p in ps:
-            pre.insert(t / TPB, note.Note(p, quarterLength=max(l, GRID) / TPB))
-    scale = {pt.pitchClass for pt in pre.analyze("key").getScale().getPitches()}
+    # 2-2: chord progression first; it gives the key and cleans the melody and the guitar chords
+    import chords as ch
+    segs, ckey = ch.for_grid(stems, grid, TPB)
+    scale = ckey.scale
+    line, moved_v = ch.snap_line(line, segs, scale, max_len=2 * GRID)
+    gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
     accomp, bass, harmony = arrange(gtr, line, parts, level, scale)
 
     measure = grid.num_beats * TPB
@@ -144,6 +145,8 @@ def build_ensemble(stems, guitar_gp5, out, parts=3, instrument="guitar", level="
         roles = [("1 (멜로디)", line), ("2 (반주)", accomp)] + ([("3 (베이스)", bass)] if parts == 3 else [])
     m21parts = [build_part(f"{name} {r}", inst_cls(), ev, clef_cls(), ts, end, ks=ks) for r, ev in roles]
     m21parts[0].insert(0, m21tempo.MetronomeMark(number=grid.tempo))
+    segs = ch.shifted(segs, off)
+    n_symbols = ch.add_symbols(m21parts[0], segs, ckey, TPB, end)
 
     md = metadata.Metadata(title=title)
     md.composer = f"소리악보 자동 편곡 · {name} {parts}중주 · {'쉬운 버전' if level == 'easy' else '원곡 충실'}"
@@ -162,7 +165,9 @@ def build_ensemble(stems, guitar_gp5, out, parts=3, instrument="guitar", level="
     out = Path(out)
     score.write("musicxml", fp=str(out.with_suffix(".musicxml")))
     score.write("midi", fp=str(out.with_suffix(".mid")))
-    return {"key": str(ks), "tempo": grid.tempo, "time_signature": ts, "melody_octave_shift": k,
+    return {"key": str(ks), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
+            "snapped": {"melody": moved_v, "guitar_dropped": dropped_g},
+            "tempo": grid.tempo, "time_signature": ts, "melody_octave_shift": k,
             "vocal_noise_removed": quiet + dropped, "octave_slips_fixed": moved, "melody_notes": len(line),
             "harmony_notes": len(harmony), "accomp_events": len(accomp), "bass_notes": len(bass),
             "measures": end // measure}
