@@ -134,7 +134,7 @@ Claude API는 음을 듣는 일이 아니라 **판단과 편곡**을 맡습니�
   - [x] 소개 페이지에 실제 문장 콘텐츠 (사용법, 지원 악기·형식, 자주 묻는 질문)
   - [ ] 구글 서치 콘솔 + 네이버 서치어드바이저에 사이트 등록·사이트맵 제출
   - [x] 구조화 데이터(JSON-LD, WebApplication)
-- **배포 주소**: https://sori-score-sooty.vercel.app (Vercel 프로젝트 `sori-score`, 2026-12-14 정식 배포)
+- **배포 주소**: https://soriscore.com (www는 308로 넘김, Vercel 도메인 구입·자동 갱신, 2026-12-14) — 기존 https://sori-score-sooty.vercel.app 도 동작
 - **도메인**: soriscore.com — Vercel Domains 에서 구입 후 프로젝트에 연결 (NEXT_PUBLIC_SITE_URL 은 이미 https://soriscore.com)
 
 ## 리스크와 미결 사항

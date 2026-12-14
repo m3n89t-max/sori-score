@@ -12,7 +12,7 @@
   - `playability.py` 연주 난이도 점검, `compare_models.py` 채보 모델 비교, `run_yourmt3.py`
   - `pipeline.py` 한 곡 처리 전체(ffmpeg→Demucs→Guitab→운지→악보→PDF), `modal_app.py` Modal 배포 정의
   - `requirements.txt` 엔진 의존성 (Python 3.11, Linux)
-- `web/` — Next.js 화면 (Vercel 프로젝트 `sori-score`, 팀 saerons-projects-5494f259). 배포 주소 https://sori-score-sooty.vercel.app, 도메인 soriscore.com 연결 예정
+- `web/` — Next.js 화면 (Vercel 프로젝트 `sori-score`, 팀 saerons-projects-5494f259). 배포 주소 https://soriscore.com (Vercel에서 구입, www→대표 주소 308), 예비 주소 https://sori-score-sooty.vercel.app
   - `src/app/api/tickets`·`api/quota` 서버 토큰은 여기서만 사용. `scripts/e2e.mjs` 배포 사이트 끝-끝 시험
 - `docs/PRD.md` — 기획 문서
 
