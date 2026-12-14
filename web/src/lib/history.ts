@@ -9,6 +9,8 @@ import type { Arrangement, Level } from "./site";
  */
 export type HistoryItem = {
   jobId: string;
+  accessKey?: string; // 이 작업의 상태·파일을 읽는 열쇠 (변환 서버 발급)
+  apiUrl?: string;
   title: string;
   arrangement: Arrangement;
   level: Level;

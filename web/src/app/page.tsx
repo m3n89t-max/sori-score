@@ -2,36 +2,94 @@
 
 import { useState } from "react";
 import AppShell from "@/components/AppShell";
+import Composer from "@/components/Composer";
+import JobCard from "@/components/JobCard";
+import { createTicket, uploadJob, type UploadOptions } from "@/lib/api";
+import { history, useHistory } from "@/lib/history";
 import { site } from "@/lib/site";
 
 export default function Home() {
-  const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const items = useHistory();
+  // undefined = 아직 고르지 않음(자동: 가장 최근 '변환 중' 작업), null = '새 변환'으로 비움, 문자열 = 사용자가 고른 작업
+  const [chosen, setChosen] = useState<string | null | undefined>(undefined);
+  const [uploading, setUploading] = useState<{ tempId: string; ratio: number; title: string; opts: UploadOptions } | null>(
+    null,
+  );
+  // 새로 고침해도 진행 중이던 작업 카드가 돌아온다
+  const activeJobId = chosen === undefined ? (items.find((h) => h.status === "running")?.jobId ?? null) : chosen;
+  const setActiveJobId = (id: string | null) => setChosen(id);
+
+  async function start(file: File, opts: UploadOptions) {
+    const tempId = `upload-${Date.now()}`;
+    setUploading({ tempId, ratio: 0, title: opts.title, opts });
+    try {
+      const { ticket, apiUrl } = await createTicket();
+      const { job_id, access_key } = await uploadJob(apiUrl, ticket, file, opts, (r) =>
+        setUploading((u) => (u ? { ...u, ratio: r } : u)),
+      );
+      history.add({
+        jobId: job_id,
+        accessKey: access_key,
+        apiUrl,
+        title: opts.title,
+        arrangement: opts.arrangement,
+        level: opts.level,
+        createdAt: new Date().toISOString(),
+        status: "running",
+      });
+      setActiveJobId(job_id);
+    } finally {
+      setUploading(null);
+    }
+  }
+
+  const active = activeJobId ? items.find((h) => h.jobId === activeJobId) : null;
 
   return (
     <AppShell activeJobId={activeJobId} onNew={() => setActiveJobId(null)} onSelect={setActiveJobId}>
       <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 py-8 md:py-12">
-        {/* 대화 영역: 진행 카드·결과 카드가 여기에 쌓인다 (1-5, 1-6) */}
-        <div className="flex-1">
-          <section className="mb-8 text-center">
-            <h1 className="text-2xl font-bold tracking-tight md:text-3xl">{site.tagline}</h1>
-            <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-muted md:text-base">
-              음원이나 동영상을 올리면 보컬·기타·베이스·드럼 <b className="font-medium text-foreground">총보</b>로
-              채보하고, 원하면 <b className="font-medium text-foreground">기타 2·3·4중주</b>로 편곡합니다. 결과는
-              MusicXML·MIDI·PDF·TAB으로 내려받습니다.
-            </p>
-          </section>
+        <div className="flex-1 space-y-4">
+          {!active && !uploading && (
+            <section className="mb-8 text-center">
+              <h1 className="text-2xl font-bold tracking-tight md:text-3xl">{site.tagline}</h1>
+              <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-muted md:text-base">
+                음원이나 동영상을 올리면 보컬·기타·베이스·드럼{" "}
+                <b className="font-medium text-foreground">총보</b>로 채보하고, 원하면{" "}
+                <b className="font-medium text-foreground">기타 2·3·4중주</b>로 편곡합니다. 결과는
+                MusicXML·MIDI·PDF·TAB으로 내려받습니다.
+              </p>
+            </section>
+          )}
 
-          {activeJobId && (
-            <div className="rounded-xl border border-line bg-paper p-6 text-sm text-muted">
-              작업 <code className="rounded bg-white px-1">{activeJobId}</code> 의 결과 카드는 다음 단계(1-5·1-6)에서
-              표시됩니다.
-            </div>
+          {uploading && (
+            <JobCard
+              apiUrl=""
+              uploadRatio={uploading.ratio}
+              item={{
+                jobId: uploading.tempId,
+                title: uploading.title,
+                arrangement: uploading.opts.arrangement,
+                level: uploading.opts.level,
+                createdAt: new Date().toISOString(),
+                status: "running",
+              }}
+            />
+          )}
+
+          {active && active.apiUrl && (
+            <JobCard
+              key={active.jobId}
+              item={active}
+              apiUrl={active.apiUrl}
+              onStatus={(s) => {
+                if (s.status === "done" || s.status === "error") history.update(active.jobId, { status: s.status });
+              }}
+            />
           )}
         </div>
 
-        {/* 입력부 자리 (1-4 에서 업로드·편성·난이도 선택으로 채운다) */}
-        <div className="sticky bottom-0 mt-8 rounded-2xl border border-dashed border-line bg-white/90 p-6 text-center text-sm text-muted backdrop-blur">
-          파일 끌어놓기 · 편성 선택 · 난이도 선택 입력부가 여기에 들어갑니다.
+        <div className="sticky bottom-0 mt-8 bg-background/90 pb-2 pt-3 backdrop-blur">
+          <Composer disabled={!!uploading} onSubmit={start} />
         </div>
       </div>
     </AppShell>
