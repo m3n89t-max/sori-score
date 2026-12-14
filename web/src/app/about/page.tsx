@@ -1,0 +1,133 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { site } from "@/lib/site";
+
+export const metadata: Metadata = {
+  title: "소개 · 사용법 · 자주 묻는 질문",
+  description:
+    "소리악보 사용법 3단계, 지원 악기와 파일 형식, 자주 묻는 질문. 음원을 올리면 총보로 채보하고 기타 2·3·4중주로 편곡합니다.",
+  alternates: { canonical: "/about" },
+};
+
+const FAQ = [
+  {
+    q: "어떤 음원을 올릴 수 있나요?",
+    a: "mp3·wav·m4a 음원과 mp4·mov 동영상(소리만 추출)을 올릴 수 있습니다. 한 파일에 10분·50MB 이하입니다. 저작권이 있는 음원은 본인에게 권리가 있거나 허락을 받은 것만 올려 주세요.",
+  },
+  {
+    q: "채보 정확도는 어느 정도인가요?",
+    a: "기타 채보는 두 모델(Guitab·GAPS)의 결과를 비교해 쓰며, 악보가 있는 곡 기준 음 일치율 80% 이상을 목표로 합니다. 화음이 빽빽한 곡이나 왜곡이 심한 음원은 틀린 음이 섞일 수 있어 MuseScore 등에서 다듬어 쓰시길 권합니다.",
+  },
+  {
+    q: "총보와 편곡은 무엇이 다른가요?",
+    a: "총보는 보컬·기타·베이스·드럼을 한 악보에 그대로 채보한 것입니다. 편곡(2·3·4중주)은 보컬 멜로디를 기타 1에, 반주를 기타 2에, 베이스를 기타 3에, 4중주는 화음 선율을 추가해 배치합니다. '쉬운 버전'은 7프렛 안에서 연주되도록 운지를 정리합니다.",
+  },
+  {
+    q: "어떤 형식으로 내려받을 수 있나요?",
+    a: "MusicXML, MIDI, PDF, TAB PDF, GP5(운지 포함)입니다. Guitar Pro 는 MusicXML 이나 GP5 로, MuseScore·Finale·Sibelius 는 MusicXML 로 열면 됩니다.",
+  },
+  {
+    q: "올린 파일과 결과는 얼마나 보관되나요?",
+    a: "결과 파일은 30일 뒤 자동으로 삭제됩니다. 로그인 없이 하루 3곡까지 변환할 수 있으며, 변환 기록은 사용 중인 브라우저에만 저장됩니다.",
+  },
+];
+
+export default function AboutPage() {
+  const faqLd = {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: FAQ.map((f) => ({
+      "@type": "Question",
+      name: f.q,
+      acceptedAnswer: { "@type": "Answer", text: f.a },
+    })),
+  };
+
+  return (
+    <main className="mx-auto max-w-3xl px-5 py-10 md:py-14">
+      <nav className="mb-8 text-sm text-muted">
+        <Link href="/" className="hover:text-accent-ink">
+          ← {site.name}로 돌아가기
+        </Link>
+      </nav>
+
+      <h1 className="text-3xl font-bold tracking-tight">{site.name}는 음원을 악보로 바꿔 주는 무료 웹사이트입니다</h1>
+      <p className="mt-4 leading-relaxed text-muted">
+        귀로 따는 채보에 쓰던 시간을 줄이고, 독주곡을 합주용으로 빠르게 편곡하기 위해 만들었습니다. 클래식기타 연주자,
+        기타 앙상블 지도자, 합주곡 악보가 필요한 동호회를 위한 도구입니다.
+      </p>
+
+      <section className="mt-10">
+        <h2 className="text-xl font-bold">사용법 3단계</h2>
+        <ol className="mt-4 space-y-4">
+          {[
+            ["음원·동영상 올리기", "mp3·wav·m4a·mp4·mov 파일을 끌어놓습니다. 동영상은 소리만 추출합니다."],
+            ["편성과 난이도 고르기", "총보 / 기타 2중주 / 3중주 / 4중주 중 하나, 그리고 원곡 충실 / 쉬운 버전을 고릅니다."],
+            ["악보 확인하고 내려받기", "악기 분리 → 음표 변환 → 악보 만들기 과정을 지켜본 뒤, 미리보기에서 파트별로 확인하고 MusicXML·MIDI·PDF·TAB 으로 내려받습니다."],
+          ].map(([t, d], i) => (
+            <li key={t} className="flex gap-4">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-sm font-bold text-white">
+                {i + 1}
+              </span>
+              <div>
+                <div className="font-medium">{t}</div>
+                <div className="mt-1 text-sm leading-relaxed text-muted">{d}</div>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section className="mt-10">
+        <h2 className="text-xl font-bold">지원 악기와 형식</h2>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <div className="rounded-xl border border-line bg-paper p-4">
+            <div className="text-sm font-medium">채보하는 악기</div>
+            <ul className="mt-2 space-y-1 text-sm text-muted">
+              <li>기타 — 두 모델 합의, TAB·운지 보정</li>
+              <li>보컬(멜로디) — 잡음 제거, 옥타브 보정</li>
+              <li>베이스, 드럼(킥·스네어·하이햇)</li>
+            </ul>
+          </div>
+          <div className="rounded-xl border border-line bg-paper p-4">
+            <div className="text-sm font-medium">입력 · 출력 형식</div>
+            <ul className="mt-2 space-y-1 text-sm text-muted">
+              <li>입력: mp3, wav, m4a, mp4, mov (10분·50MB 이하)</li>
+              <li>출력: MusicXML, MIDI, PDF, TAB PDF, GP5</li>
+              <li>편곡: 기타 / 클래식기타 2·3·4중주</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section className="mt-10">
+        <h2 className="text-xl font-bold">자주 묻는 질문</h2>
+        <dl className="mt-4 divide-y divide-line">
+          {FAQ.map((f) => (
+            <div key={f.q} className="py-4">
+              <dt className="font-medium">{f.q}</dt>
+              <dd className="mt-1.5 text-sm leading-relaxed text-muted">{f.a}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      <section className="mt-10 rounded-xl border border-line p-4 text-sm leading-relaxed text-muted">
+        <div className="font-medium text-foreground">이용 안내</div>
+        본인에게 권리가 있거나 권리자의 허락을 받은 음원만 올려 주세요. 올린 파일과 결과물의 저작권 책임은 올린 사람에게
+        있으며, 결과 파일은 30일 뒤 자동으로 삭제됩니다. 서비스는 예고 없이 바뀌거나 중단될 수 있습니다.
+      </section>
+
+      <p className="mt-10 text-center">
+        <Link
+          href="/"
+          className="inline-block rounded-lg bg-accent px-5 py-2.5 text-sm font-medium text-white hover:bg-accent-ink"
+        >
+          지금 음원 올려 보기
+        </Link>
+      </p>
+
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqLd) }} />
+    </main>
+  );
+}

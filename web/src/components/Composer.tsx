@@ -227,6 +227,9 @@ export default function Composer({ disabled, collapsible, onSubmit }: Props) {
       </div>
 
       {error && <div className="border-t border-line px-4 py-2 text-sm text-red-600">{error}</div>}
+      <div className="border-t border-line px-4 py-1.5 text-[11px] text-muted">
+        본인에게 권리가 있거나 허락받은 음원만 올려 주세요. 결과 파일은 30일 뒤 삭제됩니다.
+      </div>
     </div>
   );
 }

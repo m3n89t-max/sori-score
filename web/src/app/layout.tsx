@@ -10,19 +10,55 @@ const notoSansKr = Noto_Sans_KR({
   display: "swap",
 });
 
+const title = `${site.name} — 음원 악보 변환, 기타 채보·3중주 편곡`;
+
 export const metadata: Metadata = {
-  title: {
-    default: `${site.name} — 음원 악보 변환, 기타 채보·3중주 편곡`,
-    template: `%s · ${site.name}`,
-  },
+  metadataBase: new URL(site.url),
+  title: { default: title, template: `%s · ${site.name}` },
   description: site.description,
   keywords: [...site.keywords],
+  applicationName: site.name,
+  alternates: { canonical: "/" },
+  openGraph: {
+    type: "website",
+    locale: site.locale,
+    url: "/",
+    siteName: site.name,
+    title,
+    description: site.description,
+    images: [{ url: "/og.png", width: 1200, height: 630, alt: `${site.name} — ${site.tagline}` }],
+  },
+  twitter: { card: "summary_large_image", title, description: site.description, images: ["/og.png"] },
+  robots: { index: true, follow: true },
+  icons: { icon: "/favicon.ico" },
+};
+
+/** 구조화 데이터 — 검색엔진이 "무료 웹 앱"으로 이해하도록 */
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@type": "WebApplication",
+  name: site.name,
+  alternateName: site.nameEn,
+  url: site.url,
+  description: site.description,
+  applicationCategory: "MultimediaApplication",
+  operatingSystem: "Web",
+  inLanguage: "ko",
+  offers: { "@type": "Offer", price: "0", priceCurrency: "KRW" },
+  featureList: [
+    "음원·동영상 → 보컬·기타·베이스·드럼 총보 채보",
+    "기타 2·3·4중주 자동 편곡 (원곡 충실 / 쉬운 버전)",
+    "MusicXML·MIDI·PDF·TAB 내려받기",
+  ],
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="ko" className={`${notoSansKr.variable} h-full`}>
-      <body className="h-full">{children}</body>
+      <body className="h-full">
+        {children}
+        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
+      </body>
     </html>
   );
 }

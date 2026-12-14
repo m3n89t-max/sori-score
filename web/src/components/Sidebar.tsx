@@ -80,6 +80,11 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onClose, quota }
         )}
       </nav>
 
+      <div className="border-t border-line px-4 py-2 text-xs">
+        <a href="/about" className="text-muted hover:text-accent-ink">
+          소개 · 사용법 · 자주 묻는 질문
+        </a>
+      </div>
       <div className="border-t border-line px-4 py-3 text-xs text-muted">
         <div className="flex items-center justify-between">
           <span>오늘 남은 사용량</span>
