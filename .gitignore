@@ -1,0 +1,33 @@
+# 민감정보 — 절대 커밋하지 않음
+.env
+.env.*
+!.env.example
+
+# 의존성·빌드
+node_modules/
+.next/
+out/
+dist/
+build/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 모델 가중치·음원·결과물 (용량 큼)
+weights/
+*.onnx
+*.safetensors
+*.pt
+*.ckpt
+uploads/
+outputs/
+*.wav
+*.mp3
+*.m4a
+
+# 기타
+.DS_Store
+Thumbs.db
+.vercel
+*.log
