@@ -88,10 +88,12 @@ def arrange(gtr, line, n_parts, level, scale=None):
             on_half = t % (TPB // 2) == 0
             if on_beat or (on_half and (not bass or bass[-1][2][0] != b)):
                 bass.append((t, length, [b]))
-            rest = [fold(p, 50, 74) for p in ps[1:]]
+            top_f = min(74, ceiling)                    # a low melody: fold the chord under it, not above
+            rest = [fold(p, max(46, top_f - 24), top_f) for p in ps[1:]]
             rest = sorted({p for p in rest if p <= ceiling and p > b})[-3:]
         else:
-            rest = sorted({fold(p, 40, 74) for p in ps if fold(p, 40, 74) <= ceiling})
+            top_f = min(74, ceiling)
+            rest = sorted({fold(p, 40, top_f) for p in ps if fold(p, 40, top_f) <= ceiling})
             rest = (rest[:1] + rest[1:][-3:]) if len(rest) > 4 else rest   # bass + up to 3 above
         rest = playable(rest, level)
         if rest:
@@ -108,33 +110,32 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     if instrument not in INSTRUMENTS or level not in RANGE:
         raise ValueError(f"unknown instrument/level: {instrument}/{level}")
 
+    import rhythm as R
     grid = A.GridInfo(an["grid"])
-    gtr = A.events(an, "guitar", level)
-    line = A.events(an, "melody")
+    # 2-2: chord progression first; it gives the key and cleans the melody and the guitar chords
+    segs, ckey = A.chord_data(an)
+    scale = ckey.scale
+    # 3-1: rhythm-cleaned lines; easy level: accompaniment rewritten from the chords; no vocal: guitar top line
+    gtr = R.guitar_events(an, level, segs)
+    line = R.melody_line(an, level)
     quiet, moved = an["vocal_stats"]["noise_removed"], an["vocal_stats"]["octave_slips_fixed"]
     dropped = 0
     lo, hi = RANGE[level]
     k = mel.melody_shift(line, gtr, hi)
     line = mel.apply_shift(line, k, hi, 52)
-
-    # 2-2: chord progression first; it gives the key and cleans the melody and the guitar chords
-    segs, ckey = A.chord_data(an)
-    scale = ckey.scale
     line, moved_v = ch.snap_line(line, segs, scale, max_len=2 * GRID)
     gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
     accomp, bass, harmony = arrange(gtr, line, parts, level, scale)
 
     measure = grid.num_beats * TPB
     allev = line + accomp + bass + harmony
+    if not allev:
+        raise ValueError("만들 음표가 없습니다")
     off = -(min(e[0] for e in allev) // measure) * measure
     line, accomp, bass, harmony = ([(t + off, l, p) for t, l, p in ev] for ev in (line, accomp, bass, harmony))
     end = (max(e[0] + e[1] for e in line + accomp + bass + harmony) // measure + 1) * measure
 
-    probe = stream.Stream()
-    for t, l, ps in line + accomp:
-        for p in ps:
-            probe.insert(t / TPB, note.Note(p, quarterLength=max(l, GRID) / TPB))
-    ks = probe.analyze("key")
+    ks = key.Key(ch.NAMES_SHARP[ckey.tonic], ckey.mode)   # the key the chords were extracted in (chord names match)
 
     name, inst_cls, clef_cls = INSTRUMENTS[instrument]
     ts = f"{grid.num_beats}/4"

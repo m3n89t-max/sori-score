@@ -30,6 +30,7 @@ import analysis as A
 import chords as ch
 import ensemble
 import fretted
+import rhythm as R
 from score import GRID, TPB, build_part, drop_empty_voices
 
 ROLES = ("melody", "harmony", "accomp", "bass")
@@ -166,9 +167,8 @@ def harmony_part(line, segs, scale, inst: Inst, level: str):
 def bass_part(an, segs, scale, inst: Inst, level: str, beats_per_bar: int):
     lo = max(inst.lo, 28)
     hi = min(inst.hi, lo + 24)
-    transcribed = A.events(an, "bass")
-    bars = max(1, (max((s.tick + s.length for s in segs), default=0)) // (beats_per_bar * TPB))
-    if level == "faithful" and len(transcribed) >= bars:
+    if level == "faithful" and R.parts_present(an)["bass"]:
+        transcribed = R.clean_line(A.events(an, "bass"), level, max_gap=TPB // 2)
         line, _ = ch.snap_line(transcribed, segs, scale, max_len=2 * GRID)
         return [(t, length, [fold(ps[0], lo, hi)]) for t, length, ps in line]
     step = 2 if beats_per_bar == 4 else beats_per_bar
@@ -185,7 +185,7 @@ def accomp_part(an, segs, line, inst: Inst, level: str, beats_per_bar: int, has_
     lo = inst.lo if lo is None else lo
     hi = inst.hi if hi is None else hi
     if inst.family == "guitar":
-        gtr = A.events(an, "guitar", level)
+        gtr = R.guitar_events(an, level, segs)   # easy: chord-pattern strums, faithful: cleaned transcription
         gtr, _ = ch.clean_chords(gtr, segs, ch.Key(*an["key"]).scale)
         accomp, _, _ = ensemble.arrange(gtr, line, 3 if has_bass else 2, level, None)
         return accomp
@@ -257,7 +257,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     bpb = grid.num_beats
     segs, key = A.chord_data(an)
     scale = key.scale
-    melody = A.events(an, "melody")
+    melody = R.melody_line(an, level)            # 3-1: rhythm-cleaned; no vocal -> guitar top line
     melody, _ = ch.snap_line(melody, segs, scale, max_len=2 * GRID)
     has_bass = any(p["role"] == "bass" for p in parts)
 

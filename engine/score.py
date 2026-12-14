@@ -1,4 +1,4 @@
-"""Build one full score (vocal, guitar, bass, drums) on a shared beat grid and write MusicXML + MIDI.
+"""Build one full score (the parts the song has: vocal, guitar, bass, drums) on a shared beat grid -> MusicXML + MIDI + TAB.
 
 Inputs: the separated stems (Demucs), the fingering-corrected guitar tab (.gp5), and the beat grid that the
 guitar tab was written on, so every part lines up bar for bar.
@@ -178,54 +178,70 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
 
 
 def build_score(an: dict, level: str, out, title="소리악보") -> dict:
-    """Write <out>.musicxml and <out>.mid (full score: vocal, guitar, bass, drums) from analysis.json data."""
+    """Write <out>.musicxml, <out>.mid and <out>_tab.gp5 (full score) from analysis.json data.
+
+    Only the parts the song actually has (rhythm.parts_present: requested sources x transcribed notes).
+    Every line goes through rhythm.py first, so the notation reads like a written score, not a piano roll.
+    Easy level: the guitar accompaniment and the bass are rewritten from the chord progression.
+    """
     import analysis as A
     import chords as ch
+    import fretted
     import melody as mel
+    import rhythm as R
     out = Path(out)
 
     grid = A.GridInfo(an["grid"])
-    ts = f"{grid.num_beats}/4"
-    gtr = A.events(an, "guitar", level)
-    voc = A.events(an, "melody")
-    k = mel.melody_shift(voc, gtr, 84)
-    voc = mel.apply_shift(voc, k, 84, 55)
-    bas = A.events(an, "bass")
-    drm = A.events(an, "drums")
+    bpb = grid.num_beats
+    ts = f"{bpb}/4"
+    present = R.parts_present(an)
+    segs, ckey = A.chord_data(an)
+    scale = ckey.scale
+
+    gtr = R.guitar_events(an, level, segs) if present["guitar"] else []
+    voc = R.melody_line(an, level) if present["vocals"] else []
+    bas = R.bass_line(an, level, segs) if present["bass"] else []
+    drm = R.drum_events(an, level) if present["drums"] else []
+    k = 0
+    if voc:
+        k = mel.melody_shift(voc, gtr, 84)
+        voc = mel.apply_shift(voc, k, 84, 55)
 
     # 2-2: chord progression first, then snap stray notes to it
-    segs, ckey = A.chord_data(an)
-    voc, moved_v = ch.snap_line(voc, segs, ckey.scale, max_len=2 * GRID)
-    bas, moved_b = ch.snap_line(bas, segs, ckey.scale, max_len=2 * GRID)
-    gtr, dropped_g = ch.clean_chords(gtr, segs, ckey.scale)
+    voc, moved_v = ch.snap_line(voc, segs, scale, max_len=2 * GRID)
+    bas, moved_b = ch.snap_line(bas, segs, scale, max_len=2 * GRID)
+    gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
 
-    measure = grid.num_beats * TPB
-    start = min(e[0] for e in gtr + voc + bas + drm)
+    allev = gtr + voc + bas + drm
+    if not allev:
+        raise ValueError("만들 음표가 없습니다")
+    measure = bpb * TPB
+    start = min(e[0] for e in allev)
     off = -(start // measure) * measure  # whole bars, so barlines stay where the beat grid put them
     gtr, voc, bas, drm = ([(t + off, l, p) for t, l, p in ev] for ev in (gtr, voc, bas, drm))
     end = max(e[0] + e[1] for e in gtr + voc + bas + drm)
     end = (end // measure + 1) * measure
 
-    probe = stream.Stream()
-    for t, l, ps in voc + gtr:
-        for p in ps:
-            probe.insert(t / TPB, note.Note(p, quarterLength=max(l, GRID) / TPB))
-    ks = probe.analyze("key")
+    ks = key.Key(ch.NAMES_SHARP[ckey.tonic], ckey.mode)   # the key the chords were extracted in (chord names match)
     md = metadata.Metadata(title=title)
-    md.composer = "소리악보 자동 채보"
+    md.composer = "소리악보 자동 채보" + (" · 쉬운 버전" if level == "easy" else " · 원곡 충실")
     score = stream.Score()
     score.insert(0, md)
-    parts = [
-        build_part("보컬", instrument.Vocalist(), voc, clef.TrebleClef(), ts, end, ks=ks),
-        build_part("기타", instrument.AcousticGuitar(), gtr, clef.Treble8vbClef(), ts, end, ks=ks),
-        build_part("베이스", instrument.ElectricBass(), bas, clef.Bass8vbClef(), ts, end, ks=ks),
-        build_part("드럼", instrument.UnpitchedPercussion(), drm, clef.PercussionClef(), ts, end, drums=True),
-    ]
+    parts = []
+    if voc:
+        parts.append(build_part("보컬", instrument.Vocalist(), voc, clef.TrebleClef(), ts, end, ks=ks))
+    if gtr:
+        parts.append(build_part("기타", instrument.AcousticGuitar(), gtr, clef.Treble8vbClef(), ts, end, ks=ks))
+    if bas:
+        parts.append(build_part("베이스", instrument.ElectricBass(), bas, clef.Bass8vbClef(), ts, end, ks=ks))
+    if drm:
+        parts.append(build_part("드럼", instrument.UnpitchedPercussion(), drm, clef.PercussionClef(), ts, end, drums=True))
     parts[0].insert(0, m21tempo.MetronomeMark(number=grid.tempo))
     segs = ch.shifted(segs, off)
     for p in parts:
         score.insert(0, p)
-    score.insert(0, layout.StaffGroup(parts, symbol="bracket"))
+    if len(parts) > 1:
+        score.insert(0, layout.StaffGroup(parts, symbol="bracket"))
     score = score.makeNotation()
     n_symbols = ch.add_symbols(score.parts[0], segs, ckey, TPB, end)   # after bars exist: into each bar
     for p in score.parts:
@@ -237,7 +253,15 @@ def build_score(an: dict, level: str, out, title="소리악보") -> dict:
     drop_empty_voices(score)
     score.write("musicxml", fp=str(out.with_suffix(".musicxml")))
     score.write("midi", fp=str(out.with_suffix(".mid")))
+    tab_path = None
+    if gtr:   # TAB that matches the staff (the Guitab tab is at the raw rhythm / old tempo)
+        tab_path = out.with_name(out.name + "_tab.gp5")
+        fretted.write_gp5([("Guitar", "guitar", fretted.fret_events(gtr, level, fretted.GUITAR), False)],
+                          segs, ckey, grid.tempo, bpb, TPB, end, title, tab_path)
     return {"key": str(ks), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
+            "parts": [p for p, ev in (("vocals", voc), ("guitar", gtr), ("bass", bas), ("drums", drm)) if ev],
+            "tab_gp5": str(tab_path) if tab_path else None,
+            "tempo_fix": an.get("tempo_fix", 1.0),
             "chord_tone_ratio": {"guitar": ch.chord_tone_ratio(gtr, segs), "bass": ch.chord_tone_ratio(bas, segs)},
             "snapped": {"vocal": moved_v, "bass": moved_b, "guitar_dropped": dropped_g},
             "vocal_octave_shift": k, "tempo": grid.tempo, "time_signature": ts,

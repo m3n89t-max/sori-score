@@ -53,6 +53,7 @@ LINK_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com", "vimeo.com", "s
               "drive.google.com", "dropbox.com", "dl.dropboxusercontent.com")
 LINK_TIMEOUT = 240                          # 링크에서 소리 받기 제한 시간(초)
 ARRANGEMENTS = ("score", "duet", "trio", "quartet", "custom")
+SOURCES = ("vocals", "guitar", "bass", "drums")   # 곡에 있는 파트 (3-2)
 MAX_REARRANGE = 30                          # 한 곡에서 다시 편곡할 수 있는 횟수 (남용 방지)
 INSTRUMENTS = ("guitar", "classical")
 LEVELS = ("faithful", "easy")
@@ -297,7 +298,7 @@ def process_job(job_id: str) -> dict:
         work = Path("/tmp") / f"job_{job_id}"
         res = pipeline.run(src, work, st.get("arrangement", "score"), st.get("instrument", "guitar"),
                            st.get("level", "easy"), st.get("title", "소리악보"), device=device, progress=progress,
-                           parts=st.get("parts"), chord_sheet=st.get("chord_sheet"))
+                           parts=st.get("parts"), chord_sheet=st.get("chord_sheet"), sources=st.get("sources"))
         out = job_dir / "out"
         out.mkdir(exist_ok=True)
         files = {}
@@ -453,6 +454,19 @@ def api():
             raise HTTPException(400, "chord_sheet: 코드 이름(16자 이하) 600개까지")
         return names or None
 
+    def check_sources(value) -> list | None:
+        """곡에 있는 파트(3-2): ["vocals","guitar","bass","drums"] 의 부분집합 (문자열 JSON 또는 목록). 없으면 전부."""
+        if value in (None, "", []):
+            return None
+        import json
+        try:
+            names = json.loads(value) if isinstance(value, str) else value
+        except ValueError as e:
+            raise HTTPException(400, "sources 는 파트 이름 목록(JSON)이어야 합니다") from e
+        if not isinstance(names, list) or not all(n in SOURCES for n in names):
+            raise HTTPException(400, f"sources 는 {SOURCES} 중에서 고릅니다")
+        return sorted(set(names) | {"guitar"}) or None
+
     def probe_duration(path: Path) -> float:
         p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
                            capture_output=True, text=True, timeout=60)
@@ -517,6 +531,7 @@ def api():
     async def create_job(file: UploadFile = File(...), arrangement: str = Form("score"),
                          instrument: str = Form("guitar"), level: str = Form("easy"), title: str | None = Form(None),
                          parts: str | None = Form(None), chord_sheet: str | None = Form(None),
+                         sources: str | None = Form(None),
                          authorization: str | None = Header(default=None),
                          x_upload_ticket: str | None = Header(default=None)):
         if authorization and is_server(authorization):
@@ -527,7 +542,8 @@ def api():
         else:
             raise HTTPException(401, "Authorization: Bearer <token> 또는 X-Upload-Ticket 이 필요합니다")
         try:
-            return await _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info)
+            return await _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info,
+                                     sources)
         except HTTPException:
             if ticket_info.get("plan") == "member":   # 회원 곡을 되돌릴 수 있게 실패한 티켓으로 남긴다
                 status_dict[f"ticket:{ticket_info['ticket']}"] = {**ticket_info, "failed": True, "created_at": _now()}
@@ -537,6 +553,7 @@ def api():
     def create_job_from_link(url: str = Form(...), arrangement: str = Form("score"),
                              instrument: str = Form("guitar"), level: str = Form("easy"), title: str | None = Form(None),
                              parts: str | None = Form(None), chord_sheet: str | None = Form(None),
+                             sources: str | None = Form(None),
                              authorization: str | None = Header(default=None),
                              x_upload_ticket: str | None = Header(default=None)):
         """링크 채보 (2-4): 파일 대신 링크를 받아 변환 컨테이너가 소리만 내려받은 뒤 같은 파이프라인을 돈다.
@@ -559,6 +576,7 @@ def api():
                 raise HTTPException(400, "arrangement / instrument / level 값이 올바르지 않습니다")
             part_list = check_parts(arrangement, parts)
             sheet = check_sheet(chord_sheet)
+            srcs = check_sources(sources)
         except HTTPException:
             if ticket_info.get("plan") == "member":
                 status_dict[f"ticket:{ticket_info['ticket']}"] = {**ticket_info, "failed": True, "created_at": _now()}
@@ -571,7 +589,7 @@ def api():
         _set_status(job_id, status="queued", progress=0, message="대기 중", created_at=_now(), duration=0,
                     size=0, filename=None, source_url=url, title=safe_title(title) if title else "링크 곡",
                     arrangement=arrangement, instrument=instrument, level=level, access_key=access_key,
-                    parts=part_list, chord_sheet=sheet, quota_id=ticket_info.get("quota_id"),
+                    parts=part_list, chord_sheet=sheet, sources=srcs, quota_id=ticket_info.get("quota_id"),
                     plan=ticket_info.get("plan", "full"), user=ticket_info.get("user"),
                     eta_seconds=int(240 * SPEED_RATIO["gpu" if GPU else "cpu"]))
         counted = ticket_info.get("quota_id") and ticket_info.get("plan") != "member"
@@ -587,7 +605,7 @@ def api():
         """아직 안 쓴(또는 업로드가 실패한) 티켓을 없앤다. revoked=True 일 때만 Next.js 가 회원 곡을 되돌린다."""
         return {"revoked": status_dict.pop(f"ticket:{ticket}", None) is not None}
 
-    async def _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info):
+    async def _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info, sources=None):
         qid = ticket_info.get("quota_id") if ticket_info.get("plan") != "member" else None
         if qid and quota_state(qid, ticket_info.get("limit"))["remaining"] <= 0:   # 티켓을 여러 장 받아 두고 쓰는 경우
             raise HTTPException(429, "오늘 사용량을 모두 썼습니다. 내일 다시 시도해 주세요")
@@ -599,6 +617,7 @@ def api():
             raise HTTPException(400, f"level 은 {LEVELS} 중 하나")
         part_list = check_parts(arrangement, parts)
         sheet = check_sheet(chord_sheet)
+        srcs = check_sources(sources)
         ext = Path(file.filename or "").suffix.lower()
         if ext not in ALLOWED_EXT:
             raise HTTPException(400, f"지원 형식: {', '.join(sorted(ALLOWED_EXT))}")
@@ -627,7 +646,7 @@ def api():
         _set_status(job_id, status="queued", progress=0, message="대기 중", created_at=_now(), duration=duration,
                     size=size, filename=file.filename, title=safe_title(title or file.filename or ""),
                     arrangement=arrangement, instrument=instrument, level=level, access_key=access_key,
-                    parts=part_list, chord_sheet=sheet, quota_id=ticket_info.get("quota_id"),
+                    parts=part_list, chord_sheet=sheet, sources=srcs, quota_id=ticket_info.get("quota_id"),
                     plan=ticket_info.get("plan", "full"), user=ticket_info.get("user"),
                     eta_seconds=int(duration * SPEED_RATIO["gpu" if GPU else "cpu"]))
         counted = ticket_info.get("quota_id") and ticket_info.get("plan") != "member"
@@ -644,7 +663,7 @@ def api():
         st = job_auth(job_id, authorization, x_access_key, key)
         public = {k: st.get(k) for k in ("status", "progress", "message", "eta_seconds", "error", "title", "arrangement",
                                           "instrument", "level", "duration", "files", "summary", "timings", "seconds",
-                                          "created_at", "updated_at", "parts", "source_job", "plan")}
+                                          "created_at", "updated_at", "parts", "source_job", "plan", "sources")}
         if st.get("plan") == "preview":
             public["preview_measures"] = PREVIEW_MEASURES
         public["job_id"] = job_id

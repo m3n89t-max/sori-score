@@ -1,0 +1,369 @@
+"""박자 정리 (3-1): 채보된 음표를 사람이 쓴 악보처럼 다시 적는다.
+
+채보기는 연주의 흔들림(박보다 조금 앞·뒤), 짧은 끊김, 잘게 쪼개진 같은 음을 전부 16분음표로 옮겨 적는다.
+그 결과 쉼표와 붙임줄이 흩어지고 박자가 실제보다 훨씬 어려워 보인다. 여기서는
+
+  fix_tempo      템포를 절반·두 배로 잘못 잡았는지(16분음표가 8분음표만큼 많음) 보고 격자를 바로잡는다
+  clean_line     단선율(보컬·베이스): 틈 메우기, 같은 음 합치기, 난이도별 격자로 양자화, 긴 음은 더 굵은 격자로
+  clean_strums   기타 스트럼: 같은 박의 스트럼 합치기, 격자 양자화, 다음 스트럼까지 울림
+  clean_drums    드럼: 격자 양자화
+  strum_pattern  쉬운 버전 반주: 채보한 스트럼 대신 코드 진행 + 곡의 스트럼 밀도로 단순한 패턴을 새로 쓴다
+  top_line       보컬이 없는 곡: 기타 윗성부를 멜로디로
+
+총보·중주·자유 편성이 모두 melody_line / guitar_events / bass_line / drum_events 로 재료를 받는다.
+"""
+from __future__ import annotations
+
+TPB = 960            # ticks per beat (score.TPB)
+GRID = 240           # 16th
+UNIT = {"easy": 480, "faithful": 240}          # 양자화 격자: 쉬운 버전 8분, 원곡 충실 16분
+LONG = {"easy": 2 * 480, "faithful": 3 * 240}  # 이 길이부터는 한 단계 굵은 격자(4분 / 8분)에 맞춘다
+
+Event = tuple[int, int, list[int]]
+
+
+# ---------- 템포 절반·두 배 --------------------------------------------------------------------------------
+def tempo_scale(an: dict) -> float:
+    """2.0 = 두 배로(느리게 잡혀 16분음표투성이), 0.5 = 절반으로, 1.0 = 그대로."""
+    tempo = an["grid"]["tempo"]
+    onsets = [t for t, _, _ in an["melody"]] + [t for t, _, _ in an["guitar"]["easy"]]
+    if len(onsets) < 40:
+        return 1.0
+    off16 = sum(1 for t in onsets if t % 480) / len(onsets)      # 16분 위치(1·3)에서 시작하는 비율
+    off8 = sum(1 for t in onsets if t % 960) / len(onsets)       # 박 밖에서 시작하는 비율
+    if tempo <= 95 and off16 >= 0.35:
+        return 2.0
+    if tempo >= 160 and off16 < 0.04 and off8 < 0.12:
+        return 0.5
+    return 1.0
+
+
+def fix_tempo(an: dict) -> float:
+    """analysis.json 을 제자리에서 고친다. 한 번만 적용된다(an["tempo_fix"])."""
+    if "tempo_fix" in an:
+        return float(an["tempo_fix"])
+    s = tempo_scale(an)
+    an["tempo_fix"] = s
+    if s == 1.0:
+        return s
+
+    def ev(lst):
+        return [[_snap(int(t * s)), max(GRID, _snap(int(l * s))), ps] for t, l, ps in lst]
+
+    an["melody"] = ev(an["melody"])
+    an["bass"] = ev(an["bass"])
+    an["drums"] = ev(an["drums"])
+    an["guitar"] = {lvl: ev(lst) for lvl, lst in an["guitar"].items()}
+    segs = []
+    for c in an["chords"]:
+        segs.append([_snap(int(c[0] * s)), max(GRID, _snap(int(c[1] * s)))] + list(c[2:]))
+    an["chords"] = segs
+    g = an["grid"]
+    beats = list(g["beats"])
+    if s == 2.0:
+        mids = [(a + b) / 2 for a, b in zip(beats, beats[1:])]
+        new = [x for pair in zip(beats, mids) for x in pair] + [beats[-1]]
+        if len(beats) >= 2:
+            new.append(beats[-1] + (beats[-1] - beats[-2]) / 2)
+        g["beats"], g["origin"] = new, g["origin"] * 2
+    else:
+        keep = g["origin"] % 2
+        g["beats"], g["origin"] = beats[keep::2], g["origin"] // 2
+    g["tempo"] = int(round(g["tempo"] * s))
+    g["tab_shift"] = int(g.get("tab_shift", 0) * s)
+    return s
+
+
+def _snap(t: int, unit: int = GRID) -> int:
+    """가장 가까운 격자. 딱 중간이면 뒤쪽(앞당겨 부른 음은 다음 박에 적는다)."""
+    return int((t + unit // 2) // unit) * unit
+
+
+# ---------- 단선율 --------------------------------------------------------------------------------------------
+def _fill_gaps(ev: list[Event], max_gap: int) -> list[Event]:
+    """다음 음까지의 짧은 틈은 앞 음을 늘려 메운다 (이어 부른 것을 채보기가 끊어 적은 것)."""
+    out = []
+    for i, (t, length, ps) in enumerate(ev):
+        if i + 1 < len(ev):
+            gap = ev[i + 1][0] - (t + length)
+            if 0 < gap < max_gap:
+                length += gap
+        out.append((t, length, ps))
+    return out
+
+
+def _quantize_onsets(ev: list[Event], level: str) -> list[Event]:
+    """시작점을 격자에 맞춘다. 긴 음은 한 단계 굵은 격자(박 앞뒤로 흔들린 긴 음은 박에 붙인다)."""
+    unit, long_len = UNIT[level], LONG[level]
+    out = []
+    for t, length, ps in ev:
+        u = unit * 2 if length >= long_len else unit
+        q = _snap(t, u)
+        if q < 0:
+            q = 0
+        out.append((q, length - (q - t), ps))   # 시작이 뒤로 가면 그만큼 짧아지고, 앞으로 가면 길어진다
+    return out
+
+
+def _dedupe(ev: list[Event]) -> list[Event]:
+    """같은 시작점에 둘 이상 → 긴 쪽만."""
+    by: dict[int, Event] = {}
+    for e in ev:
+        cur = by.get(e[0])
+        if cur is None or e[1] > cur[1]:
+            by[e[0]] = e
+    return [by[t] for t in sorted(by)]
+
+
+def _fit_lengths(ev: list[Event], level: str, max_gap: int) -> list[Event]:
+    """끝점을 격자에 맞추고 다음 음까지의 짧은 틈(max_gap 미만)은 앞 음을 늘려 메운다. 겹침 금지."""
+    unit = UNIT[level]
+    out = []
+    for i, (t, length, ps) in enumerate(ev):
+        end = _snap(t + length, unit)
+        if i + 1 < len(ev):
+            nxt = ev[i + 1][0]
+            if nxt - end < max_gap:
+                end = nxt
+            end = min(end, nxt)
+        if end - t < unit:
+            end = t + unit
+            if i + 1 < len(ev) and end > ev[i + 1][0]:
+                continue                       # 격자 한 칸도 안 되는 음: 버린다
+        out.append((t, end - t, ps))
+    return out
+
+
+def _merge_fragments(ev: list[Event]) -> list[Event]:
+    """같은 음이 16분음표 하나로 쪼개져 다시 시작하면(채보기가 재발음으로 본 흔들림) 하나로 합친다."""
+    out: list[Event] = []
+    for t, length, ps in ev:
+        if out:
+            pt, pl, pps = out[-1]
+            gap = t - (pt + pl)
+            if pps == ps and 0 <= gap <= GRID and (pl <= GRID or length <= GRID):
+                out[-1] = (pt, t + length - pt, pps)
+                continue
+        out.append((t, length, ps))
+    return out
+
+
+def clean_line(ev: list[Event], level: str, max_gap: int = TPB) -> list[Event]:
+    """단선율(보컬 멜로디·베이스) 박자 정리."""
+    ev = sorted((int(t), int(l), list(ps)) for t, l, ps in ev if l > 0)
+    ev = [(t, min(l, ev[i + 1][0] - t) if i + 1 < len(ev) else l, ps) for i, (t, l, ps) in enumerate(ev)]
+    ev = [e for e in ev if e[1] > 0]
+    ev = _merge_fragments(ev)
+    ev = _fill_gaps(ev, max_gap)
+    ev = _dedupe(_quantize_onsets(ev, level))
+    ev = _fit_lengths(ev, level, max_gap)
+    return _merge_same(ev)
+
+
+def _merge_same(ev: list[Event]) -> list[Event]:
+    """양자화 뒤 같은 음이 틈 없이 이어지고 앞 음이 한 박 미만이면 하나로 (잘게 쪼개진 긴 음)."""
+    out: list[Event] = []
+    for t, length, ps in ev:
+        if out:
+            pt, pl, pps = out[-1]
+            if pps == ps and pt + pl == t and pl < TPB and length < TPB:
+                out[-1] = (pt, pl + length, pps)
+                continue
+        out.append((t, length, ps))
+    return out
+
+
+# ---------- 기타 스트럼 ------------------------------------------------------------------------------------
+def clean_strums(ev: list[Event], level: str) -> list[Event]:
+    """기타(다성) 박자 정리: 같은 격자 칸의 스트럼은 하나로 합치고, 다음 스트럼까지 울린다(한 마디 이내)."""
+    unit = UNIT[level]
+    by: dict[int, tuple[int, set[int]]] = {}
+    for t, length, ps in ev:
+        if length <= 0 or not ps:
+            continue
+        u = unit * 2 if length >= LONG[level] else unit
+        q = max(0, _snap(int(t), u))
+        cur = by.get(q)
+        by[q] = (max(int(length), cur[0]) if cur else int(length), (cur[1] if cur else set()) | set(ps))
+    out: list[Event] = []
+    ticks = sorted(by)
+    for i, t in enumerate(ticks):
+        length, ps = by[t]
+        end = _snap(t + length, unit)
+        if i + 1 < len(ticks):
+            nxt = ticks[i + 1]
+            if nxt - end < TPB:
+                end = nxt
+            end = min(end, nxt)
+        end = max(end, t + unit)
+        out.append((t, end - t, sorted(ps)))
+    return out
+
+
+def clean_drums(ev: list[Event], level: str) -> list[Event]:
+    unit = UNIT[level]
+    by: dict[int, set[int]] = {}
+    for t, _, ps in ev:
+        by.setdefault(max(0, _snap(int(t), unit)), set()).update(ps)
+    return [(t, unit, sorted(ps)) for t, ps in sorted(by.items())]
+
+
+def top_line(gtr: list[Event], level: str) -> list[Event]:
+    """보컬이 없는 곡: 기타의 맨 위 음을 멜로디로."""
+    return clean_line([(t, l, [max(ps)]) for t, l, ps in gtr if ps], level)
+
+
+# ---------- 쉬운 버전 반주: 코드 진행으로 다시 쓰기 ----------------------------------------------------------------
+# 열린 코드 운지의 실음 (낮은 줄부터). 없는 코드는 E형·A형 바레로 만든다.
+OPEN_SHAPES = {
+    (0, "maj"): [48, 52, 55, 60, 64],          # C   x32010
+    (2, "maj"): [50, 57, 62, 66],              # D   xx0232
+    (4, "maj"): [40, 47, 52, 56, 59, 64],      # E   022100
+    (7, "maj"): [43, 47, 50, 55, 59, 67],      # G   320003
+    (9, "maj"): [45, 52, 57, 61, 64],          # A   x02220
+    (9, "min"): [45, 52, 57, 60, 64],          # Am  x02210
+    (4, "min"): [40, 47, 52, 55, 59, 64],      # Em  022000
+    (2, "min"): [50, 57, 62, 65],              # Dm  xx0231
+}
+E_SHAPE = {"maj": [40, 47, 52, 56, 59, 64], "min": [40, 47, 52, 55, 59, 64]}   # 바레, 근음 6번 줄
+A_SHAPE = {"maj": [45, 52, 57, 61, 64], "min": [45, 52, 57, 60, 64]}           # 바레, 근음 5번 줄
+
+
+def guitar_voicing(root: int, quality: str, max_notes: int = 4) -> list[int]:
+    """기타 코드 한 벌(실음). 쉬운 버전: 근음 + 위쪽 음 3개까지."""
+    q = "min" if quality == "min" else "maj"
+    v = OPEN_SHAPES.get((root, q))
+    if v is None:
+        fe, fa = (root - 4) % 12, (root - 9) % 12
+        v = [p + fe for p in E_SHAPE[q]] if fe <= fa else [p + fa for p in A_SHAPE[q]]
+    v = sorted(v)
+    if len(v) > max_notes:
+        v = [v[0]] + v[-(max_notes - 1):]
+    return v
+
+
+def _pattern(beats_per_bar: int, density: float) -> list[float]:
+    """마디 안 스트럼 위치(박 단위). density = 채보된 스트럼 수/마디."""
+    if beats_per_bar == 4:
+        if density <= 1.5:
+            return [0]
+        if density <= 3:
+            return [0, 2]
+        if density <= 5:
+            return [0, 1, 2, 3]
+        return [0, 1, 1.5, 2.5, 3, 3.5]                  # D DU UDU
+    if beats_per_bar == 3:
+        if density <= 1.5:
+            return [0]
+        if density <= 4:
+            return [0, 1, 2]
+        return [0, 1, 1.5, 2, 2.5]
+    if beats_per_bar == 2:
+        return [0] if density <= 1.5 else ([0, 1] if density <= 3 else [0, 0.5, 1, 1.5])
+    return list(range(beats_per_bar))
+
+
+def strum_density(gtr: list[Event], beats_per_bar: int) -> float:
+    bar = beats_per_bar * TPB
+    counts: dict[int, int] = {}
+    for t, _, _ in gtr:
+        counts[t // bar] = counts.get(t // bar, 0) + 1
+    if not counts:
+        return 0.0
+    vals = sorted(counts.values())
+    return float(vals[len(vals) // 2])
+
+
+def strum_pattern(segs, beats_per_bar: int, density: float, max_notes: int = 4) -> list[Event]:
+    """코드 진행 위에 단순한 스트럼 패턴. 코드가 바뀌는 자리에는 꼭 스트럼이 온다. N.C. 구간은 쉼."""
+    import chords as ch
+    if not segs:
+        return []
+    bar = beats_per_bar * TPB
+    pat = [int(b * TPB) for b in _pattern(beats_per_bar, density)]
+    first = min(s.tick for s in segs)
+    last = max(s.tick + s.length for s in segs)
+    ticks: set[int] = set()
+    for b in range(first // bar, (last - 1) // bar + 1):
+        for off in pat:
+            ticks.add(b * bar + off)
+    for s in segs:
+        if s.root >= 0:
+            ticks.add(_snap(s.tick, UNIT["easy"]))
+    out: list[Event] = []
+    order = sorted(t for t in ticks if first <= t < last)
+    for i, t in enumerate(order):
+        seg = ch.at(segs, t)
+        if seg is None or seg.root < 0:
+            continue
+        nxt = order[i + 1] if i + 1 < len(order) else last
+        end = min(nxt, (t // bar + 1) * bar, seg.tick + seg.length)
+        if end <= t:
+            continue
+        out.append((t, end - t, guitar_voicing(seg.root, seg.quality, max_notes)))
+    return out
+
+
+def root_bass(segs, beats_per_bar: int, lo: int = 28, hi: int = 52) -> list[Event]:
+    """쉬운 버전 베이스: 센박마다 코드 근음."""
+    out: list[Event] = []
+    step = (2 if beats_per_bar == 4 else beats_per_bar) * TPB
+    for s in segs:
+        if s.root < 0:
+            continue
+        t = s.tick
+        while t < s.tick + s.length:
+            nxt = min((t // step + 1) * step, s.tick + s.length)
+            p = s.root + 36
+            while p < lo:
+                p += 12
+            while p > hi:
+                p -= 12
+            out.append((t, nxt - t, [p]))
+            t = nxt
+    return out
+
+
+# ---------- 편곡기가 쓰는 입구 --------------------------------------------------------------------------------
+def parts_present(an: dict) -> dict[str, bool]:
+    """곡에 실제로 있는 파트. 요청한 구성(an["sources"])과 채보 결과(음표 수)를 함께 본다."""
+    bar = an["grid"]["num_beats"] * TPB
+    allev = an["melody"] + an["guitar"]["easy"] + an["bass"] + an["drums"]
+    bars = max(1, (max((t + l for t, l, _ in allev), default=bar)) // bar)
+    want = set(an.get("sources") or ("vocals", "guitar", "bass", "drums"))
+    return {
+        "vocals": "vocals" in want and len(an["melody"]) >= bars * 0.5,
+        "guitar": "guitar" in want and len(an["guitar"]["easy"]) >= 1,
+        "bass": "bass" in want and len(an["bass"]) >= bars * 0.25,
+        "drums": "drums" in want and len(an["drums"]) >= bars * 2,       # a real drum part hits every beat or two
+    }
+
+
+def melody_line(an: dict, level: str) -> list[Event]:
+    """보컬 멜로디(정리됨). 보컬이 없으면 기타 윗성부."""
+    import analysis as A
+    if parts_present(an)["vocals"]:
+        return clean_line(A.events(an, "melody"), level)
+    return top_line(A.events(an, "guitar", level), level)
+
+
+def guitar_events(an: dict, level: str, segs) -> list[Event]:
+    """기타 파트. 쉬운 버전이고 보컬이 있으면 코드 진행으로 새로 쓴 반주, 아니면 정리한 채보."""
+    import analysis as A
+    gtr = A.events(an, "guitar", level)
+    if level == "easy" and parts_present(an)["vocals"]:
+        return strum_pattern(segs, an["grid"]["num_beats"], strum_density(gtr, an["grid"]["num_beats"]))
+    return clean_strums(gtr, level)
+
+
+def bass_line(an: dict, level: str, segs) -> list[Event]:
+    import analysis as A
+    bpb = an["grid"]["num_beats"]
+    if level == "easy" or not parts_present(an)["bass"]:
+        return root_bass(segs, bpb)
+    return clean_line(A.events(an, "bass"), level, max_gap=TPB // 2)
+
+
+def drum_events(an: dict, level: str) -> list[Event]:
+    import analysis as A
+    return clean_drums(A.events(an, "drums"), level)

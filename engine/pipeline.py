@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).parent))  # score.py / ensemble.py import 
 AUDIO_EXT = {".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aiff"}
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv"}
 STEMS = ("vocals", "guitar", "bass", "drums")
+STEM_KO = {"vocals": "보컬", "guitar": "기타", "bass": "베이스", "drums": "드럼"}
 PARTS = {"duet": 2, "trio": 3, "quartet": 4}
 
 STAGES = ("uploaded", "extracting", "separating", "transcribing", "arranging", "rendering", "done")
@@ -157,10 +158,17 @@ def render_tab_pdf(gp5: Path, pdf: Path) -> Path | None:
 # ---------- whole run -----------------------------------------------------------------------------------------
 def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instrument: str = "guitar",
         level: str = "easy", title: str = "소리악보", device: str = "cuda", progress: Progress = _noop,
-        parts: list[dict] | None = None, chord_sheet: list[str] | None = None) -> dict:
-    """Returns {"files": {name: path}, "summary": {...}, "timings": {stage: seconds}}."""
+        parts: list[dict] | None = None, chord_sheet: list[str] | None = None,
+        sources: list[str] | None = None) -> dict:
+    """Returns {"files": {name: path}, "summary": {...}, "timings": {stage: seconds}}.
+
+    sources: the parts the song has (subset of STEMS, e.g. ["guitar"] for a guitar solo). The guitar is always
+    transcribed (its beat grid carries the score). A guitar-only song skips the separation and is transcribed
+    from the original audio, which is both faster and more accurate than Demucs' guitar stem.
+    """
     _check(arrangement, level, parts)
     import analysis as A
+    srcs = sorted({x for x in (sources or STEMS) if x in STEMS} | {"guitar"})
     src, work = Path(src), Path(workdir)
     work.mkdir(parents=True, exist_ok=True)
     stems, tab, out = work / "stems", work / "tab", work / "out"
@@ -175,13 +183,17 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     stage("extracting", "소리 추출")
     wav = extract_audio(src, work / "input.wav")
 
-    stage("separating", "악기 분리 (Demucs)")
-    separate(wav, stems, device)
+    if srcs == ["guitar"]:
+        stage("separating", "기타 솔로: 악기 분리 건너뜀")
+        shutil.copy(wav, stems / "guitar.wav")
+    else:
+        stage("separating", "악기 분리 (Demucs)")
+        separate(wav, stems, device)
 
-    stage("transcribing", "채보 (기타·보컬·베이스) · 코드 추출")
+    stage("transcribing", "채보 (" + "·".join(STEM_KO[x] for x in srcs) + ") · 코드 추출")
     raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device)
     transcribe_guitar_gaps(stems / "guitar.wav", tab / "guitar_gaps.mid", device)
-    an = A.build(stems, raw_gp5, tab)            # fingering for both levels, melody, bass, drums, chords
+    an = A.build(stems, raw_gp5, tab, srcs)      # fingering for both levels, melody, bass, drums, chords
     if chord_sheet:                              # 코드 악보를 같이 올렸으면 그 코드로 (소리와 순서 맞춤)
         A.apply_sheet(an, chord_sheet)
     A.save(an, out / "analysis.json")
@@ -208,7 +220,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     secs = {k: round(timings[keys[i + 1]] - timings[k], 1) for i, k in enumerate(keys[:-1])}
     return {"files": {k: str(v) for k, v in files.items()},
             "summary": {**summary, "fingering": an["fingering"][level], "arrangement": arrangement,
-                        "chord_sheet": an.get("chord_sheet"),
+                        "chord_sheet": an.get("chord_sheet"), "sources": srcs, "tempo_fix": an.get("tempo_fix", 1.0),
                         "instrument": instrument, "level": level},
             "timings": secs}
 
@@ -254,6 +266,7 @@ if __name__ == "__main__":
     ap.add_argument("src")
     ap.add_argument("--out", default="work")
     ap.add_argument("--arrangement", choices=("score", "duet", "trio", "quartet", "custom"), default="score")
+    ap.add_argument("--sources", default="", help="곡에 있는 파트, 쉼표로 (vocals,guitar,bass,drums). 비우면 전부")
     ap.add_argument("--parts", default=None, help='custom: JSON [{"role":"melody","instrument":"flute"}, ...]')
     ap.add_argument("--instrument", choices=("guitar", "classical"), default="guitar")
     ap.add_argument("--level", choices=("faithful", "easy"), default="easy")
@@ -262,5 +275,6 @@ if __name__ == "__main__":
     a = ap.parse_args()
     res = run(a.src, a.out, a.arrangement, a.instrument, a.level, a.title or Path(a.src).stem, a.device,
               progress=lambda s, p, m: print(f"[{p:3d}%] {s}: {m}", flush=True),
-              parts=json.loads(a.parts) if a.parts else None)
+              parts=json.loads(a.parts) if a.parts else None,
+              sources=[x.strip() for x in a.sources.split(",") if x.strip()] or None)
     print(json.dumps(res, ensure_ascii=False, indent=1))

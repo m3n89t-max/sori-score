@@ -37,7 +37,11 @@ export type UploadOptions = {
   request?: string; // 요청 문장 — 지금은 저장만 (3단계에서 Claude API 로 해석)
   parts?: PartSpec[]; // arrangement === "custom" 일 때 역할별 악기
   chordSheet?: string[]; // 코드 악보에서 읽은 코드 (연주 순서)
+  sources?: Source[]; // 곡에 있는 파트 (3-2). 비우면 전부
 };
+
+/** 곡에 들어 있는 파트. 기타는 항상 채보한다(박자 격자의 기준) */
+export type Source = "vocals" | "guitar" | "bass" | "drums";
 
 export class ApiError extends Error {
   constructor(
@@ -129,6 +133,7 @@ export function uploadJob(
   form.append("title", opts.title);
   if (opts.parts) form.append("parts", JSON.stringify(opts.parts));
   if (opts.chordSheet?.length) form.append("chord_sheet", JSON.stringify(opts.chordSheet));
+  if (opts.sources?.length) form.append("sources", JSON.stringify(opts.sources));
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${apiUrl}/jobs`);
@@ -169,6 +174,7 @@ export async function uploadJobFromLink(
   form.append("title", opts.title);
   if (opts.parts) form.append("parts", JSON.stringify(opts.parts));
   if (opts.chordSheet?.length) form.append("chord_sheet", JSON.stringify(opts.chordSheet));
+  if (opts.sources?.length) form.append("sources", JSON.stringify(opts.sources));
   const res = await fetch(`${apiUrl}/jobs/link`, { method: "POST", headers: { "X-Upload-Ticket": ticket }, body: form });
   if (!res.ok) throw new ApiError(await readError(res, `링크 변환 요청 실패 (${res.status})`), res.status);
   return res.json();

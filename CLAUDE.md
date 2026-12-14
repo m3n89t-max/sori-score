@@ -8,13 +8,14 @@
   - `fingering.py` 운지 보정 (faithful / easy)
   - `melody.py` 보컬 잡음 정리·옥타브 보정·멜로디 옥타브 자동 올림
   - `chords.py` 코드 추출(박마다 크로마 → 장·단3화음 + Viterbi) → 악보 위 코드 이름, 코드·조에 안 맞는 짧은 음 정리 (2-2)
-  - `analysis.py` 채보 결과(박자·멜로디·기타 두 난이도·베이스·드럼·코드)를 `analysis.json` 하나로 저장 → 편곡은 이 파일만으로 다시 만듦
+  - `analysis.py` 채보 결과(박자·멜로디·기타 두 난이도·베이스·드럼·코드)를 `analysis.json` 하나로 저장 → 편곡은 이 파일만으로 다시 만듦. `sources`(곡에 있는 파트)로 없는 파트는 비움
+  - `rhythm.py` 박자 정리 (3-1): 템포 절반·두 배 검사(`fix_tempo`, 저장·불러올 때 한 번), 틈 메우기·같은 음 합치기·난이도별 격자 양자화, 쉬운 버전 반주·베이스를 코드 진행으로 새로 씀(`strum_pattern`·`root_bass`), 음표 거의 없는 파트 제외(`parts_present`). 총보·중주·자유 편성은 모두 `melody_line`·`guitar_events`·`bass_line`·`drum_events`로 재료를 받는다
   - `fretted.py` 자유 편성의 기타·우쿨렐레 TAB(GP5, 우쿨렐레 코드 운지표)
   - `orchestrate.py` 자유 편성 (2-3): 역할(melody/harmony/accomp/bass) × 악기 18종, `--parts` JSON
-  - `score.py` 총보 생성 (보컬·기타·베이스·드럼 → MusicXML·MIDI)
+  - `score.py` 총보 생성 (곡에 있는 파트만: 보컬·기타·베이스·드럼 → MusicXML·MIDI, 정리된 기타 파트의 TAB GP5)
   - `ensemble.py` 기타/클래식기타 2·3·4중주 편곡 (`--parts`, `--instrument`, `--level`)
   - `playability.py` 연주 난이도 점검, `compare_models.py` 채보 모델 비교, `run_yourmt3.py`
-  - `pipeline.py` 한 곡 처리 전체(ffmpeg→Demucs→Guitab→운지→악보→PDF), `modal_app.py` Modal 배포 정의
+  - `pipeline.py` 한 곡 처리 전체(ffmpeg→Demucs→Guitab→운지→악보→PDF; `--sources guitar`면 분리 생략), `modal_app.py` Modal 배포 정의
   - 링크 채보(2-4): `POST /jobs/link`(url 폼) → 변환 컨테이너가 yt-dlp 로 소리만 받아 같은 파이프라인. 받은 소리는 변환 뒤 지움. 유튜브는 Modal IP 를 "로봇 확인"으로 막아 실패함(우회하지 않기로 함, 사용자에게 이유 표시). `yt_probe.py` 는 그 실측 스크립트. 유튜브 대안은 화면의 🎙 탭 소리 녹음(Chat.tsx, PC 크롬·엣지 화면 공유 + MediaRecorder) — `web/scripts/diag-record.mjs` 로 시험
   - `requirements.txt` 엔진 의존성 (Python 3.11, Linux)
 - `web/` — Next.js 화면 (Vercel 프로젝트 `sori-score`, 팀 saerons-projects-5494f259). 배포 주소 https://soriscore.com (Vercel에서 구입, www→대표 주소 308), 예비 주소 https://sori-score-sooty.vercel.app
@@ -26,7 +27,7 @@
 ## 엔진 파이프라인
 
 ffmpeg(동영상→소리) → Demucs htdemucs_6s(악기 분리) → Guitab(기타 → .gp5) + GAPS(기타, 합의용)
-→ Basic Pitch(보컬·베이스) → Beat This!(박자, Guitab 내부) → fingering.py → chords.py(코드 추출·정리) → score.py / ensemble.py
+→ Basic Pitch(보컬·베이스) → Beat This!(박자, Guitab 내부) → fingering.py → chords.py(코드 추출·정리) → rhythm.py(박자 정리) → score.py / ensemble.py
 → MuseScore 3 CLI(`mscore3 -o out.pdf in.musicxml`, 화면 없는 서버는 `QT_QPA_PLATFORM=offscreen`)
 
 수동 실행 예:
@@ -35,12 +36,13 @@ python engine/fingering.py guitar.gp5 fix_easy.gp5 --mode easy
 python engine/score.py --stems stems/ --guitar_gp5 fix_easy.gp5 --out 총보
 python engine/analysis.py --stems stems/ --guitar_gp5 guitar.gp5 --tab_dir tab/ --out analysis.json   # 채보 결과 한 파일로
 python engine/ensemble.py --analysis analysis.json --parts 4 --instrument classical --level easy --out 4중주
+python engine/pipeline.py 기타솔로.mp3 --out work/ --sources guitar   # 기타 솔로: 악기 분리 생략
 python engine/orchestrate.py --analysis analysis.json --parts '[{"role":"melody","instrument":"flute"},{"role":"accomp","instrument":"piano"}]' --out 편곡
 python engine/pipeline.py 곡.mp3 --out work/ --arrangement trio --level easy   # 한 곡 전체 (로컬, GPU 없으면 --device cpu)
 modal run engine/modal_app.py --audio 곡.mp3 --arrangement score --level easy   # Modal GPU에서 전체 실행 → out/
 ```
 
-이 PC(Windows)의 Python 3.11은 PATH에 없다(`%LOCALAPPDATA%\Programs\Python\Python311\python.exe`, `modal`은 같은 곳의 `Scripts`). 엔진은 Linux(Modal)에서 돌리고, 로컬에서는 `modal` CLI만 쓴다.
+이 PC(Windows)의 Python 3.11은 PATH에 없다(`%LOCALAPPDATA%\Programs\Python\Python311\python.exe`, `modal`은 같은 곳의 `Scripts`). 엔진은 Linux(Modal)에서 돌리고, 로컬에서는 `modal` CLI만 쓴다. 다만 편곡 단계(analysis.json → 악보)는 로컬 Python 3.11에 music21·pyguitarpro·librosa가 있어 돌릴 수 있고, PDF·PNG는 `C:/Program Files/MuseScore 4/bin/MuseScore4.exe -o out.pdf in.musicxml`로 만든다. 시험용 analysis.json은 `modal volume get sori-score-jobs jobs/<id>/out/analysis.json`으로 받는다(`sample/analysis/`).
 Modal은 결제수단 등록 전이라 `SORI_GPU=cpu`로 배포 중(4분 곡 ≈ 5분). 카드 등록 후 `modal deploy engine/modal_app.py`로 T4 전환.
 `modal deploy` 뒤에도 요청을 계속 받는 기존 API 컨테이너는 새 코드로 바뀌지 않는다. 확인 전에 2~3분 요청을 멈춰 컨테이너가 내려가게 둘 것(`/health`의 origins 로 새 버전 판별). Windows 셸에서는 `PYTHONIOENCODING=utf-8` 없이 `modal` 출력이 cp949 오류로 끊길 수 있다.
 

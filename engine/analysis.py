@@ -29,13 +29,26 @@ class GridInfo:
         self.tempo = d["tempo"]
 
 
-def build(stems: str | Path, raw_gp5: str | Path, tab_dir: str | Path) -> dict:
+SOURCES = ("vocals", "guitar", "bass", "drums")   # what a song can contain (the user picks; guitar is always there)
+
+
+def build(stems: str | Path, raw_gp5: str | Path, tab_dir: str | Path, sources=None) -> dict:
+    """sources: the parts the user said the song has (subset of SOURCES). A stem that is not wanted, or whose
+    file is missing (guitar solo: no separation), is simply empty. The guitar is always transcribed: its beat
+    grid is what every other part is written on."""
     import chords as ch
     import fingering
     import melody as mel
+    import rhythm
     from score import TPB, GRID, drum_events, guitar_events, make_grid, monophonic_events
 
     stems, tab_dir = Path(stems), Path(tab_dir)
+    want = {s for s in (sources or SOURCES) if s in SOURCES} | {"guitar"}
+
+    def stem(name: str) -> Path | None:
+        f = stems / f"{name}.wav"
+        return f if name in want and f.exists() else None
+
     grid = make_grid(str(stems / "guitar.wav"), stems / "beat_grid.json")
 
     guitar, fing = {}, {}
@@ -44,16 +57,20 @@ def build(stems: str | Path, raw_gp5: str | Path, tab_dir: str | Path) -> dict:
         fing[level] = fingering.correct(str(raw_gp5), str(fixed), level)
         guitar[level] = guitar_events(str(fixed), grid.tab_shift)
 
-    raw, quiet = mel.vocal_notes(str(stems / "vocals.wav"))
-    fixed_notes, moved, dropped = mel.fix_octaves(raw)
-    melody = mel.to_line(fixed_notes, grid)
-    bass = monophonic_events(str(stems / "bass.wav"), grid, 28, 55, "bottom", min_amp=0.45, min_len=2 * GRID)
-    drums = drum_events(str(stems / "drums.wav"), grid)
+    melody, quiet, moved, dropped = [], 0, 0, 0
+    if stem("vocals"):
+        raw, quiet = mel.vocal_notes(str(stem("vocals")))
+        fixed_notes, moved, dropped = mel.fix_octaves(raw)
+        melody = mel.to_line(fixed_notes, grid)
+    bass = monophonic_events(str(stem("bass")), grid, 28, 55, "bottom", min_amp=0.45, min_len=2 * GRID) \
+        if stem("bass") else []
+    drums = drum_events(str(stem("drums")), grid) if stem("drums") else []
     segs, key = ch.for_grid(stems, grid, TPB)
 
-    return {
+    an = {
         "version": VERSION,
         "tpb": TPB,
+        "sources": sorted(want),
         "grid": {"beats": [float(b) for b in grid.beats], "origin": int(grid.origin), "num_beats": int(grid.num_beats),
                  "tab_shift": int(grid.tab_shift), "tempo": int(grid.tempo)},
         "melody": melody,
@@ -65,6 +82,8 @@ def build(stems: str | Path, raw_gp5: str | Path, tab_dir: str | Path) -> dict:
         "chords": [[s.tick, s.length, s.root, s.quality] + ([s.name] if s.name else []) for s in segs],
         "key": [key.tonic, key.mode],
     }
+    rhythm.fix_tempo(an)      # 3-1: half/double tempo check, applied to every part at once
+    return an
 
 
 def save(an: dict, path: str | Path) -> Path:
@@ -77,6 +96,8 @@ def load(path: str | Path) -> dict:
     an = json.loads(Path(path).read_text())
     if an.get("version") != VERSION:
         raise ValueError(f"analysis.json version {an.get('version')} != {VERSION}; 곡을 다시 변환해 주세요")
+    import rhythm
+    rhythm.fix_tempo(an)      # files saved before 3-1: same tempo check on load (no-op once applied)
     return an
 
 
@@ -108,8 +129,10 @@ def main():
     ap.add_argument("--guitar_gp5", required=True, help="raw Guitab tab (fingering is applied here for both levels)")
     ap.add_argument("--tab_dir", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--sources", default="", help="곡에 있는 파트, 쉼표로 (vocals,guitar,bass,drums). 비우면 전부")
     a = ap.parse_args()
-    print(save(build(a.stems, a.guitar_gp5, a.tab_dir), a.out))
+    srcs = [x.strip() for x in a.sources.split(",") if x.strip()] or None
+    print(save(build(a.stems, a.guitar_gp5, a.tab_dir, srcs), a.out))
 
 
 if __name__ == "__main__":

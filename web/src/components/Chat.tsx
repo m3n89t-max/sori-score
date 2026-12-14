@@ -128,7 +128,8 @@ export default function Chat({ onFirstMessage, source }: Props) {
         const { ticket, apiUrl, plan } = t;
         const parts = input.arrangement === "custom" ? input.parts : undefined;
         const chordSheet = input.chord_sheet?.length ? input.chord_sheet : undefined;
-        const opts = { arrangement: input.arrangement, instrument: input.instrument, level: input.level, title, parts, chordSheet };
+        const sources = input.sources?.length ? input.sources : undefined;
+        const opts = { arrangement: input.arrangement, instrument: input.instrument, level: input.level, title, parts, chordSheet, sources };
         const { job_id, access_key } = file
           ? await uploadJob(apiUrl, ticket, file.file, opts, (ratio) =>
               setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio, title } })),

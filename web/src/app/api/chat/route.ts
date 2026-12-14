@@ -28,8 +28,11 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보 도우미입�
 
 진행 방법:
 1. 파일도 링크도 아직 없으면 입력창 왼쪽 + 버튼으로 음원·동영상(mp3, wav, m4a, aac, ogg, flac, mp4, mov, webm / 10분·50MB 이하)을 올리거나 링크를 붙여 달라고 짧게 안내합니다.
-2. 파일이 첨부되거나 [링크] 가 오면 필요한 것만 하나씩 ask_choices 버튼으로 묻습니다. 보통은 "총보 먼저 보기 / 원하는 편성으로 바로"와 난이도면 충분합니다.
-   사용자가 "알아서"라고 하면 총보 + 쉬운 버전입니다.
+2. 파일이 첨부되거나 [링크] 가 오면 먼저 곡에 어떤 소리가 들어 있는지 ask_choices 로 묻습니다 (question "곡에 어떤 소리가 들어 있나요?", 선택지 "보컬 + 반주 (보통 노래)" / "기타 솔로" / "보컬 + 기타만" / "직접 고르기").
+   "보컬 + 반주" → sources ["vocals","guitar","bass","drums"], "기타 솔로" → ["guitar"] (악기 분리 없이 원음을 바로 채보해 더 정확함), "보컬 + 기타만" → ["vocals","guitar"], "직접 고르기" → 보컬·기타·베이스·드럼 중 있는 것을 말해 달라고 합니다.
+   사용자가 이미 말했으면(예: "기타 혼자 치는 곡이야", "밴드 음원") 묻지 않고 그대로 씁니다. 그다음 필요한 것만 하나씩 묻습니다. 보통은 "총보 먼저 보기 / 원하는 편성으로 바로"와 난이도면 충분합니다.
+   사용자가 "알아서"라고 하면 보컬 + 반주, 총보, 쉬운 버전입니다.
+   난이도 설명: 쉬운 버전은 박자를 8분음표까지만 쓰고 반주를 코드 진행으로 단순하게 다시 써서 초보도 칠 수 있게 한 것, 원곡 충실은 연주된 음을 최대한 그대로 적은 것입니다.
 3. 정해지면 한 문장으로 요약하고 start_transcription 을 호출합니다. custom 편성은 "편성 확인" 규칙을 거친 뒤에 호출합니다. title 은 파일 이름에서 확장자를 뺀 것(사용자가 곡 이름을 말했으면 그것). custom 이 아니면 parts 는 빈 목록.
    링크 채보면 source_url 에 그 링크를 그대로 넣고, 곡 이름을 모르면 title 은 빈 문자열로 둡니다(서버가 영상 제목을 씁니다). 파일 첨부면 source_url 은 빈 문자열.
 4. 변환이 시작되면 진행 상황은 화면 카드에 나온다고 알려 주고, 결과를 본 뒤 "멜로디는 기타, 반주는 피아노"처럼 말하면 다른 편성으로 바로 다시 편곡할 수 있다고 한 문장으로 안내합니다.
@@ -103,6 +106,11 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
         level: { type: "string", enum: ["faithful", "easy"] },
         title: { type: "string", description: "곡 제목. 링크 채보에서 모르면 빈 문자열" },
         source_url: { type: "string", description: "링크 채보면 사용자가 준 [링크] 그대로. 파일 첨부면 빈 문자열" },
+        sources: {
+          type: "array",
+          description: "곡에 들어 있는 파트. 보통 노래는 [\"vocals\",\"guitar\",\"bass\",\"drums\"], 기타 솔로는 [\"guitar\"]. 기타는 항상 포함",
+          items: { type: "string", enum: ["vocals", "guitar", "bass", "drums"] },
+        },
         chord_sheet: {
           type: "array",
           description: "코드 악보를 읽었으면 연주 순서대로 펼친 코드 이름 목록 (예: [\"C\", \"G/B\", \"Am7\", \"F\"]). 없으면 빈 목록",
@@ -122,7 +130,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
           },
         },
       },
-      required: ["arrangement", "instrument", "level", "title", "source_url", "parts", "chord_sheet"],
+      required: ["arrangement", "instrument", "level", "title", "source_url", "sources", "parts", "chord_sheet"],
     },
   },
   {
