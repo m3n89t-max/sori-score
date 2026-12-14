@@ -23,12 +23,22 @@ page.on("requestfailed", (r) => log.push(`REQFAILED ${r.method()} ${r.url()} ${r
 
 await page.goto(base, { waitUntil: "networkidle" });
 await page.screenshot({ path: `${outDir}/diag-00-home.png`, fullPage: true });
-await page.locator('input[type="file"]').setInputFiles(audio);
+if (/^https?:\/\//.test(audio)) {
+  // 링크 채보 (2-4): 입력창에 링크를 붙이고 보내면 안내 문구 → 확인했어요
+  await page.locator("textarea").fill(audio);
+} else {
+  await page.locator('input[type="file"]').setInputFiles(audio);
+}
 await page.waitForTimeout(1500);
 await page.screenshot({ path: `${outDir}/diag-01-attached.png`, fullPage: true });
 const send = page.getByRole("button", { name: "보내기" });
 log.push("send disabled? " + (await send.isDisabled()));
 await send.click({ timeout: 10000 }).catch((e) => log.push("click failed: " + e.message));
+const ok = page.getByRole("button", { name: "확인했어요" });
+if (await ok.isVisible({ timeout: 2000 }).catch(() => false)) {
+  log.push("link notice shown: " + (await page.locator('[role="dialog"]').innerText()).replace(/\s+/g, " ").slice(0, 160));
+  await ok.click();
+}
 // 선택지가 뜨면 첫 번째를 누른다(총보 먼저 보기 → 난이도 등). 최대 2분.
 const picks = ["총보 먼저 보기", "쉬운 버전", "쉽게", "원곡 충실", "시작", "네", "좋아요"];
 for (let i = 0; i < 36; i++) {

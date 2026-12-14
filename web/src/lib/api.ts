@@ -6,7 +6,7 @@ import type { Arrangement, Instrument, Level, PartSpec } from "./site";
 /** 변환 서버와 주고받는 작업 상태 (engine/modal_app.py 의 get_job 응답) */
 export type JobStatus = {
   job_id: string;
-  status: "queued" | "extracting" | "separating" | "transcribing" | "arranging" | "rendering" | "done" | "error";
+  status: "queued" | "downloading" | "extracting" | "separating" | "transcribing" | "arranging" | "rendering" | "done" | "error";
   progress: number;
   message: string | null;
   eta_seconds: number | null;
@@ -152,6 +152,26 @@ export function uploadJob(
     xhr.onerror = () => reject(new ApiError("네트워크 오류로 업로드하지 못했습니다", 0));
     xhr.send(form);
   });
+}
+
+/** 2) 링크 채보 (2-4): 파일 대신 링크를 보내면 변환 서버가 소리만 받아 같은 파이프라인을 돈다. */
+export async function uploadJobFromLink(
+  apiUrl: string,
+  ticket: string,
+  url: string,
+  opts: UploadOptions,
+): Promise<{ job_id: string; access_key: string; quota: Quota | null }> {
+  const form = new FormData();
+  form.append("url", url);
+  form.append("arrangement", opts.arrangement);
+  form.append("instrument", opts.instrument);
+  form.append("level", opts.level);
+  form.append("title", opts.title);
+  if (opts.parts) form.append("parts", JSON.stringify(opts.parts));
+  if (opts.chordSheet?.length) form.append("chord_sheet", JSON.stringify(opts.chordSheet));
+  const res = await fetch(`${apiUrl}/jobs/link`, { method: "POST", headers: { "X-Upload-Ticket": ticket }, body: form });
+  if (!res.ok) throw new ApiError(await readError(res, `링크 변환 요청 실패 (${res.status})`), res.status);
+  return res.json();
 }
 
 /** 끝난 곡을 다른 편성으로 다시 편곡 (2-3) — 악기 분리·채보 없이 몇 초. 회원 곡 수를 쓰지 않는다. */

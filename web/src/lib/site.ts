@@ -71,3 +71,49 @@ export const UPLOAD_LIMITS = {
   acceptAttr: ["audio/*", "video/*"],
 } as const;
 
+/** 링크 채보 (2-4). 변환 서버(engine/modal_app.py LINK_HOSTS)와 같은 목록 */
+export const LINK_HOSTS = [
+  "youtube.com", "youtu.be", "youtube-nocookie.com", "vimeo.com", "soundcloud.com",
+  "drive.google.com", "dropbox.com", "dl.dropboxusercontent.com",
+] as const;
+
+/** 글에서 첫 번째 변환 가능한 링크를 찾는다 (없으면 null) */
+export function findMediaLink(text: string): string | null {
+  const m = text.match(/https?:\/\/[^\s<>"']+/g);
+  if (!m) return null;
+  for (const raw of m) {
+    const url = raw.replace(/[),.;!?]+$/, "");
+    try {
+      const u = new URL(url);
+      if (u.protocol !== "https:") continue;
+      const host = u.hostname.toLowerCase();
+      if (LINK_HOSTS.some((h) => host === h || host.endsWith("." + h))) return url;
+      const ext = u.pathname.toLowerCase().match(/\.[a-z0-9]+$/)?.[0] ?? "";
+      if ((UPLOAD_LIMITS.accept as readonly string[]).includes(ext)) return url;
+    } catch {
+      /* 주소가 아니면 건너뜀 */
+    }
+  }
+  return null;
+}
+
+export function isYouTubeLink(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return ["youtube.com", "youtu.be", "youtube-nocookie.com"].some((h) => host === h || host.endsWith("." + h));
+  } catch {
+    return false;
+  }
+}
+
+/** 링크 채보 안내 문구 (PRD "유튜브 링크 안내 문구"). 처음 링크를 붙일 때 확인받고, 소개 페이지에도 둔다 */
+export const LINK_NOTICE = {
+  title: "링크 채보는 개인 연습·학습을 돕기 위한 기능입니다.",
+  items: [
+    "본인이 직접 올린 영상이거나, 권리자에게 이용 허락을 받은 영상만 변환해 주세요.",
+    "만든 악보를 판매·배포하거나 공개 게시하려면 원곡 권리자의 허락이 필요합니다.",
+    "소리악보는 영상과 음원을 보관하지 않습니다. 변환에 쓴 소리는 작업이 끝나면 지우고, 결과 악보도 30일 뒤 자동으로 지웁니다.",
+    "권리자의 요청이 있으면 해당 결과를 즉시 삭제합니다.",
+  ],
+} as const;
+

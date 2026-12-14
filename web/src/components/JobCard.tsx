@@ -17,6 +17,7 @@ type Props = {
 const STEPS = ["업로드", "악기 분리", "음표 변환", "악보 만들기", "PDF"] as const;
 const STEP_OF: Record<JobStatus["status"], number> = {
   queued: 0,
+  downloading: 0, // 링크 채보: 서버가 소리를 받는 중 (업로드 칸에 표시)
   extracting: 0,
   separating: 1,
   transcribing: 2,
@@ -85,7 +86,7 @@ export default function JobCard({ item, apiUrl, uploadRatio, onStatus }: Props) 
   return (
     <article className="rounded-xl border border-line bg-white p-4 shadow-sm">
       <header className="flex items-baseline justify-between gap-3">
-        <h2 className="truncate font-medium">{item.title}</h2>
+        <h2 className="truncate font-medium">{status?.title || item.title}</h2>
         <span className="shrink-0 text-xs text-muted">
           {arrangement} · {level}
         </span>

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { site } from "@/lib/site";
+import { LINK_NOTICE, site } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "소개 · 사용법 · 자주 묻는 질문",
@@ -13,6 +13,10 @@ const FAQ = [
   {
     q: "어떤 음원을 올릴 수 있나요?",
     a: "mp3·wav·m4a·aac·ogg·flac 음원(휴대폰 녹음 포함)과 mp4·mov·webm 동영상(소리만 추출)을 올릴 수 있습니다. 한 파일에 10분·50MB 이하입니다. 저작권이 있는 음원은 본인에게 권리가 있거나 허락을 받은 것만 올려 주세요.",
+  },
+  {
+    q: "링크로도 변환할 수 있나요?",
+    a: `유튜브·비메오·사운드클라우드·구글드라이브·드롭박스 링크나 음원 파일 주소를 입력창에 붙이면 서버가 소리만 받아 변환합니다. 다만 유튜브는 서버 접근을 자주 막아 실패할 수 있고, 그때는 본인 영상을 유튜브 스튜디오에서 내려받아 파일로 올려 주세요. ${LINK_NOTICE.title} ${LINK_NOTICE.items.join(" ")}`,
   },
   {
     q: "채보 정확도는 어느 정도인가요?",

@@ -25,6 +25,7 @@ export type StartInput = {
   title: string;
   parts: PartSpec[]; // custom 일 때만 쓰임
   chord_sheet: string[]; // 코드 악보에서 읽은 코드 (연주 순서). 없으면 빈 목록
+  source_url: string; // 링크 채보(2-4): 사용자가 붙인 링크. 파일 첨부면 빈 문자열
 };
 
 /** AI 가 끝난 곡을 다른 편성으로 다시 편곡할 때 (rearrange 도구) */

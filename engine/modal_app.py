@@ -23,6 +23,8 @@ Modal에 결제수단이 없으면 GPU를 못 쓰므로 SORI_GPU=cpu 로 돌릴 
                Next.js 서버가 POST /tickets (서버 토큰, 여기서 사용량 제한 검사) 로 1회용 티켓을 받아 브라우저에 주고,
                브라우저는 `X-Upload-Ticket` 헤더로 POST /jobs. 응답의 access_key 로 그 작업의 상태·파일만 읽을 수 있다
                (`X-Access-Key` 헤더 또는 ?key= 쿼리).
+- 링크 채보  : POST /jobs/link (url 폼, 인증은 /jobs 와 같음) → 변환 컨테이너가 yt-dlp 로 소리만 받아(status=downloading)
+               같은 파이프라인을 돈다. 받은 소리는 변환이 끝나면 지운다. 유튜브는 서버 IP 를 막는 경우가 많아 실패 이유를 그대로 알린다.
 """
 # 주의: `from __future__ import annotations` 를 쓰지 않는다 — FastAPI 가 중첩 함수 안의 UploadFile 타입을 못 찾아 500 이 난다.
 import os
@@ -45,6 +47,11 @@ TIMEOUT = 20 * 60                           # 곡 하나 최대 20분
 MAX_BYTES = 50 * 1024 * 1024                # 업로드 제한: 50MB
 MAX_SECONDS = 10 * 60                       # 업로드 제한: 10분
 ALLOWED_EXT = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".mp4", ".mov", ".webm", ".3gp"}  # web/src/lib/site.ts 와 같게
+# 링크 채보(2-4): 서버가 링크에서 소리만 받는다 (yt-dlp — 유튜브·비메오·사운드클라우드·구글드라이브·드롭박스·직접 파일 주소).
+# 유튜브는 서버(클라우드) IP 를 '로봇 확인'으로 자주 막는다. 막히면 그대로 사용자에게 알린다 (우회하지 않음).
+LINK_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com", "vimeo.com", "soundcloud.com",
+              "drive.google.com", "dropbox.com", "dl.dropboxusercontent.com")
+LINK_TIMEOUT = 240                          # 링크에서 소리 받기 제한 시간(초)
 ARRANGEMENTS = ("score", "duet", "trio", "quartet", "custom")
 MAX_REARRANGE = 30                          # 한 곡에서 다시 편곡할 수 있는 횟수 (남용 방지)
 INSTRUMENTS = ("guitar", "classical")
@@ -102,6 +109,8 @@ image = (
     .pip_install_from_requirements(str(ENGINE_DIR / "requirements-gaps.txt"), extra_options="--no-deps")
     .env({"QT_QPA_PLATFORM": "offscreen", "HF_HUB_DISABLE_TELEMETRY": "1", "PYTHONUNBUFFERED": "1"})
     .run_function(_download_weights, gpu=None)
+    # 유튜브 링크 채보(2-4): 소리만 받는 yt-dlp. 유튜브가 자주 바뀌므로 따로 얇은 층에 두어 갱신이 싸다
+    .pip_install("yt-dlp>=2025.10.22")
     # 배포 시점의 GPU 설정·허용 사이트를 컨테이너에도 전달 (/health 표기, 예상 시간 계산, CORS)
     .env({"SORI_GPU": _gpu_env, "ALLOWED_ORIGINS": _origins_env})
     .add_local_dir(str(ENGINE_DIR), remote_path=REMOTE_ENGINE,
@@ -162,6 +171,85 @@ def quota_consume(quota_id: str) -> None:
     status_dict[key] = int(status_dict.get(key) or 0) + 1
 
 
+# ---------- 링크에서 소리 받기 (2-4) -----------------------------------------------------------------------------
+def link_host_ok(url: str) -> bool:
+    """허용 링크: LINK_HOSTS 의 사이트, 또는 음원·동영상 파일로 끝나는 직접 주소 (https 만)."""
+    from urllib.parse import urlparse
+    try:
+        u = urlparse(url)
+    except ValueError:
+        return False
+    if u.scheme != "https" or not u.netloc:
+        return False
+    host = u.netloc.lower().split("@")[-1].split(":")[0]
+    if any(host == h or host.endswith("." + h) for h in LINK_HOSTS):
+        return True
+    return Path(u.path).suffix.lower() in ALLOWED_EXT
+
+
+def link_error_message(stderr: str) -> str:
+    """yt-dlp 오류를 사용자에게 보여 줄 한 문장으로."""
+    s = stderr or ""
+    if "Sign in to confirm" in s or "not a bot" in s:
+        return ("유튜브가 변환 서버의 접근을 막았습니다(로봇 확인). 본인 영상이면 유튜브 스튜디오에서 내려받아 파일로 올려 주세요. "
+                "구글드라이브·드롭박스 링크나 직접 파일 주소는 됩니다")
+    if "Private video" in s or "Sign in" in s or "login" in s.lower():
+        return "비공개 영상이거나 로그인이 필요한 링크입니다. 공개 링크(또는 공유 링크)로 다시 주세요"
+    if "Video unavailable" in s or "404" in s or "not found" in s.lower():
+        return "링크의 영상·음원을 찾지 못했습니다. 주소를 확인해 주세요"
+    if "max-filesize" in s or "File is larger" in s:
+        return "링크의 음원이 50MB 를 넘습니다"
+    if "Unsupported URL" in s:
+        return "지원하지 않는 링크입니다. 유튜브·비메오·사운드클라우드·구글드라이브·드롭박스 또는 음원 파일 주소를 주세요"
+    tail = s.strip().splitlines()[-1] if s.strip() else ""
+    return f"링크에서 소리를 받지 못했습니다{(': ' + tail[-160:]) if tail else ''}"
+
+
+def fetch_link_audio(url: str, dst_dir: Path) -> dict:
+    """링크에서 소리만 받아 dst_dir/input.m4a 로 저장. {"path", "title", "duration"} 을 돌려준다.
+    먼저 메타데이터로 길이를 확인(10분 제한)하고, 그다음 bestaudio 를 m4a 로 받는다."""
+    import json
+    import subprocess
+
+    base = ["yt-dlp", "--no-playlist", "--no-warnings", "--socket-timeout", "30"]
+    meta = subprocess.run(base + ["--dump-json", "--skip-download", url], capture_output=True, text=True,
+                          timeout=LINK_TIMEOUT)
+    if meta.returncode != 0:
+        raise RuntimeError(link_error_message(meta.stderr))
+    try:
+        info = json.loads(meta.stdout.splitlines()[0])
+    except (ValueError, IndexError) as e:
+        raise RuntimeError("링크 정보를 읽지 못했습니다") from e
+    duration = float(info.get("duration") or 0)
+    if duration > MAX_SECONDS:
+        raise RuntimeError(f"10분 이하 음원만 변환할 수 있습니다 (링크의 길이 {int(duration // 60)}분 {int(duration % 60)}초)")
+    title = str(info.get("title") or "").strip()
+
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    out_tpl = str(dst_dir / "input.%(ext)s")
+    dl = subprocess.run(base + ["-f", "bestaudio/best", "-x", "--audio-format", "m4a", "--audio-quality", "0",
+                                "--max-filesize", str(MAX_BYTES), "-o", out_tpl, url],
+                        capture_output=True, text=True, timeout=LINK_TIMEOUT)
+    path = next(dst_dir.glob("input.*"), None)
+    if dl.returncode != 0 or path is None or path.stat().st_size == 0:
+        raise RuntimeError(link_error_message(dl.stderr))
+    if path.stat().st_size > MAX_BYTES:
+        path.unlink(missing_ok=True)
+        raise RuntimeError("링크의 음원이 50MB 를 넘습니다")
+    if duration <= 0:   # 직접 파일 주소는 메타데이터에 길이가 없을 수 있다 → 받은 뒤 ffprobe 로
+        p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                           capture_output=True, text=True, timeout=60)
+        try:
+            duration = float(p.stdout.strip())
+        except ValueError:
+            path.unlink(missing_ok=True)
+            raise RuntimeError("링크의 파일을 음원으로 읽을 수 없습니다") from None
+        if duration > MAX_SECONDS:
+            path.unlink(missing_ok=True)
+            raise RuntimeError(f"10분 이하 음원만 변환할 수 있습니다 (링크의 길이 {int(duration // 60)}분 {int(duration % 60)}초)")
+    return {"path": path, "title": title, "duration": duration}
+
+
 # ---------- 변환 작업 (GPU) -------------------------------------------------------------------------------------
 @app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=TIMEOUT, volumes={"/data": jobs_volume})
 def process_job(job_id: str) -> dict:
@@ -176,13 +264,28 @@ def process_job(job_id: str) -> dict:
     jobs_volume.reload()
     job_dir = JOBS_ROOT / job_id
     st = status_dict.get(job_id) or {}
+    device = _device()
+    started = _now()
     src = next(job_dir.glob("input.*"), None)
+    link = st.get("source_url")
+    if src is None and link:
+        # 링크 채보: 서버가 소리만 받는다 (다시 시도할 때도 입력을 지웠으면 다시 받는다)
+        _set_status(job_id, status="downloading", progress=2, message="링크에서 소리 받는 중", device=device)
+        try:
+            got = fetch_link_audio(link, job_dir)
+        except Exception as e:  # noqa: BLE001
+            return _set_status(job_id, status="error", error=str(e)[-600:], seconds=round(_now() - started, 1))
+        src = got["path"]
+        jobs_volume.commit()
+        fields = {"duration": got["duration"], "size": src.stat().st_size, "filename": src.name,
+                  "eta_seconds": int(got["duration"] * SPEED_RATIO["gpu" if device == "cuda" else "cpu"])}
+        if got["title"] and st.get("title") in (None, "", "링크 곡", "소리악보"):   # 사용자가 곡 이름을 안 줬으면 링크의 제목
+            fields["title"] = got["title"][:80]
+        st = _set_status(job_id, **fields)
     if src is None:
         return _set_status(job_id, status="error", error="입력 파일이 없습니다")
 
-    device = _device()
-    total_est = float(st.get("duration", 240)) * SPEED_RATIO["gpu" if device == "cuda" else "cpu"]
-    started = _now()
+    total_est = float(st.get("duration") or 240) * SPEED_RATIO["gpu" if device == "cuda" else "cpu"]
 
     def progress(stage: str, pct: int, msg: str):
         if stage == "done":   # 파일 목록까지 갖춘 뒤 아래에서 한 번에 done 으로 바꾼다 (중간 상태 노출 방지)
@@ -202,13 +305,18 @@ def process_job(job_id: str) -> dict:
             dst = out / FILE_NAMES[key]
             shutil.copy(path, dst)
             files[key] = dst.name
+        if link:   # 링크로 받은 소리는 보관하지 않는다 (안내 문구대로). 다시 시도하면 다시 받는다
+            src.unlink(missing_ok=True)
         jobs_volume.commit()
         shutil.rmtree(work, ignore_errors=True)
         return _set_status(job_id, status="done", progress=100, message="완료", eta_seconds=0, files=files,
                            summary=res["summary"], timings=res["timings"], seconds=round(_now() - started, 1))
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
-        return _set_status(job_id, status="error", error=str(e)[-1500:], seconds=round(_now() - started, 1))
+        msg = str(e)
+        if "No notes were transcribed" in msg:   # Guitab 이 기타 음표를 하나도 못 찾음 (말소리·효과음·기타 없는 곡)
+            msg = "기타 소리를 찾지 못해 악보를 만들지 못했습니다. 기타(또는 비슷한 현악기)가 들어 있는 음원인지 확인해 주세요"
+        return _set_status(job_id, status="error", error=msg[-1500:], seconds=round(_now() - started, 1))
 
 
 @app.function(image=image, cpu=2.0, memory=4096, timeout=300, volumes={"/data": jobs_volume})
@@ -416,6 +524,55 @@ def api():
             if ticket_info.get("plan") == "member":   # 회원 곡을 되돌릴 수 있게 실패한 티켓으로 남긴다
                 status_dict[f"ticket:{ticket_info['ticket']}"] = {**ticket_info, "failed": True, "created_at": _now()}
             raise
+
+    @web.post("/jobs/link")
+    def create_job_from_link(url: str = Form(...), arrangement: str = Form("score"),
+                             instrument: str = Form("guitar"), level: str = Form("easy"), title: str | None = Form(None),
+                             parts: str | None = Form(None), chord_sheet: str | None = Form(None),
+                             authorization: str | None = Header(default=None),
+                             x_upload_ticket: str | None = Header(default=None)):
+        """링크 채보 (2-4): 파일 대신 링크를 받아 변환 컨테이너가 소리만 내려받은 뒤 같은 파이프라인을 돈다.
+        인증·사용량 계산은 /jobs 와 같다. 받기는 작업 안에서 하므로 실패하면 status=error 로 알린다."""
+        if authorization and is_server(authorization):
+            ticket_info = {}
+        elif x_upload_ticket:
+            ticket_info = consume_ticket(x_upload_ticket)
+            ticket_info["ticket"] = x_upload_ticket
+        else:
+            raise HTTPException(401, "Authorization: Bearer <token> 또는 X-Upload-Ticket 이 필요합니다")
+        try:
+            url = (url or "").strip()
+            if len(url) > 2000 or not link_host_ok(url):
+                raise HTTPException(400, "유튜브·비메오·사운드클라우드·구글드라이브·드롭박스 링크 또는 음원 파일 주소(https)만 됩니다")
+            qid = ticket_info.get("quota_id") if ticket_info.get("plan") != "member" else None
+            if qid and quota_state(qid, ticket_info.get("limit"))["remaining"] <= 0:
+                raise HTTPException(429, "오늘 사용량을 모두 썼습니다. 내일 다시 시도해 주세요")
+            if arrangement not in ARRANGEMENTS or instrument not in INSTRUMENTS or level not in LEVELS:
+                raise HTTPException(400, "arrangement / instrument / level 값이 올바르지 않습니다")
+            part_list = check_parts(arrangement, parts)
+            sheet = check_sheet(chord_sheet)
+        except HTTPException:
+            if ticket_info.get("plan") == "member":
+                status_dict[f"ticket:{ticket_info['ticket']}"] = {**ticket_info, "failed": True, "created_at": _now()}
+            raise
+
+        job_id = secrets.token_urlsafe(12)
+        access_key = secrets.token_urlsafe(24)
+        (JOBS_ROOT / job_id).mkdir(parents=True, exist_ok=True)
+        jobs_volume.commit()
+        _set_status(job_id, status="queued", progress=0, message="대기 중", created_at=_now(), duration=0,
+                    size=0, filename=None, source_url=url, title=safe_title(title) if title else "링크 곡",
+                    arrangement=arrangement, instrument=instrument, level=level, access_key=access_key,
+                    parts=part_list, chord_sheet=sheet, quota_id=ticket_info.get("quota_id"),
+                    plan=ticket_info.get("plan", "full"), user=ticket_info.get("user"),
+                    eta_seconds=int(240 * SPEED_RATIO["gpu" if GPU else "cpu"]))
+        counted = ticket_info.get("quota_id") and ticket_info.get("plan") != "member"
+        if counted:
+            quota_consume(ticket_info["quota_id"])
+        call = process_job.spawn(job_id)
+        _set_status(job_id, call_id=call.object_id)
+        quota = quota_state(ticket_info["quota_id"], ticket_info.get("limit")) if counted else None
+        return JSONResponse({"job_id": job_id, "access_key": access_key, "quota": quota}, status_code=202)
 
     @web.delete("/tickets/{ticket}", dependencies=[Depends(auth)])
     def revoke_ticket(ticket: str):

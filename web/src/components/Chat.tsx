@@ -2,12 +2,12 @@
 
 import { useEffect, useRef, useState } from "react";
 import JobCard from "./JobCard";
-import { arrangeJob, attachJob, createTicket, readMediaDuration, refundTicket, uploadJob } from "@/lib/api";
+import { arrangeJob, attachJob, createTicket, readMediaDuration, refundTicket, uploadJob, uploadJobFromLink } from "@/lib/api";
 import { refreshProfile } from "@/lib/auth";
 import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, RearrangeInput, StartInput } from "@/lib/chat";
 import { history, useHistory } from "@/lib/history";
 import { isSheetFile, readSheet, SHEET_ACCEPT, SHEET_MAX_FILES, type SheetAttachment } from "@/lib/sheet";
-import { ARRANGEMENTS, describeParts, site, UPLOAD_LIMITS } from "@/lib/site";
+import { ARRANGEMENTS, describeParts, findMediaLink, isYouTubeLink, LINK_NOTICE, site, UPLOAD_LIMITS } from "@/lib/site";
 
 type Props = {
   /** 사용자가 처음 말을 걸었을 때 (새로 고침 복원 기능이 대화를 가리지 않도록 페이지에 알림) */
@@ -30,6 +30,8 @@ function fmtSec(s: number) {
 const ATTACH_PREFIX = "[첨부 파일] ";
 const SOURCE_PREFIX = "[편곡할 곡] ";
 const SHEET_PREFIX = "[코드 악보] ";
+const LINK_PREFIX = "[링크] ";
+const LINK_NOTICE_KEY = "sori.link.notice.v1"; // 링크 채보 안내 문구를 확인한 브라우저
 const TOOL_NAMES = new Set(["start_transcription", "rearrange"]);
 
 function labelOf(arrangement: StartInput["arrangement"], parts?: StartInput["parts"]): string | undefined {
@@ -55,6 +57,8 @@ export default function Chat({ onFirstMessage, source }: Props) {
   const [file, setFile] = useState<{ file: File; duration: number | null } | null>(null);
   const [sheets, setSheets] = useState<SheetAttachment[]>([]);
   const [text, setText] = useState("");
+  // 링크 채보 안내 문구: 처음 링크를 붙이면 보여 주고 "확인했어요"를 눌러야 보낸다 (보내려던 글을 들고 있는다)
+  const [linkNotice, setLinkNotice] = useState<{ text: string; link: string } | null>(null);
   const [thinking, setThinking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -95,12 +99,14 @@ export default function Chat({ onFirstMessage, source }: Props) {
     if (startedRef.current.has(tool.id)) return;
     startedRef.current.add(tool.id);
     const input = tool.input as StartInput;
+    // 링크 채보 (2-4): 파일이 없고 AI 가 source_url 을 줬으면(대화에 [링크] 가 있었을 때) 서버가 링크에서 소리를 받는다
+    const link = !file ? findMediaLink(input.source_url?.trim() ?? "") : null;
     let result: { content: string; is_error?: boolean };
-    if (!file) {
+    if (!file && !link) {
       setRuns((r) => ({ ...r, [tool.id]: { state: "failed", error: "첨부된 파일이 없습니다" } }));
-      result = { content: "첨부된 파일이 없어 시작하지 못했습니다. 사용자에게 + 버튼으로 파일을 올려 달라고 안내하세요.", is_error: true };
+      result = { content: "첨부된 파일도 링크도 없어 시작하지 못했습니다. 사용자에게 + 버튼으로 파일을 올리거나 링크를 붙여 달라고 안내하세요.", is_error: true };
     } else {
-      const title = input.title?.trim() || file.file.name.replace(/\.[^.]+$/, "");
+      const title = input.title?.trim() || (file ? file.file.name.replace(/\.[^.]+$/, "") : "링크 곡");
       setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio: 0, title } }));
       let pending: Awaited<ReturnType<typeof createTicket>> | null = null;
       try {
@@ -110,9 +116,11 @@ export default function Chat({ onFirstMessage, source }: Props) {
         const parts = input.arrangement === "custom" ? input.parts : undefined;
         const chordSheet = input.chord_sheet?.length ? input.chord_sheet : undefined;
         const opts = { arrangement: input.arrangement, instrument: input.instrument, level: input.level, title, parts, chordSheet };
-        const { job_id, access_key } = await uploadJob(apiUrl, ticket, file.file, opts, (ratio) =>
-          setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio, title } })),
-        );
+        const { job_id, access_key } = file
+          ? await uploadJob(apiUrl, ticket, file.file, opts, (ratio) =>
+              setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio, title } })),
+            )
+          : await uploadJobFromLink(apiUrl, ticket, link!, opts);
         pending = null;
         if (plan === "member") void attachJob(job_id);
         history.add({
@@ -200,18 +208,25 @@ export default function Chat({ onFirstMessage, source }: Props) {
   }
 
   /** 사용자 입력(글 또는 버튼 선택)을 보낸다. 대기 중인 도구 호출에는 결과를 붙여 대화 형식을 맞춘다. */
-  function send(opts: { text?: string; choice?: { label: string; value: string } }) {
+  function send(opts: { text?: string; choice?: { label: string; value: string }; linkAccepted?: boolean }) {
     if (thinking) return;
     const typed = opts.text?.trim() ?? "";
+    // 링크 채보 (2-4): 글에 변환할 수 있는 링크가 있으면 [링크] 로 표시해 AI 에게 알린다. 처음엔 안내 문구부터.
+    const link = !file && typed ? findMediaLink(typed) : null;
+    if (link && !opts.linkAccepted && typeof window !== "undefined" && window.localStorage.getItem(LINK_NOTICE_KEY) !== "1") {
+      setLinkNotice({ text: typed, link });
+      return;
+    }
     const pending = pendingToolUses(messages).filter((t) => t.name === "ask_choices");
     const content: ApiBlock[] = [];
-    for (const t of pending) {
+    for (const t of pending) {   // tool_result 블록은 메시지 맨 앞에 와야 한다
       content.push({
         type: "tool_result",
         tool_use_id: t.id,
         content: opts.choice ? `사용자 선택: ${opts.choice.value} (${opts.choice.label})` : `사용자가 버튼 대신 직접 입력함: ${typed}`,
       });
     }
+    if (link) content.push({ type: "text", text: `${LINK_PREFIX}${link}` });
     if (source && messages.length === 0) {
       content.push({ type: "text", text: `${SOURCE_PREFIX}${source.title} (작업 번호 ${source.jobId})` });
     }
@@ -227,7 +242,7 @@ export default function Chat({ onFirstMessage, source }: Props) {
       for (const s of sheets) content.push(...s.blocks);
     }
     if (opts.choice) content.push({ type: "text", text: opts.choice.label });
-    else if (typed) content.push({ type: "text", text: typed });
+    else if (typed && typed !== link) content.push({ type: "text", text: typed });   // 링크만 붙였으면 [링크] 한 번만
     if (content.length === 0) return;
     setText("");
     setSheets([]);
@@ -326,6 +341,40 @@ export default function Chat({ onFirstMessage, source }: Props) {
           </span>
         </div>
       )}
+      {linkNotice && (
+        <div className="mx-3 mt-3 rounded-2xl border border-accent/40 bg-paper px-4 py-3 text-sm" role="dialog" aria-label="링크 채보 안내">
+          <p className="font-medium">{LINK_NOTICE.title}</p>
+          <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[13px] text-muted">
+            {LINK_NOTICE.items.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+            {isYouTubeLink(linkNotice.link) && (
+              <li>유튜브는 서버 접근을 막아 실패할 수 있습니다. 본인 영상이면 유튜브 스튜디오에서 내려받아 파일로 올리는 쪽이 확실합니다.</li>
+            )}
+          </ul>
+          <div className="mt-2.5 flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                window.localStorage.setItem(LINK_NOTICE_KEY, "1");
+                const pending = linkNotice.text;
+                setLinkNotice(null);
+                send({ text: pending, linkAccepted: true });
+              }}
+              className="rounded-full bg-accent px-4 py-1.5 text-sm font-medium text-white transition hover:bg-accent-ink"
+            >
+              확인했어요
+            </button>
+            <button
+              type="button"
+              onClick={() => setLinkNotice(null)}
+              className="rounded-full border border-line px-4 py-1.5 text-sm transition hover:border-accent"
+            >
+              취소
+            </button>
+          </div>
+        </div>
+      )}
       <div className="flex items-end gap-2 p-2">
         <input
           ref={inputRef}
@@ -362,7 +411,7 @@ export default function Chat({ onFirstMessage, source }: Props) {
             }
           }}
           rows={1}
-          placeholder={file ? "원하는 편성을 적거나 그냥 보내세요" : "음원을 올리거나 메시지 입력"}
+          placeholder={file ? "원하는 편성을 적거나 그냥 보내세요" : "음원을 올리거나 링크를 붙여 넣으세요"}
           className="max-h-40 min-h-10 flex-1 resize-none bg-transparent px-2 py-2 text-[15px] outline-none placeholder:text-muted"
         />
         <button
@@ -495,6 +544,8 @@ export default function Chat({ onFirstMessage, source }: Props) {
                         apiUrl={item.apiUrl}
                         onStatus={(s) => {
                           if (s.status === "done" || s.status === "error") history.update(item.jobId, { status: s.status });
+                          // 링크 채보는 서버가 받은 뒤에야 제목(영상 제목)을 안다
+                          if (s.title && s.title !== item.title && item.title === "링크 곡") history.update(item.jobId, { title: s.title });
                         }}
                       />
                     );
