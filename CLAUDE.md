@@ -1,0 +1,35 @@
+# 소리악보 (Sori Score)
+
+음원·동영상을 올리면 악보로 채보하는 공개 웹사이트. 기획은 `docs/PRD.md`가 기준이다.
+
+## 구조
+
+- `engine/` — Python 채보 엔진 (이미 동작함, 샘플 곡으로 검증)
+  - `fingering.py` 운지 보정 (faithful / easy)
+  - `melody.py` 보컬 잡음 정리·옥타브 보정·멜로디 옥타브 자동 올림
+  - `score.py` 총보 생성 (보컬·기타·베이스·드럼 → MusicXML·MIDI)
+  - `ensemble.py` 기타/클래식기타 2·3·4중주 편곡 (`--parts`, `--instrument`, `--level`)
+  - `playability.py` 연주 난이도 점검, `compare_models.py` 채보 모델 비교, `run_yourmt3.py`
+- `web/` — Next.js 화면 (아직 없음, 오늘 만들 것)
+- `docs/PRD.md` — 기획 문서
+
+## 엔진 파이프라인
+
+ffmpeg(동영상→소리) → Demucs htdemucs_6s(악기 분리) → Guitab(기타 → .gp5) + GAPS(기타, 합의용)
+→ Basic Pitch(보컬·베이스) → Beat This!(박자, Guitab 내부) → fingering.py → score.py / ensemble.py
+→ MuseScore 3 CLI(`mscore3 -o out.pdf in.musicxml`, 화면 없는 서버는 `QT_QPA_PLATFORM=offscreen`)
+
+수동 실행 예:
+```
+python engine/fingering.py guitar.gp5 fix_easy.gp5 --mode easy
+python engine/score.py --stems stems/ --guitar_gp5 fix_easy.gp5 --out 총보
+python engine/ensemble.py --stems stems/ --guitar_gp5 fix_easy.gp5 --parts 4 --instrument classical --level easy --out 4중주
+```
+
+## 규칙
+
+- 민감정보는 `.env`에만. `.env`는 커밋 금지(`.gitignore` 등록됨). 키 목록은 `.env.example`.
+- `sample/`(저작권 시험 음원과 결과물)은 커밋 금지.
+- 모델 가중치(.pth, .safetensors, .onnx)는 커밋하지 않고 첫 실행 때 내려받는다 (huggingface.co, dl.fbaipublicfiles.com).
+- 배포: 화면은 Vercel, 엔진은 Modal(GPU). 검색 노출 체크리스트는 PRD "배포·검색 노출" 섹션.
+- 사용자는 한국어로 소통하며, 한 번에 한 단계씩 진행하는 것을 선호한다.
