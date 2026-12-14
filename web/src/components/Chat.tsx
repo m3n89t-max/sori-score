@@ -330,7 +330,7 @@ export default function Chat({ onFirstMessage, source }: Props) {
         <input
           ref={inputRef}
           type="file"
-          accept={[...UPLOAD_LIMITS.accept, ...SHEET_ACCEPT].join(",")}
+          accept={[...UPLOAD_LIMITS.acceptAttr, "image/*", "application/pdf", "text/plain", ...UPLOAD_LIMITS.accept, ...SHEET_ACCEPT].join(",")}
           multiple
           className="hidden"
           onChange={(e) => {
@@ -342,7 +342,7 @@ export default function Chat({ onFirstMessage, source }: Props) {
           type="button"
           onClick={() => inputRef.current?.click()}
           aria-label="음원·동영상 또는 코드 악보 올리기"
-          title="음원·동영상(mp3·wav·m4a·mp4·mov, 10분·50MB 이하)과 코드 악보(사진·PDF·txt)를 올릴 수 있습니다"
+          title="음원·동영상(mp3·wav·m4a·aac·ogg·flac·mp4·mov·webm, 10분·50MB 이하)과 코드 악보(사진·PDF·txt)를 올릴 수 있습니다"
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line text-xl text-muted transition hover:border-accent hover:text-accent-ink"
         >
           +

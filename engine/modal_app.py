@@ -44,7 +44,7 @@ TIMEOUT = 20 * 60                           # 곡 하나 최대 20분
 
 MAX_BYTES = 50 * 1024 * 1024                # 업로드 제한: 50MB
 MAX_SECONDS = 10 * 60                       # 업로드 제한: 10분
-ALLOWED_EXT = {".mp3", ".wav", ".m4a", ".mp4", ".mov"}
+ALLOWED_EXT = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".mp4", ".mov", ".webm", ".3gp"}  # web/src/lib/site.ts 와 같게
 ARRANGEMENTS = ("score", "duet", "trio", "quartet", "custom")
 MAX_REARRANGE = 30                          # 한 곡에서 다시 편곡할 수 있는 횟수 (남용 방지)
 INSTRUMENTS = ("guitar", "classical")
