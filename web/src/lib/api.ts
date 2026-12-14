@@ -26,6 +26,7 @@ export type JobStatus = {
   plan?: "full" | "member" | "preview";
   preview_measures?: number; // 맛보기면 내려주는 악보 마디 수
   version?: number; // 부분 수정(3-3)으로 다시 만들 때마다 1씩 오름
+  origin?: "audio" | "sheet"; // sheet = 악보 파일·사진에서 (3-4)
   edits?: ScoreEdit[] | null; // 지금까지 누적된 수정
 };
 
@@ -54,6 +55,7 @@ export type UploadOptions = {
   parts?: PartSpec[]; // arrangement === "custom" 일 때 역할별 악기
   chordSheet?: string[]; // 코드 악보에서 읽은 코드 (연주 순서)
   sources?: Source[]; // 곡에 있는 파트 (3-2). 비우면 전부
+  pages?: File[]; // 악보 사진이 여러 장일 때 2장째부터 (3-4)
 };
 
 /** 곡에 들어 있는 파트. 기타는 항상 채보한다(박자 격자의 기준) */
@@ -150,6 +152,7 @@ export function uploadJob(
   if (opts.parts) form.append("parts", JSON.stringify(opts.parts));
   if (opts.chordSheet?.length) form.append("chord_sheet", JSON.stringify(opts.chordSheet));
   if (opts.sources?.length) form.append("sources", JSON.stringify(opts.sources));
+  for (const p of opts.pages ?? []) form.append("pages", p, p.name);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${apiUrl}/jobs`);

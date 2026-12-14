@@ -8,7 +8,7 @@ import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, 
 import { describeBars, type PartsJson } from "@/lib/score-text";
 import { history, useHistory } from "@/lib/history";
 import { isSheetFile, readSheet, SHEET_ACCEPT, SHEET_MAX_FILES, type SheetAttachment } from "@/lib/sheet";
-import { ARRANGEMENTS, describeParts, findMediaLink, isYouTubeLink, LINK_NOTICE, site, UPLOAD_LIMITS } from "@/lib/site";
+import { ARRANGEMENTS, describeParts, findMediaLink, isScoreFile, isYouTubeLink, LINK_NOTICE, site, UPLOAD_LIMITS } from "@/lib/site";
 
 type Props = {
   /** 사용자가 처음 말을 걸었을 때 (새로 고침 복원 기능이 대화를 가리지 않도록 페이지에 알림) */
@@ -37,8 +37,9 @@ function fmtSec(s: number) {
   return `${Math.floor(s / 60)}분 ${Math.round(s % 60)}초`;
 }
 const ATTACH_PREFIX = "[첨부 파일] ";
+const SCORE_PREFIX = "[악보 파일] ";   // MusicXML·MIDI·GP5 (3-4)
 const SOURCE_PREFIX = "[편곡할 곡] ";
-const SHEET_PREFIX = "[코드 악보] ";
+const SHEET_PREFIX = "[악보] ";        // 사진·PDF·글: 음원과 같이 오면 코드 악보, 혼자 오면 편곡할 악보 (3-4)
 const LINK_PREFIX = "[링크] ";
 const LINK_NOTICE_KEY = "sori.link.notice.v1"; // 링크 채보 안내 문구를 확인한 브라우저
 const TOOL_NAMES = new Set(["start_transcription", "rearrange", "edit_score", "read_score"]);
@@ -73,8 +74,10 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
   const items = useHistory();
   const [messages, setMessages] = useState<ApiMessage[]>([]);
   const [runs, setRuns] = useState<Record<string, Run>>({});
-  const [file, setFile] = useState<{ file: File; duration: number | null } | null>(null);
+  const [file, setFile] = useState<{ file: File; duration: number | null; score?: boolean } | null>(null);
   const [sheets, setSheets] = useState<SheetAttachment[]>([]);
+  // 보낸 악보 사진·PDF 는 AI 가 start_transcription(from_sheet) 을 부를 때까지 들고 있는다 (3-4)
+  const sentSheetsRef = useRef<SheetAttachment[]>([]);
   const [text, setText] = useState("");
   // 링크 채보·탭 녹음 안내 문구: 처음 쓸 때 보여 주고 "확인했어요"를 눌러야 진행한다 (보내려던 글을 들고 있는다)
   const [linkNotice, setLinkNotice] = useState<{ kind: "link"; text: string; link: string } | { kind: "record" } | null>(null);
@@ -127,14 +130,24 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
     if (startedRef.current.has(tool.id)) return;
     startedRef.current.add(tool.id);
     const input = tool.input as StartInput;
+    // 악보로 편곡 (3-4): 음원 없이 악보 사진·PDF 만 첨부했으면 그 파일(들)을 올린다. 첫 장이 PDF 면 한 권, 사진이면 여러 장
+    const sheetFiles = input.from_sheet && !file ? sentSheetsRef.current.filter((s) => s.kind !== "text") : [];
+    const sheetMain = sheetFiles[0]?.file ?? null;
+    const sheetPages = sheetFiles[0]?.kind === "pdf" ? [] : sheetFiles.slice(1).filter((s) => s.kind === "image").map((s) => s.file);
     // 링크 채보 (2-4): 파일이 없고 AI 가 source_url 을 줬으면(대화에 [링크] 가 있었을 때) 서버가 링크에서 소리를 받는다
-    const link = !file ? findMediaLink(input.source_url?.trim() ?? "") : null;
+    const link = !file && !sheetMain ? findMediaLink(input.source_url?.trim() ?? "") : null;
     let result: { content: string; is_error?: boolean };
-    if (!file && !link) {
-      setRuns((r) => ({ ...r, [tool.id]: { state: "failed", error: "첨부된 파일이 없습니다" } }));
-      result = { content: "첨부된 파일도 링크도 없어 시작하지 못했습니다. 사용자에게 + 버튼으로 파일을 올리거나 링크를 붙여 달라고 안내하세요.", is_error: true };
+    if (!file && !link && !sheetMain) {
+      setRuns((r) => ({ ...r, [tool.id]: { state: "failed", error: input.from_sheet ? "첨부된 악보가 없습니다" : "첨부된 파일이 없습니다" } }));
+      result = {
+        content: input.from_sheet
+          ? "악보 사진·PDF 첨부가 남아 있지 않아 시작하지 못했습니다. 사용자에게 + 버튼으로 악보를 다시 올려 달라고 안내하세요."
+          : "첨부된 파일도 링크도 없어 시작하지 못했습니다. 사용자에게 + 버튼으로 파일을 올리거나 링크를 붙여 달라고 안내하세요.",
+        is_error: true,
+      };
     } else {
-      const title = input.title?.trim() || (file ? file.file.name.replace(/\.[^.]+$/, "") : "링크 곡");
+      const upload = file?.file ?? sheetMain;
+      const title = input.title?.trim() || (upload ? upload.name.replace(/\.[^.]+$/, "") : "링크 곡");
       setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio: 0, title } }));
       let pending: Awaited<ReturnType<typeof createTicket>> | null = null;
       try {
@@ -143,10 +156,11 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
         const { ticket, apiUrl, plan } = t;
         const parts = input.arrangement === "custom" ? input.parts : undefined;
         const chordSheet = input.chord_sheet?.length ? input.chord_sheet : undefined;
-        const sources = input.sources?.length ? input.sources : undefined;
-        const opts = { arrangement: input.arrangement, instrument: input.instrument, level: input.level, title, parts, chordSheet, sources };
-        const { job_id, access_key } = file
-          ? await uploadJob(apiUrl, ticket, file.file, opts, (ratio) =>
+        const sources = input.sources?.length && !sheetMain ? input.sources : undefined;
+        const opts = { arrangement: input.arrangement, instrument: input.instrument, level: input.level, title, parts, chordSheet, sources,
+          pages: sheetMain ? sheetPages : undefined };
+        const { job_id, access_key } = upload
+          ? await uploadJob(apiUrl, ticket, upload, opts, (ratio) =>
               setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio, title } })),
             )
           : await uploadJobFromLink(apiUrl, ticket, link!, opts);
@@ -166,12 +180,15 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
         });
         setRuns((r) => ({ ...r, [tool.id]: { state: "started", jobId: job_id } }));
         setFile(null);
+        if (sheetMain) sentSheetsRef.current = [];
         onOpenJob?.(job_id);
         result = {
           content:
             plan === "preview"
               ? `변환을 시작했습니다 (작업 ${job_id}). 비회원 맛보기라 결과는 악보 앞부분만 보입니다 — 회원가입(구글·카카오)하면 2곡을 전체 악보·재생·내려받기로 쓸 수 있다고 한 줄로 알려 주세요.`
-              : `변환을 시작했습니다 (작업 ${job_id}). 진행 상황은 화면 카드에 표시됩니다.`
+              : sheetMain || file?.score
+                ? `악보를 읽어 편곡을 시작했습니다 (작업 ${job_id}, 악보 ${sheetMain ? sheetFiles.length + "장" : "파일"}). 사진 악보는 1~2분, 악보 파일은 몇 초 뒤 오른쪽 패널에 결과가 나옵니다. 읽기 오류가 있으면 "3마디 둘째 음을 솔로"처럼 말해 고칠 수 있다고 안내하세요.`
+                : `변환을 시작했습니다 (작업 ${job_id}). 진행 상황은 화면 카드에 표시됩니다.`
               + (plan === "member" && t.credits != null ? ` 회원 남은 곡: ${t.credits}곡.` : ""),
         };
       } catch (e) {
@@ -337,16 +354,18 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
     if (source && messages.length === 0) {
       content.push({ type: "text", text: `${SOURCE_PREFIX}${source.title} (작업 번호 ${source.jobId})` });
     }
-    const isNewAttachment = file && !messages.some((m) => JSON.stringify(m.content).includes(`${ATTACH_PREFIX}${file.file.name}`));
+    const prefix = file?.score ? SCORE_PREFIX : ATTACH_PREFIX;
+    const isNewAttachment = file && !messages.some((m) => JSON.stringify(m.content).includes(`${prefix}${file.file.name}`));
     if (isNewAttachment && file) {
       content.push({
         type: "text",
-        text: `${ATTACH_PREFIX}${file.file.name} (${fmtBytes(file.file.size)}${file.duration !== null ? `, ${fmtSec(file.duration)}` : ""})`,
+        text: `${prefix}${file.file.name} (${fmtBytes(file.file.size)}${file.duration !== null ? `, ${fmtSec(file.duration)}` : ""})`,
       });
     }
     if (sheets.length) {
       content.push({ type: "text", text: `${SHEET_PREFIX}${sheets.map((s) => s.name).join(", ")}` });
       for (const s of sheets) content.push(...s.blocks);
+      sentSheetsRef.current = sheets;
     }
     if (opts.choice) content.push({ type: "text", text: opts.choice.label });
     else if (typed && typed !== link) content.push({ type: "text", text: typed });   // 링크만 붙였으면 [링크] 한 번만
@@ -367,7 +386,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
     const ext = `.${f.name.split(".").pop()?.toLowerCase() ?? ""}`;
     if (isSheetFile(f.name)) {
       if (sheets.length >= SHEET_MAX_FILES) {
-        setError(`코드 악보는 한 번에 ${SHEET_MAX_FILES}장까지 올릴 수 있습니다.`);
+        setError(`악보 사진은 한 번에 ${SHEET_MAX_FILES}장까지 올릴 수 있습니다.`);
         return;
       }
       try {
@@ -375,12 +394,21 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
         setSheets((cur) => [...cur, s].slice(0, SHEET_MAX_FILES));
         textRef.current?.focus();
       } catch (e) {
-        setError(e instanceof Error ? e.message : "코드 악보를 읽지 못했습니다");
+        setError(e instanceof Error ? e.message : "악보를 읽지 못했습니다");
       }
       return;
     }
+    if (isScoreFile(f.name)) {   // 악보 파일 (3-4): 길이 없음, 바로 편곡 재료
+      if (f.size > UPLOAD_LIMITS.maxBytes) {
+        setError(`파일이 ${fmtBytes(f.size)} 입니다. 50MB 이하만 올릴 수 있습니다.`);
+        return;
+      }
+      setFile({ file: f, duration: null, score: true });
+      textRef.current?.focus();
+      return;
+    }
     if (!(UPLOAD_LIMITS.accept as readonly string[]).includes(ext)) {
-      setError(`지원하지 않는 형식입니다. 음원 ${UPLOAD_LIMITS.accept.join(", ")} 또는 코드 악보 ${SHEET_ACCEPT.join(", ")} 파일을 올려 주세요.`);
+      setError(`지원하지 않는 형식입니다. 음원 ${UPLOAD_LIMITS.accept.join(", ")}, 악보 파일 ${UPLOAD_LIMITS.scoreAccept.join(", ")}, 악보 사진·PDF ${SHEET_ACCEPT.join(", ")} 를 올릴 수 있습니다.`);
       return;
     }
     if (f.size > UPLOAD_LIMITS.maxBytes) {
@@ -485,11 +513,11 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
             <span key={i} className="inline-flex max-w-full items-center gap-2 rounded-xl border border-line bg-paper px-3 py-1.5 text-sm">
               <span aria-hidden>📄</span>
               <span className="truncate">{s.name}</span>
-              <span className="shrink-0 text-xs text-muted">코드 악보</span>
+              <span className="shrink-0 text-xs text-muted">{s.kind === "text" ? "코드 악보" : `악보 ${i + 1}`}</span>
               <button
                 type="button"
                 onClick={() => setSheets((cur) => cur.filter((_, j) => j !== i))}
-                aria-label="코드 악보 첨부 취소"
+                aria-label="악보 첨부 취소"
                 className="shrink-0 rounded px-1 text-muted hover:text-foreground"
               >
                 ✕
@@ -501,9 +529,10 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
       {file && (
         <div className="px-4 pt-3">
           <span className="inline-flex max-w-full items-center gap-2 rounded-xl border border-line bg-paper px-3 py-1.5 text-sm">
-            <span aria-hidden>🎵</span>
+            <span aria-hidden>{file.score ? "🎼" : "🎵"}</span>
             <span className="truncate">{file.file.name}</span>
             <span className="shrink-0 text-xs text-muted">
+              {file.score && "악보 파일 · "}
               {fmtBytes(file.file.size)}
               {file.duration !== null && ` · ${fmtSec(file.duration)}`}
             </span>
@@ -560,7 +589,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
         <input
           ref={inputRef}
           type="file"
-          accept={[...UPLOAD_LIMITS.acceptAttr, "image/*", "application/pdf", "text/plain", ...UPLOAD_LIMITS.accept, ...SHEET_ACCEPT].join(",")}
+          accept={[...UPLOAD_LIMITS.acceptAttr, "image/*", "application/pdf", "text/plain", ...UPLOAD_LIMITS.accept, ...UPLOAD_LIMITS.scoreAccept, ...SHEET_ACCEPT].join(",")}
           multiple
           className="hidden"
           onChange={(e) => {
@@ -646,7 +675,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
           <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-muted">
             {source
               ? "예: \"기타 둘이서 칠 거예요\", \"선율은 플루트, 반주는 피아노\" — 편곡은 제가 정해 드리고, 몇 초면 새 악보가 나옵니다."
-              : "+ 버튼으로 음원·동영상을 올리면 악보로 만들고, 원하는 악기 편성으로 편곡해 드립니다. 편곡을 몰라도 돼요 — \"기타 둘이서 칠 거예요\"처럼 말씀만 하시면 됩니다. 코드 악보 사진이나 PDF 를 같이 올리면 그 코드로 맞춰 드려요."}
+              : "+ 버튼으로 음원·동영상을 올리면 악보로 만들고, 원하는 악기 편성으로 편곡해 드립니다. 음원이 없으면 악보 사진·PDF·MusicXML 을 올려도 돼요. 편곡을 몰라도 됩니다 — \"기타 둘이서 칠 거예요\"처럼 말씀만 하시면 돼요."}
           </p>
         </section>
       ) : (
@@ -667,12 +696,12 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
                     ) : b.text.startsWith(SHEET_PREFIX) ? (
                       <span key={j} className="inline-flex items-center gap-2 rounded-xl border border-line bg-paper px-3 py-1.5 text-sm">
                         <span aria-hidden>📄</span>
-                        코드 악보 · {b.text.slice(SHEET_PREFIX.length)}
+                        악보 · {b.text.slice(SHEET_PREFIX.length)}
                       </span>
-                    ) : b.text.startsWith("[코드 악보 내용") ? null : b.text.startsWith(ATTACH_PREFIX) ? (
+                    ) : b.text.startsWith("[코드 악보 내용") ? null : b.text.startsWith(ATTACH_PREFIX) || b.text.startsWith(SCORE_PREFIX) ? (
                       <span key={j} className="inline-flex items-center gap-2 rounded-xl border border-line bg-paper px-3 py-1.5 text-sm">
-                        <span aria-hidden>🎵</span>
-                        {b.text.slice(ATTACH_PREFIX.length)}
+                        <span aria-hidden>{b.text.startsWith(SCORE_PREFIX) ? "🎼" : "🎵"}</span>
+                        {b.text.slice(b.text.startsWith(SCORE_PREFIX) ? SCORE_PREFIX.length : ATTACH_PREFIX.length)}
                       </span>
                     ) : (
                       <div key={j} className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-paper px-4 py-2.5 text-[15px]">

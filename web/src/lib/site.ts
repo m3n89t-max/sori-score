@@ -4,7 +4,7 @@ export const site = {
   nameEn: "Sori Score",
   tagline: "음원을 올리면 악보가 됩니다",
   description:
-    "음원·동영상을 올리면 보컬·기타·베이스·드럼 총보로 채보하고, 기타 2·3·4중주로 편곡해 MusicXML·MIDI·PDF·TAB으로 내려받는 무료 웹사이트.",
+    "음원·동영상이나 악보 사진을 올리면 보컬·기타·베이스·드럼 총보로 채보하고, 대화로 기타 2·3·4중주·자유 편성으로 편곡해 MusicXML·MIDI·PDF·TAB으로 내려받는 웹사이트.",
   keywords: ["음원 악보 변환", "기타 채보", "기타 3중주 편곡", "클래식기타 편곡", "자동 채보", "MusicXML", "TAB 악보"],
   url: process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000",
   locale: "ko_KR",
@@ -69,7 +69,15 @@ export const UPLOAD_LIMITS = {
   accept: [".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".mp4", ".mov", ".webm", ".3gp"],
   // <input accept> 용. 안드로이드·iOS 파일 선택창은 확장자만 주면 파일을 못 고르는 경우가 있어 MIME 도 함께 준다.
   acceptAttr: ["audio/*", "video/*"],
+  // 악보 파일 (3-4): 음원 대신 악보를 올리면 바로 편곡 재료가 된다 (engine/sheet_import.py)
+  scoreAccept: [".musicxml", ".xml", ".mxl", ".mid", ".midi", ".gp5"],
+  maxPages: 8, // 악보 사진 한 곡당 장수 (변환 서버 MAX_PAGES)
 } as const;
+
+export function isScoreFile(name: string): boolean {
+  const ext = `.${name.split(".").pop()?.toLowerCase() ?? ""}`;
+  return (UPLOAD_LIMITS.scoreAccept as readonly string[]).includes(ext);
+}
 
 /** 링크 채보 (2-4). 변환 서버(engine/modal_app.py LINK_HOSTS)와 같은 목록 */
 export const LINK_HOSTS = [

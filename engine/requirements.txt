@@ -12,6 +12,8 @@ mir_eval>=0.7
 # 악보 생성 (score.py, ensemble.py)
 music21>=9.1
 pyguitarpro>=0.9
+# 악보 입력 (sheet_import.py): 사진 여러 장 → PDF 한 권 (Audiveris 는 modal_app.py 가 .deb 로 설치)
+pillow>=10
 
 # 악기 분리 (Demucs htdemucs_6s, Meta) — 가중치: dl.fbaipublicfiles.com
 torch>=2.4

@@ -345,7 +345,7 @@ def parts_present(an: dict) -> dict[str, bool]:
     want = set(an.get("sources") or ("vocals", "guitar", "bass", "drums"))
     return {
         "vocals": "vocals" in want and len(an["melody"]) >= bars * 0.5,
-        "guitar": "guitar" in want and len(an["guitar"]["easy"]) >= 1,
+        "guitar": "guitar" in want and (len(an["guitar"]["easy"]) >= 1 or an.get("origin") == "sheet"),
         "bass": "bass" in want and len(an["bass"]) >= bars * 0.25,
         "drums": "drums" in want and len(an["drums"]) >= bars * 2,       # a real drum part hits every beat or two
     }
@@ -363,6 +363,8 @@ def guitar_events(an: dict, level: str, segs) -> list[Event]:
     """기타 파트. 쉬운 버전이고 보컬이 있으면 코드 진행으로 새로 쓴 반주, 아니면 정리한 채보."""
     import analysis as A
     gtr = A.events(an, "guitar", level)
+    if not gtr:                       # 악보에서 온 곡(3-4)에 반주 보표가 없으면 (리드시트) 코드로 반주를 쓴다
+        return strum_pattern(segs, an["grid"]["num_beats"], 1.0)
     if level == "easy" and parts_present(an)["vocals"]:
         return strum_pattern(segs, an["grid"]["num_beats"], strum_density(gtr, an["grid"]["num_beats"]))
     return clean_strums(gtr, level)

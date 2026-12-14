@@ -26,6 +26,9 @@ sys.path.insert(0, str(Path(__file__).parent))  # score.py / ensemble.py import 
 
 AUDIO_EXT = {".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aiff"}
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv"}
+# 악보 입력 (3-4): 파일이면 바로, PDF·사진이면 Audiveris 로 읽어서 analysis.json 을 만든다 (sheet_import.py)
+SHEET_EXT = {".musicxml", ".xml", ".mxl", ".mid", ".midi", ".gp5"}
+IMAGE_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
 STEMS = ("vocals", "guitar", "bass", "drums")
 STEM_KO = {"vocals": "보컬", "guitar": "기타", "bass": "베이스", "drums": "드럼"}
 PARTS = {"duet": 2, "trio": 3, "quartet": 4}
@@ -159,14 +162,17 @@ def render_tab_pdf(gp5: Path, pdf: Path) -> Path | None:
 def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instrument: str = "guitar",
         level: str = "easy", title: str = "소리악보", device: str = "cuda", progress: Progress = _noop,
         parts: list[dict] | None = None, chord_sheet: list[str] | None = None,
-        sources: list[str] | None = None) -> dict:
+        sources: list[str] | None = None, pages: list[Path] | None = None) -> dict:
     """Returns {"files": {name: path}, "summary": {...}, "timings": {stage: seconds}}.
 
     sources: the parts the song has (subset of STEMS, e.g. ["guitar"] for a guitar solo). The guitar is always
     transcribed (its beat grid carries the score). A guitar-only song skips the separation and is transcribed
     from the original audio, which is both faster and more accurate than Demucs' guitar stem.
+    pages: extra photos of the same sheet (3-4), when src is a photo.
     """
     _check(arrangement, level, parts)
+    if Path(src).suffix.lower() in SHEET_EXT | IMAGE_EXT:
+        return run_sheet(src, workdir, arrangement, instrument, level, title, progress, parts, chord_sheet, sources, pages)
     import analysis as A
     srcs = sorted({x for x in (sources or STEMS) if x in STEMS} | {"guitar"})
     src, work = Path(src), Path(workdir)
@@ -224,6 +230,60 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
             "summary": {**summary, "fingering": an["fingering"][level], "arrangement": arrangement,
                         "chord_sheet": an.get("chord_sheet"), "sources": srcs, "tempo_fix": an.get("tempo_fix", 1.0),
                         "instrument": instrument, "level": level},
+            "timings": secs}
+
+
+def run_sheet(src: str | Path, workdir: str | Path, arrangement: str, instrument: str, level: str, title: str,
+              progress: Progress = _noop, parts: list[dict] | None = None, chord_sheet: list[str] | None = None,
+              sources: list[str] | None = None, pages: list[Path] | None = None) -> dict:
+    """Sheet music in (3-4): MusicXML/MIDI/GP5, or PDF/photos read by Audiveris -> analysis.json -> arrangement.
+    No audio stages; the stage names are kept so the web progress bar works (it relabels them for sheet jobs)."""
+    import analysis as A
+    import sheet_import as SI
+    src, work = Path(src), Path(workdir)
+    work.mkdir(parents=True, exist_ok=True)
+    out = work / "out"
+    out.mkdir(exist_ok=True)
+    timings: dict[str, float] = {}
+
+    def stage(name: str, msg: str):
+        progress(name, STAGE_PROGRESS[name], msg)
+        timings[name] = time.time()
+
+    if src.suffix.lower() in IMAGE_EXT:
+        stage("extracting", "악보 읽기 (Audiveris)")
+        sheet_file = SI.recognize(src, work / "omr", pages)
+    else:
+        stage("extracting", "악보 파일 읽기")
+        sheet_file = src
+    stage("transcribing", "음표·코드 정리")
+    an = SI.build(sheet_file, sources)
+    if chord_sheet:
+        A.apply_sheet(an, chord_sheet)
+    A.save(an, out / "analysis.json")
+
+    stage("arranging", arrange_label(arrangement, parts))
+    base = out / "score"
+    summary = arrange(an, base, arrangement, instrument, level, title, parts)
+
+    stage("rendering", "PDF 만들기 (MuseScore)")
+    render_pdf(base.with_suffix(".musicxml"), base.with_suffix(".pdf"))
+    files = {"musicxml": base.with_suffix(".musicxml"), "midi": base.with_suffix(".mid"), "pdf": base.with_suffix(".pdf"),
+             "analysis": out / "analysis.json"}
+    if summary.get("tab_gp5"):
+        gp5 = Path(summary["tab_gp5"])
+        files["gp5"] = gp5
+        if render_tab_pdf(gp5, out / "tab.pdf"):
+            files["tab_pdf"] = out / "tab.pdf"
+    if summary.get("parts_json"):
+        files["parts"] = Path(summary["parts_json"])
+    stage("done", "완료")
+    keys = list(timings)
+    secs = {k: round(timings[keys[i + 1]] - timings[k], 1) for i, k in enumerate(keys[:-1])}
+    return {"files": {k: str(v) for k, v in files.items()},
+            "summary": {**summary, "arrangement": arrangement, "instrument": instrument, "level": level,
+                        "origin": "sheet", "sheet": an.get("sheet"), "sources": an["sources"],
+                        "chord_sheet": an.get("chord_sheet")},
             "timings": secs}
 
 

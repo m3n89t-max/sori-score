@@ -151,6 +151,13 @@ def extract(stems: str | Path, beats_sec, origin: int, tpb: int, ticks_of=None, 
         bass_pc = _per_beat(bc, starts)
         bass_pc = bass_pc / (bass_pc.max(axis=0, keepdims=True) + 1e-9)
 
+    return _decode(cb, energy, bass_pc, lambda b: ticks_of(beats_sec[b]) if ticks_of else int(round((b - origin) * tpb)),
+                   tpb, stay)
+
+
+def _decode(cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, tpb: int, stay: float = 0.85) -> tuple[list[Segment], Key]:
+    """Per-beat chroma (12, n) + loudness -> chord segments (template match + Viterbi). Shared by the audio path
+    (extract) and the sheet path (from_notes)."""
     key = detect_key(cb)
     T, labels = _templates()
     norm = cb / (np.linalg.norm(cb, axis=0, keepdims=True) + 1e-9)
@@ -173,7 +180,7 @@ def extract(stems: str | Path, beats_sec, origin: int, tpb: int, ticks_of=None, 
 
     segs: list[Segment] = []
     for b, state in enumerate(path):
-        tick = ticks_of(beats_sec[b]) if ticks_of else int(round((b - origin) * tpb))
+        tick = tick_of(b)
         root, quality = labels[state] if state < len(labels) else (-1, "N")
         if segs and segs[-1].root == root and segs[-1].quality == quality:
             continue
@@ -182,6 +189,29 @@ def extract(stems: str | Path, beats_sec, origin: int, tpb: int, ticks_of=None, 
         a.length = (nxt.tick - a.tick) if nxt else tpb
     segs = [s for s in segs if s.length > 0]
     return segs, key
+
+
+def from_notes(events, tpb: int, n_beats: int, stay: float = 0.9) -> tuple[list[Segment], Key]:
+    """Chords from written notes (sheet import, 3-4): events (tick, length, [midi]) of every pitched part ->
+    per-beat pitch-class weights (by duration, lowest note also feeds the bass vote) -> same decoder as audio."""
+    n_beats = max(1, int(n_beats))
+    cb = np.zeros((12, n_beats))
+    bass = np.zeros((12, n_beats))
+    for t, l, ps in events:
+        if not ps or l <= 0:
+            continue
+        b0, b1 = max(0, t // tpb), min(n_beats - 1, (t + l - 1) // tpb)
+        for b in range(int(b0), int(b1) + 1):
+            lo, hi = max(t, b * tpb), min(t + l, (b + 1) * tpb)
+            w = (hi - lo) / tpb
+            if w <= 0:
+                continue
+            for p in ps:
+                cb[p % 12, b] += w
+            bass[min(ps) % 12, b] += w
+    energy = cb.sum(axis=0)
+    bass = bass / (bass.max(axis=0, keepdims=True) + 1e-9)
+    return _decode(cb, energy, bass, lambda b: b * tpb, tpb, stay)
 
 
 def at(segs: list[Segment], tick: int) -> Segment | None:

@@ -8,12 +8,18 @@ import type { ApiBlock } from "./chat";
  */
 
 export const SHEET_ACCEPT = [".jpg", ".jpeg", ".png", ".webp", ".pdf", ".txt"] as const;
-export const SHEET_MAX_FILES = 4;
+export const SHEET_MAX_FILES = 8; // 변환 서버 MAX_PAGES 와 같게
 const MAX_PDF = 3 * 1024 * 1024;
 const MAX_TEXT = 20_000;
 const MAX_SIDE = 1800;
 
-export type SheetAttachment = { name: string; blocks: ApiBlock[]; approxBytes: number };
+export type SheetAttachment = {
+  name: string;
+  blocks: ApiBlock[];
+  approxBytes: number;
+  file: File; // 원본 — 음원 없이 악보만으로 편곡할 때 변환 서버에 올린다 (3-4)
+  kind: "image" | "pdf" | "text";
+};
 
 export function isSheetFile(name: string): boolean {
   const ext = `.${name.split(".").pop()?.toLowerCase() ?? ""}`;
@@ -46,15 +52,26 @@ export async function readSheet(f: File): Promise<SheetAttachment> {
   const ext = f.name.split(".").pop()?.toLowerCase() ?? "";
   if (ext === "txt") {
     const text = (await f.text()).slice(0, MAX_TEXT);
-    return { name: f.name, blocks: [{ type: "text", text: `[코드 악보 내용: ${f.name}]\n${text}` }], approxBytes: text.length };
+    return { name: f.name, blocks: [{ type: "text", text: `[코드 악보 내용: ${f.name}]\n${text}` }], approxBytes: text.length, file: f, kind: "text" };
   }
   if (ext === "pdf") {
-    if (f.size > MAX_PDF) throw new Error(`PDF 가 ${(f.size / 1048576).toFixed(1)}MB 입니다. 3MB 이하 또는 사진으로 올려 주세요.`);
+    if (f.size > MAX_PDF) {
+      // AI 에게 보내기엔 크지만, 악보로 편곡(3-4)할 때는 서버(Audiveris)가 원본을 읽으므로 첨부는 받는다
+      return {
+        name: f.name,
+        blocks: [{ type: "text", text: `[악보 PDF: ${f.name} — ${(f.size / 1048576).toFixed(1)}MB 라 AI 는 내용을 보지 못합니다. 음원 없이 편곡하면 서버가 읽습니다]` }],
+        approxBytes: 200,
+        file: f,
+        kind: "pdf",
+      };
+    }
     const data = toBase64(await f.arrayBuffer());
     return {
       name: f.name,
       blocks: [{ type: "document", source: { type: "base64", media_type: "application/pdf", data } }],
       approxBytes: data.length,
+      file: f,
+      kind: "pdf",
     };
   }
   const data = await shrinkImage(f);
@@ -62,5 +79,7 @@ export async function readSheet(f: File): Promise<SheetAttachment> {
     name: f.name,
     blocks: [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data } }],
     approxBytes: data.length,
+    file: f,
+    kind: "image",
   };
 }

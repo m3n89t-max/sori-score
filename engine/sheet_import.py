@@ -1,0 +1,339 @@
+"""Sheet music in, analysis.json out (3-4): the arrangers only ever read analysis.json, so a song that arrives as a
+score instead of a sound file just needs a different front end.
+
+    MusicXML (.musicxml/.xml/.mxl) · MIDI (.mid/.midi) · Guitar Pro (.gp5)  ->  build()
+    PDF / photos (.pdf/.png/.jpg/.jpeg/.webp)  ->  recognize() (Audiveris OMR)  ->  MusicXML  ->  build()
+
+What goes where (roles, same as the audio path):
+    melody  <- the voice part, else the highest pitched part (its top line)
+    guitar  <- every other pitched part, merged (the accompaniment source; for easy arrangements the
+               accompaniment is rewritten from the chords anyway)
+    bass    <- a part named bass / contrabass, or a low monophonic part
+    drums   <- unpitched / percussion parts
+    chords  <- chord symbols written on the sheet, else chords decoded from the notes (chords.from_notes)
+A lead sheet (one staff + chord names) therefore gives melody + chords, and the accompaniment is written from
+the chords. A guitar solo score (one polyphonic staff, no chord names) gives guitar + chords from the notes.
+
+    python engine/sheet_import.py song.musicxml --out analysis.json
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+TPB = 960
+GRID = 240
+SHEET_EXT = {".musicxml", ".xml", ".mxl", ".mid", ".midi", ".gp5"}
+IMAGE_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
+Event = tuple[int, int, list[int]]
+
+AUDIVERIS = os.environ.get("AUDIVERIS_BIN", "/opt/audiveris/bin/Audiveris")
+
+_BASS_WORDS = ("bass", "contrabass", "베이스", "콘트라")
+_VOICE_WORDS = ("voice", "vocal", "sing", "lead", "melody", "보컬", "멜로디", "노래", "선율", "flute", "violin")
+
+
+# ---------- OMR (PDF / photo -> MusicXML) -----------------------------------------------------------------------
+def pages_to_pdf(images: list[Path], pdf: Path) -> Path:
+    """Several photos of one song -> one PDF, so Audiveris reads them as one book (one MusicXML)."""
+    from PIL import Image, ImageOps
+    frames = []
+    for p in images:
+        im = Image.open(p)
+        im = ImageOps.exif_transpose(im).convert("RGB")      # phone photos carry rotation in EXIF
+        frames.append(im)
+    frames[0].save(pdf, save_all=True, append_images=frames[1:], resolution=300.0)
+    return pdf
+
+
+def recognize(src: Path, out_dir: Path, pages: list[Path] | None = None, timeout: int = 900) -> Path:
+    """Audiveris batch: image/PDF -> out_dir/<name>/<name>.mxl (or several, one per movement -> first)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    inputs = [src] + list(pages or [])
+    if len(inputs) > 1 or src.suffix.lower() != ".pdf":
+        if any(p.suffix.lower() != ".pdf" for p in inputs) and len(inputs) > 1:
+            src = pages_to_pdf(inputs, out_dir / "pages.pdf")
+    if not Path(AUDIVERIS).exists() and shutil.which("audiveris") is None:
+        raise RuntimeError("악보 인식기(Audiveris)가 이 서버에 없습니다")
+    exe = AUDIVERIS if Path(AUDIVERIS).exists() else "audiveris"
+    cmd = [exe, "-batch", "-transcribe", "-export", "-output", str(out_dir),
+           "-constant", "org.audiveris.omr.sheet.BookManager.useCompression=false",
+           "-constant", "org.audiveris.omr.sheet.BookManager.useOpus=true",
+           "--", str(src)]
+    env = {**os.environ, "JAVA_TOOL_OPTIONS": os.environ.get("JAVA_TOOL_OPTIONS", "-Djava.awt.headless=true")}
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+    found = sorted(list(out_dir.rglob("*.xml")) + list(out_dir.rglob("*.mxl")), key=lambda f: f.stat().st_size, reverse=True)
+    found = [f for f in found if f.name != "pages.pdf" and not f.name.endswith(".omr")]
+    if not found:
+        tail = (p.stderr or p.stdout)[-1500:]
+        raise RuntimeError("악보를 인식하지 못했습니다. 인쇄된 악보를 정면에서 밝게 찍거나 PDF 로 올려 주세요" + (f"\n{tail}" if tail else ""))
+    return found[0]
+
+
+# ---------- readers --------------------------------------------------------------------------------------------
+def _key_from_name(name: str):
+    """'GMajor' / 'EFlatMinor' (pyguitarpro) or 'E-' / 'c#' (music21) -> (pc, mode) or None."""
+    import chords as ch
+    m = re.match(r"^([A-Ga-g])(Flat|Sharp|[-#b]?)(Major|Minor|major|minor)?$", name or "")
+    if not m:
+        return None
+    letter, acc, mode = m.groups()
+    pc = ch._PC[letter.upper()] + (1 if acc in ("Sharp", "#") else -1 if acc in ("Flat", "-", "b") else 0)
+    mode = (mode or ("minor" if letter.islower() else "major")).lower()
+    return pc % 12, mode
+
+
+def _read_music21(path: Path) -> dict:
+    """MusicXML / MIDI -> {"parts": [{"name", "events", "percussion", "mono"}], "chords": [(tick, name)],
+    "num_beats", "tempo", "key"}"""
+    from music21 import converter, harmony, key as m21key, meter, note, chord as m21chord, tempo as m21tempo, instrument, percussion
+    s = converter.parse(str(path), quantizePost=True, quarterLengthDivisors=(4, 3))
+    flat = s.flatten()
+    ts = flat.getElementsByClass(meter.TimeSignature).first()
+    num_beats = int(round(float(ts.barDuration.quarterLength))) if ts else 4
+    mm = flat.getElementsByClass(m21tempo.MetronomeMark).first()
+    bpm = int(round(mm.getQuarterBPM())) if mm and mm.getQuarterBPM() else 100
+    ksig = flat.getElementsByClass(m21key.KeySignature).first()
+    key = None
+    if ksig is not None:
+        k = ksig if isinstance(ksig, m21key.Key) else ksig.asKey()
+        key = (k.tonic.pitchClass, k.mode)
+    chords = []
+    for cs in flat.getElementsByClass(harmony.ChordSymbol):
+        fig = (cs.figure or "").replace("-", "b")
+        if fig and fig.lower() not in ("n.c.", "nc"):
+            chords.append((int(round(float(cs.offset) * TPB)), fig))
+    parts = []
+    for p in (s.parts if s.parts else [s]):
+        try:
+            pp = p.stripTies(inPlace=False)
+        except Exception:  # noqa: BLE001
+            pp = p
+        pf = pp.flatten()
+        inst = pf.getElementsByClass(instrument.Instrument).first()
+        name = " ".join(x for x in (p.partName, getattr(inst, "instrumentName", None), getattr(p, "id", "")) if isinstance(x, str))
+        perc = isinstance(inst, instrument.UnpitchedPercussion) or (inst is not None and getattr(inst, "midiChannel", None) == 9)
+        ev: list[Event] = []
+        for n in pf.notes:                       # Note, Chord, Unpitched, PercussionChord
+            t = int(round(float(n.offset) * TPB))
+            l = max(GRID // 2, int(round(float(n.quarterLength) * TPB)))
+            if isinstance(n, m21chord.Chord):
+                ps = sorted({x.midi for x in n.pitches})
+            elif isinstance(n, note.Note):
+                ps = [n.pitch.midi]
+            elif isinstance(n, note.Unpitched):
+                perc = True
+                dp = getattr(n, "displayPitch", None)
+                ps = [dp.midi if dp is not None else 38]
+            elif isinstance(n, percussion.PercussionChord):
+                perc = True
+                ps = sorted({getattr(x, "displayPitch", None).midi if getattr(x, "displayPitch", None) else 38 for x in n.notes})
+            else:
+                continue
+            if ps:
+                ev.append((t, l, ps))
+        if ev:
+            parts.append({"name": name, "events": _merge(ev), "percussion": perc})
+    return {"parts": parts, "chords": chords, "num_beats": num_beats, "tempo": bpm, "key": key}
+
+
+def _read_gp5(path: Path) -> dict:
+    import guitarpro
+    try:
+        song = guitarpro.parse(str(path), encoding="utf-8")   # our own TABs carry Korean titles
+    except Exception:  # noqa: BLE001
+        song = guitarpro.parse(str(path))
+    hdr = song.measureHeaders[0]
+    num_beats = int(round(hdr.timeSignature.numerator * 4 / hdr.timeSignature.denominator.value))
+    first = hdr.start
+    parts = []
+    for tr in song.tracks:
+        ev: list[Event] = []
+        if tr.isPercussionTrack:
+            for m in tr.measures:
+                for v in m.voices:
+                    for b in v.beats:
+                        ps = sorted({n.value for n in b.notes if n.type == guitarpro.NoteType.normal})
+                        if ps:
+                            ev.append((b.start - first, b.duration.time, ps))
+            if ev:
+                parts.append({"name": tr.name, "events": _merge(ev), "percussion": True})
+            continue
+        tuning = [s.value for s in sorted(tr.strings, key=lambda s: s.number)]
+        for m in tr.measures:
+            for v in m.voices:
+                for b in v.beats:
+                    ps = sorted({tuning[n.string - 1] + n.value for n in b.notes if n.type == guitarpro.NoteType.normal})
+                    if ps:
+                        ev.append((b.start - first, b.duration.time, ps))
+        if ev:
+            low_bass = len(tuning) <= 5 and min(tuning) <= 33
+            parts.append({"name": tr.name + (" bass" if low_bass else ""), "events": _merge(ev), "percussion": False})
+    key = _key_from_name(getattr(song.key, "name", ""))
+    return {"parts": parts, "chords": [], "num_beats": num_beats, "tempo": int(song.tempo), "key": key}
+
+
+def _merge(ev: list[Event]) -> list[Event]:
+    """Same onset -> one chord; sort."""
+    out: dict[int, tuple[int, set[int]]] = {}
+    for t, l, ps in ev:
+        if t in out:
+            l0, s0 = out[t]
+            out[t] = (max(l0, l), s0 | set(ps))
+        else:
+            out[t] = (l, set(ps))
+    return [(t, l, sorted(ps)) for t, (l, ps) in sorted(out.items())]
+
+
+# ---------- roles ----------------------------------------------------------------------------------------------
+def _top_line(ev: list[Event]) -> list[Event]:
+    return [(t, l, [max(ps)]) for t, l, ps in ev]
+
+
+def _mean_pitch(ev: list[Event]) -> float:
+    ps = [p for _, _, pp in ev for p in pp]
+    return sum(ps) / len(ps) if ps else 60.0
+
+
+def _mono_ratio(ev: list[Event]) -> float:
+    return sum(1 for _, _, ps in ev if len(ps) == 1) / max(1, len(ev))
+
+
+def assign_roles(parts: list[dict]) -> dict:
+    """-> {"melody": events, "guitar": events, "bass": events, "drums": events, "roles": {part name: role}}"""
+    drums = [p for p in parts if p["percussion"]]
+    pitched = [p for p in parts if not p["percussion"]]
+    roles: dict[str, str] = {p["name"]: "drums" for p in drums}
+    bass = [p for p in pitched if any(w in p["name"].lower() for w in _BASS_WORDS)
+            or (_mean_pitch(p["events"]) < 46 and _mono_ratio(p["events"]) > 0.8)]
+    rest = [p for p in pitched if p not in bass]
+    melody_part = None
+    if rest:
+        voice = [p for p in rest if any(w in p["name"].lower() for w in _VOICE_WORDS)]
+        cands = voice or rest
+        melody_part = max(cands, key=lambda p: _mean_pitch(p["events"]))
+    accomp = [p for p in rest if p is not melody_part]
+    melody: list[Event] = []
+    guitar: list[Event] = []
+    if melody_part:
+        if accomp or _mono_ratio(melody_part["events"]) >= 0.8:
+            melody = _top_line(melody_part["events"])          # a line to sing/play on top
+            roles[melody_part["name"]] = "melody"              # lead sheet: accompaniment comes from the chords
+        else:
+            guitar = melody_part["events"]                     # one polyphonic staff = instrument solo
+            roles[melody_part["name"]] = "guitar"
+    for p in accomp:
+        roles[p["name"]] = "guitar"
+    if accomp:
+        guitar = _merge([e for p in accomp for e in p["events"]])
+    bass_ev = _merge([e for p in bass for e in p["events"]]) if bass else []
+    for p in bass:
+        roles[p["name"]] = "bass"
+    drum_ev = _merge([e for p in drums for e in p["events"]]) if drums else []
+    return {"melody": melody, "guitar": guitar, "bass": _top_line(bass_ev) if bass_ev else [],
+            "drums": drum_ev, "roles": roles}
+
+
+# ---------- analysis.json --------------------------------------------------------------------------------------
+def build(path: str | Path, sources=None) -> dict:
+    """Any supported sheet file -> analysis dict (same shape as analysis.build). sources (optional) limits the
+    parts that are kept, as in the audio path."""
+    import analysis as A
+    import chords as ch
+    import rhythm
+
+    path = Path(path)
+    ext = path.suffix.lower()
+    if ext == ".gp5":
+        sheet = _read_gp5(path)
+    elif ext in SHEET_EXT:
+        sheet = _read_music21(path)
+    else:
+        raise ValueError(f"악보 파일 형식이 아닙니다: {ext}")
+    if not sheet["parts"]:
+        raise RuntimeError("악보에서 음표를 찾지 못했습니다")
+    r = assign_roles(sheet["parts"])
+    num_beats, tempo = max(1, sheet["num_beats"]), max(30, min(300, sheet["tempo"]))
+    measure = num_beats * TPB
+    allev = r["melody"] + r["guitar"] + r["bass"]
+    end = max((t + l for t, l, _ in allev + r["drums"]), default=measure)
+    n_beats = int((end + measure - 1) // measure * num_beats) + num_beats
+
+    # chords: written symbols first, else decoded from the notes
+    if sheet["chords"]:
+        segs = []
+        for tick, name in sorted(sheet["chords"]):
+            parsed = ch.parse_name(name)
+            if parsed is None:
+                continue
+            root, quality, clean = parsed
+            if segs and segs[-1].tick == tick:
+                segs.pop()
+            segs.append(ch.Segment(tick, 0, root, quality, clean))
+        if segs and segs[0].tick > 0:
+            segs.insert(0, ch.Segment(0, 0, -1, "N"))
+        for a, nxt in zip(segs, segs[1:] + [None]):
+            a.length = (nxt.tick - a.tick) if nxt else max(TPB, end - a.tick)
+        segs = [s for s in segs if s.length > 0]
+        _, key_guess = ch.from_notes(allev, TPB, n_beats) if allev else ([], ch.Key(0, "major"))
+        key = ch.Key(*sheet["key"]) if sheet["key"] else key_guess
+    else:
+        segs, key = ch.from_notes(allev, TPB, n_beats) if allev else ([], ch.Key(0, "major"))
+        if sheet["key"]:
+            key = ch.Key(*sheet["key"])
+    if not segs:
+        segs = [ch.Segment(0, max(TPB, end), -1, "N")]
+
+    want = {s for s in (sources or A.SOURCES) if s in A.SOURCES}
+    melody = r["melody"] if "vocals" in want else []
+    bass = r["bass"] if "bass" in want else []
+    drums = r["drums"] if "drums" in want else []
+    guitar = r["guitar"]
+    present = [s for s, ev in (("vocals", melody), ("guitar", guitar), ("bass", bass), ("drums", drums)) if ev]
+    beats = [i * 60.0 / tempo for i in range(n_beats)]
+    an = {
+        "version": A.VERSION,
+        "tpb": TPB,
+        "origin": "sheet",
+        "sources": sorted(set(present) | {"guitar"}),
+        "grid": {"beats": beats, "origin": 0, "num_beats": num_beats, "tab_shift": 0, "tempo": tempo},
+        "melody": melody,
+        "vocal_stats": {"noise_removed": 0, "octave_slips_fixed": 0},
+        "guitar": {"easy": guitar, "faithful": guitar},
+        "fingering": {lv: {"beats": len(guitar), "dropped_notes": 0, "octave_moved": 0} for lv in ("easy", "faithful")},
+        "bass": bass,
+        "drums": drums,
+        "chords": [[s.tick, s.length, s.root, s.quality] + ([s.name] if s.name else []) for s in segs],
+        "key": [key.tonic, key.mode],
+        "sheet": {"parts": r["roles"], "chord_symbols": len(sheet["chords"]), "measures": int((end + measure - 1) // measure),
+                  "file": path.name},
+    }
+    rhythm.fix_tempo(an)
+    return an
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("src", help="악보 파일 (.musicxml/.xml/.mxl/.mid/.gp5) 또는 PDF·사진")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--work", default=None, help="PDF·사진이면 Audiveris 출력 폴더")
+    a = ap.parse_args()
+    src = Path(a.src)
+    if src.suffix.lower() in IMAGE_EXT:
+        src = recognize(src, Path(a.work or tempfile.mkdtemp()))
+    an = build(src)
+    import analysis as A
+    print(A.save(an, a.out), json.dumps(an["sheet"], ensure_ascii=False), an["sources"], an["key"], an["grid"]["tempo"])
+
+
+if __name__ == "__main__":
+    main()

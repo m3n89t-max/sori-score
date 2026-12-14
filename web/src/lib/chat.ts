@@ -27,6 +27,7 @@ export type StartInput = {
   chord_sheet: string[]; // 코드 악보에서 읽은 코드 (연주 순서). 없으면 빈 목록
   source_url: string; // 링크 채보(2-4): 사용자가 붙인 링크. 파일 첨부면 빈 문자열
   sources: ("vocals" | "guitar" | "bass" | "drums")[]; // 곡에 있는 파트 (3-2). 빈 목록이면 전부
+  from_sheet: boolean; // 음원 없이 [악보] 사진·PDF 만으로 편곡 (3-4): 첨부한 악보 파일을 올린다
 };
 
 /** 악보 부분 수정 (edit_score 도구, 3-3) */

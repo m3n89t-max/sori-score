@@ -47,6 +47,12 @@ TIMEOUT = 20 * 60                           # 곡 하나 최대 20분
 MAX_BYTES = 50 * 1024 * 1024                # 업로드 제한: 50MB
 MAX_SECONDS = 10 * 60                       # 업로드 제한: 10분
 ALLOWED_EXT = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".mp4", ".mov", ".webm", ".3gp"}  # web/src/lib/site.ts 와 같게
+# 악보 입력 (3-4): 악보 파일은 바로, PDF·사진은 Audiveris 가 읽는다 (pipeline.SHEET_EXT / IMAGE_EXT 와 같게)
+SHEET_EXT = {".musicxml", ".xml", ".mxl", ".mid", ".midi", ".gp5"}
+IMAGE_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
+MAX_PAGES = 8                                # 사진 악보 한 곡당 장수
+AUDIVERIS_DEB = "https://github.com/Audiveris/audiveris/releases/download/5.11.0/Audiveris-5.11.0-ubuntu22.04-x86_64.deb"
+TESSDATA_ENG = "https://github.com/tesseract-ocr/tessdata/raw/main/eng.traineddata"   # Audiveris 는 legacy 모델이 든 tessdata 필요
 # 링크 채보(2-4): 서버가 링크에서 소리만 받는다 (yt-dlp — 유튜브·비메오·사운드클라우드·구글드라이브·드롭박스·직접 파일 주소).
 # 유튜브는 서버(클라우드) IP 를 '로봇 확인'으로 자주 막는다. 막히면 그대로 사용자에게 알린다 (우회하지 않음).
 LINK_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com", "vimeo.com", "soundcloud.com",
@@ -114,6 +120,15 @@ image = (
     .run_function(_download_weights, gpu=None)
     # 유튜브 링크 채보(2-4): 소리만 받는 yt-dlp. 유튜브가 자주 바뀌므로 따로 얇은 층에 두어 갱신이 싸다
     .pip_install("yt-dlp>=2025.10.22")
+    # 악보 인식 (3-4): Audiveris (JRE 포함 .deb, /opt/audiveris/bin/Audiveris) + 테서랙트 영어 데이터. 사진 → PDF 합치기용 Pillow
+    .apt_install("wget", "fontconfig", "libfreetype6", "libasound2", "libxi6", "libxtst6", "libxrender1", "libxext6", "libx11-6")
+    .run_commands(
+        f"wget -qO /tmp/audiveris.deb {AUDIVERIS_DEB} && apt-get install -y /tmp/audiveris.deb && rm /tmp/audiveris.deb",
+        f"mkdir -p /opt/tessdata && wget -qO /opt/tessdata/eng.traineddata {TESSDATA_ENG}",
+    )
+    .pip_install("pillow>=10")
+    .env({"TESSDATA_PREFIX": "/opt/tessdata", "AUDIVERIS_BIN": "/opt/audiveris/bin/Audiveris",
+          "JAVA_TOOL_OPTIONS": "-Djava.awt.headless=true"})
     # 배포 시점의 GPU 설정·허용 사이트를 컨테이너에도 전달 (/health 표기, 예상 시간 계산, CORS)
     .env({"SORI_GPU": _gpu_env, "ALLOWED_ORIGINS": _origins_env})
     .add_local_dir(str(ENGINE_DIR), remote_path=REMOTE_ENGINE,
@@ -300,7 +315,8 @@ def process_job(job_id: str) -> dict:
         work = Path("/tmp") / f"job_{job_id}"
         res = pipeline.run(src, work, st.get("arrangement", "score"), st.get("instrument", "guitar"),
                            st.get("level", "easy"), st.get("title", "소리악보"), device=device, progress=progress,
-                           parts=st.get("parts"), chord_sheet=st.get("chord_sheet"), sources=st.get("sources"))
+                           parts=st.get("parts"), chord_sheet=st.get("chord_sheet"), sources=st.get("sources"),
+                           pages=sorted(job_dir.glob("page_*")))
         out = job_dir / "out"
         out.mkdir(exist_ok=True)
         files = {}
@@ -541,7 +557,7 @@ def api():
     async def create_job(file: UploadFile = File(...), arrangement: str = Form("score"),
                          instrument: str = Form("guitar"), level: str = Form("easy"), title: str | None = Form(None),
                          parts: str | None = Form(None), chord_sheet: str | None = Form(None),
-                         sources: str | None = Form(None),
+                         sources: str | None = Form(None), pages: list[UploadFile] = File(default=[]),
                          authorization: str | None = Header(default=None),
                          x_upload_ticket: str | None = Header(default=None)):
         if authorization and is_server(authorization):
@@ -553,7 +569,7 @@ def api():
             raise HTTPException(401, "Authorization: Bearer <token> 또는 X-Upload-Ticket 이 필요합니다")
         try:
             return await _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info,
-                                     sources)
+                                     sources, pages)
         except HTTPException:
             if ticket_info.get("plan") == "member":   # 회원 곡을 되돌릴 수 있게 실패한 티켓으로 남긴다
                 status_dict[f"ticket:{ticket_info['ticket']}"] = {**ticket_info, "failed": True, "created_at": _now()}
@@ -615,7 +631,19 @@ def api():
         """아직 안 쓴(또는 업로드가 실패한) 티켓을 없앤다. revoked=True 일 때만 Next.js 가 회원 곡을 되돌린다."""
         return {"revoked": status_dict.pop(f"ticket:{ticket}", None) is not None}
 
-    async def _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info, sources=None):
+    async def _save_upload(file, ext: str, dst: Path) -> int:
+        """50MB 제한: 스트리밍으로 받으며 넘으면 바로 중단"""
+        size = 0
+        with dst.open("wb") as f:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_BYTES:
+                    raise HTTPException(400, "파일은 50MB 이하만 올릴 수 있습니다")
+                f.write(chunk)
+        return size
+
+    async def _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info, sources=None,
+                          pages=None):
         qid = ticket_info.get("quota_id") if ticket_info.get("plan") != "member" else None
         if qid and quota_state(qid, ticket_info.get("limit"))["remaining"] <= 0:   # 티켓을 여러 장 받아 두고 쓰는 경우
             raise HTTPException(429, "오늘 사용량을 모두 썼습니다. 내일 다시 시도해 주세요")
@@ -629,28 +657,41 @@ def api():
         sheet = check_sheet(chord_sheet)
         srcs = check_sources(sources)
         ext = Path(file.filename or "").suffix.lower()
-        if ext not in ALLOWED_EXT:
-            raise HTTPException(400, f"지원 형식: {', '.join(sorted(ALLOWED_EXT))}")
+        is_sheet = ext in SHEET_EXT or ext in IMAGE_EXT          # 악보 입력 (3-4)
+        if ext not in ALLOWED_EXT and not is_sheet:
+            raise HTTPException(400, f"지원 형식: {', '.join(sorted(ALLOWED_EXT | SHEET_EXT | IMAGE_EXT))}")
+        pages = [p for p in (pages or []) if p.filename]
+        if pages and ext not in IMAGE_EXT:
+            raise HTTPException(400, "여러 장은 악보 사진일 때만 올릴 수 있습니다")
+        if len(pages) + 1 > MAX_PAGES:
+            raise HTTPException(400, f"악보 사진은 한 곡에 {MAX_PAGES}장까지입니다")
 
-        # 50MB 제한: 스트리밍으로 받으며 넘으면 바로 중단
-        tmp = Path(tempfile.mkdtemp()) / f"input{ext}"
-        size = 0
-        with tmp.open("wb") as f:
-            while chunk := await file.read(1024 * 1024):
-                size += len(chunk)
-                if size > MAX_BYTES:
-                    raise HTTPException(400, "파일은 50MB 이하만 올릴 수 있습니다")
-                f.write(chunk)
-        duration = probe_duration(tmp)
-        if duration > MAX_SECONDS:
-            raise HTTPException(400, f"10분 이하 음원만 올릴 수 있습니다 (지금 {int(duration // 60)}분 {int(duration % 60)}초)")
+        tmp_dir = Path(tempfile.mkdtemp())
+        tmp = tmp_dir / f"input{ext}"
+        size = await _save_upload(file, ext, tmp)
+        page_files = []
+        for i, pg in enumerate(pages, start=2):
+            pext = Path(pg.filename or "").suffix.lower()
+            if pext not in IMAGE_EXT or pext == ".pdf":
+                raise HTTPException(400, "추가 장은 사진(png·jpg·webp)만 됩니다")
+            dst = tmp_dir / f"page_{i:02d}{pext}"
+            size += await _save_upload(pg, pext, dst)
+            page_files.append(dst)
+        if is_sheet:
+            duration = 0.0
+        else:
+            duration = probe_duration(tmp)
+            if duration > MAX_SECONDS:
+                raise HTTPException(400, f"10분 이하 음원만 올릴 수 있습니다 (지금 {int(duration // 60)}분 {int(duration % 60)}초)")
 
         job_id = secrets.token_urlsafe(12)
         access_key = secrets.token_urlsafe(24)
         job_dir = JOBS_ROOT / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
         shutil.move(str(tmp), job_dir / f"input{ext}")   # /tmp → Volume 은 장치가 달라 rename 불가
-        shutil.rmtree(tmp.parent, ignore_errors=True)
+        for pf in page_files:
+            shutil.move(str(pf), job_dir / pf.name)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
         jobs_volume.commit()
 
         _set_status(job_id, status="queued", progress=0, message="대기 중", created_at=_now(), duration=duration,
@@ -658,7 +699,8 @@ def api():
                     arrangement=arrangement, instrument=instrument, level=level, access_key=access_key,
                     parts=part_list, chord_sheet=sheet, sources=srcs, quota_id=ticket_info.get("quota_id"),
                     plan=ticket_info.get("plan", "full"), user=ticket_info.get("user"),
-                    eta_seconds=int(duration * SPEED_RATIO["gpu" if GPU else "cpu"]))
+                    origin="sheet" if is_sheet else "audio", pages=len(page_files) + 1,
+                    eta_seconds=(90 if ext in IMAGE_EXT else 30) if is_sheet else int(duration * SPEED_RATIO["gpu" if GPU else "cpu"]))
         counted = ticket_info.get("quota_id") and ticket_info.get("plan") != "member"
         if counted:
             quota_consume(ticket_info["quota_id"])
@@ -673,7 +715,7 @@ def api():
         st = job_auth(job_id, authorization, x_access_key, key)
         public = {k: st.get(k) for k in ("status", "progress", "message", "eta_seconds", "error", "title", "arrangement",
                                           "instrument", "level", "duration", "files", "summary", "timings", "seconds",
-                                          "created_at", "updated_at", "parts", "source_job", "plan", "sources", "edits", "version")}
+                                          "created_at", "updated_at", "parts", "source_job", "plan", "sources", "edits", "version", "origin")}
         if st.get("plan") == "preview":
             public["preview_measures"] = PREVIEW_MEASURES
         public["job_id"] = job_id

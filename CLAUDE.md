@@ -10,6 +10,7 @@
   - `chords.py` 코드 추출(박마다 크로마 → 장·단3화음 + Viterbi) → 악보 위 코드 이름, 코드·조에 안 맞는 짧은 음 정리 (2-2)
   - `analysis.py` 채보 결과(박자·멜로디·기타 두 난이도·베이스·드럼·코드)를 `analysis.json` 하나로 저장 → 편곡은 이 파일만으로 다시 만듦. `sources`(곡에 있는 파트)로 없는 파트는 비움
   - `rhythm.py` 박자 정리 (3-1): 템포 절반·두 배 검사(`fix_tempo`, 저장·불러올 때 한 번), 틈 메우기·같은 음 합치기·난이도별 격자 양자화, 쉬운 버전 반주·베이스를 코드 진행으로 새로 씀(`strum_pattern`·`root_bass`), 음표 거의 없는 파트 제외(`parts_present`). 총보·중주·자유 편성은 모두 `melody_line`·`guitar_events`·`bass_line`·`drum_events`로 재료를 받는다
+  - `sheet_import.py` 악보 입력 (3-4): MusicXML·MIDI·GP5 → analysis.json(보표 역할 자동 배정, 코드 이름 없으면 `chords.from_notes`). PDF·사진은 `recognize()` 가 Audiveris(`/opt/audiveris/bin/Audiveris -batch -transcribe -export`, Modal 이미지에 .deb 설치, `TESSDATA_PREFIX=/opt/tessdata`)로 MusicXML 을 만든 뒤 같은 길. 사진 여러 장은 Pillow 로 PDF 한 권. `pipeline.run` 이 확장자로 `run_sheet` 분기. 로컬 시험: `python engine/sheet_import.py 악보.musicxml --out an.json` 뒤 편곡 단계
   - `edits.py` 악보 부분 수정 (3-3): 대화에서 온 수정 목록(set_pitch·delete_note·transpose·clear·simplify·set_chord·remove_part·set_tempo, 파트는 역할 이름, 마디는 악보에 보이는 번호)을 `score.py`·`ensemble.py`·`orchestrate.py` 가 만들기 직전에 적용. `bar_offset`(rhythm.py)로 편성마다 마디 번호를 맞춤. 결과에 `<out>_parts.json`(역할별 음표·코드)을 써서 화면이 AI 에게 악보를 글로 읽어 줌(`web/src/lib/score-text.ts`)
   - `fretted.py` 자유 편성의 기타·우쿨렐레 TAB(GP5, 우쿨렐레 코드 운지표)
   - `orchestrate.py` 자유 편성 (2-3): 역할(melody/harmony/accomp/bass) × 악기 18종, `--parts` JSON

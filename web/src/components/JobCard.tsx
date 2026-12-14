@@ -18,6 +18,7 @@ type Props = {
 
 /** 화면에 보여 주는 5단계. 서버 status → 단계 번호 */
 const STEPS = ["업로드", "악기 분리", "음표 변환", "악보 만들기", "PDF"] as const;
+const STEPS_SHEET = ["업로드", "악보 읽기", "음표 정리", "악보 만들기", "PDF"] as const;   // 악보 입력 (3-4)
 const STEP_OF: Record<JobStatus["status"], number> = {
   queued: 0,
   downloading: 0, // 링크 채보: 서버가 소리를 받는 중 (업로드 칸에 표시)
@@ -84,7 +85,10 @@ export default function JobCard({ item, apiUrl, uploadRatio, onStatus, compact, 
 
   const arrangement = item.description ?? ARRANGEMENTS.find((a) => a.value === item.arrangement)?.label ?? item.arrangement;
   const level = LEVELS.find((l) => l.value === item.level)?.label ?? item.level;
-  const step = uploadRatio != null ? 0 : status ? STEP_OF[status.status] : 0;
+  const sheet = status?.origin === "sheet";
+  const steps = sheet ? STEPS_SHEET : STEPS;
+  // 악보 입력은 악기 분리가 없다: 읽기(extracting)→1, 정리(transcribing)→2
+  const step = uploadRatio != null ? 0 : status ? (sheet && status.status === "extracting" ? 1 : STEP_OF[status.status]) : 0;
 
   return (
     <article className="rounded-xl border border-line bg-white p-4 shadow-sm">
@@ -97,7 +101,7 @@ export default function JobCard({ item, apiUrl, uploadRatio, onStatus, compact, 
 
       {/* 단계 표시 */}
       <ol className="mt-4 grid grid-cols-5 gap-1 text-[11px] sm:text-xs">
-        {STEPS.map((label, i) => {
+        {steps.map((label, i) => {
           const state = step === 5 || i < step ? "done" : i === step && step >= 0 ? "now" : "todo";
           return (
             <li key={label} className="flex flex-col items-center gap-1">
