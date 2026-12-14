@@ -157,7 +157,7 @@ def render_tab_pdf(gp5: Path, pdf: Path) -> Path | None:
 # ---------- whole run -----------------------------------------------------------------------------------------
 def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instrument: str = "guitar",
         level: str = "easy", title: str = "소리악보", device: str = "cuda", progress: Progress = _noop,
-        parts: list[dict] | None = None) -> dict:
+        parts: list[dict] | None = None, chord_sheet: list[str] | None = None) -> dict:
     """Returns {"files": {name: path}, "summary": {...}, "timings": {stage: seconds}}."""
     _check(arrangement, level, parts)
     import analysis as A
@@ -182,6 +182,8 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device)
     transcribe_guitar_gaps(stems / "guitar.wav", tab / "guitar_gaps.mid", device)
     an = A.build(stems, raw_gp5, tab)            # fingering for both levels, melody, bass, drums, chords
+    if chord_sheet:                              # 코드 악보를 같이 올렸으면 그 코드로 (소리와 순서 맞춤)
+        A.apply_sheet(an, chord_sheet)
     A.save(an, out / "analysis.json")
     fixed_gp5 = tab / f"guitar_{level}.gp5"
 
@@ -206,17 +208,20 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     secs = {k: round(timings[keys[i + 1]] - timings[k], 1) for i, k in enumerate(keys[:-1])}
     return {"files": {k: str(v) for k, v in files.items()},
             "summary": {**summary, "fingering": an["fingering"][level], "arrangement": arrangement,
+                        "chord_sheet": an.get("chord_sheet"),
                         "instrument": instrument, "level": level},
             "timings": secs}
 
 
 def rearrange(analysis_json: str | Path, workdir: str | Path, arrangement: str = "custom", instrument: str = "guitar",
               level: str = "easy", title: str = "소리악보", progress: Progress = _noop,
-              parts: list[dict] | None = None) -> dict:
+              parts: list[dict] | None = None, chord_sheet: list[str] | None = None) -> dict:
     """Another arrangement of an already transcribed song (seconds, no GPU): analysis.json -> score + PDF."""
     _check(arrangement, level, parts)
     import analysis as A
     an = A.load(analysis_json)
+    if chord_sheet:
+        A.apply_sheet(an, chord_sheet)
     work = Path(workdir)
     work.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -227,13 +232,17 @@ def rearrange(analysis_json: str | Path, workdir: str | Path, arrangement: str =
     progress("rendering", STAGE_PROGRESS["rendering"], "PDF 만들기 (MuseScore)")
     render_pdf(base.with_suffix(".musicxml"), base.with_suffix(".pdf"))
     files = {"musicxml": base.with_suffix(".musicxml"), "midi": base.with_suffix(".mid"), "pdf": base.with_suffix(".pdf")}
+    if chord_sheet:                                # 코드를 바꿨으면 바뀐 분석 파일을 이 작업의 것으로
+        A.save(an, work / "analysis.json")
+        files["analysis"] = work / "analysis.json"
     if summary.get("tab_gp5"):                     # 기타·우쿨렐레 파트가 있으면 그 TAB
         gp5 = Path(summary["tab_gp5"])
         files["gp5"] = gp5
         if render_tab_pdf(gp5, work / "tab.pdf"):
             files["tab_pdf"] = work / "tab.pdf"
     return {"files": {k: str(v) for k, v in files.items()},
-            "summary": {**summary, "arrangement": arrangement, "instrument": instrument, "level": level},
+            "summary": {**summary, "arrangement": arrangement, "instrument": instrument, "level": level,
+                        "chord_sheet": an.get("chord_sheet")},
             "timings": {"arranging": round(t1 - t0, 1), "rendering": round(time.time() - t1, 1)}}
 
 

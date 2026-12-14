@@ -24,6 +24,7 @@ export type StartInput = {
   level: "faithful" | "easy";
   title: string;
   parts: PartSpec[]; // custom 일 때만 쓰임
+  chord_sheet: string[]; // 코드 악보에서 읽은 코드 (연주 순서). 없으면 빈 목록
 };
 
 /** AI 가 끝난 곡을 다른 편성으로 다시 편곡할 때 (rearrange 도구) */
@@ -33,6 +34,7 @@ export type RearrangeInput = {
   instrument: "guitar" | "classical";
   level: "faithful" | "easy";
   parts: PartSpec[];
+  chord_sheet: string[];
 };
 
 export type ChatResponse = { content: AssistantBlock[]; stop_reason: string | null } | { error: string };

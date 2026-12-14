@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,6 +41,7 @@ class Segment:
     length: int        # grid ticks
     root: int          # pitch class 0..11, -1 = no chord
     quality: str       # "maj" / "min" / "N"
+    name: str = ""     # full name from an uploaded chord sheet ("G7", "C/E", "F#m7"), shown instead of label()
 
     @property
     def pcs(self) -> set[int]:
@@ -50,6 +52,8 @@ class Segment:
     def label(self, flats: bool = False) -> str:
         if self.root < 0:
             return "N.C."
+        if self.name:
+            return self.name
         name = (NAMES_FLAT if flats else NAMES_SHARP)[self.root]
         return name + ("m" if self.quality == "min" else "")
 
@@ -240,7 +244,7 @@ def for_grid(stems, grid, tpb: int) -> tuple[list[Segment], Key]:
 
 
 def shifted(segs: list[Segment], off: int) -> list[Segment]:
-    return [Segment(s.tick + off, s.length, s.root, s.quality) for s in segs if s.tick + off >= 0]
+    return [Segment(s.tick + off, s.length, s.root, s.quality, s.name) for s in segs if s.tick + off >= 0]
 
 
 def add_symbols(part, segs: list[Segment], key: Key, tpb: int, end_tick: int) -> int:
@@ -252,7 +256,14 @@ def add_symbols(part, segs: list[Segment], key: Key, tpb: int, end_tick: int) ->
         if s.root < 0 or s.tick >= end_tick:
             continue
         root = (NAMES_FLAT if key.flats else NAMES_SHARP)[s.root].replace("b", "-")
-        cs = harmony.ChordSymbol(root=root, kind="minor" if s.quality == "min" else "major")
+        cs = None
+        if s.name:                                   # chord-sheet name: G7, C/E, F#m7 ...
+            try:
+                cs = harmony.ChordSymbol(_m21_figure(s.name))
+            except Exception:  # noqa: BLE001 — unusual spelling: fall back to the triad
+                cs = None
+        if cs is None:
+            cs = harmony.ChordSymbol(root=root, kind="minor" if s.quality == "min" else "major")
         cs.duration = duration.Duration(0)       # a label, not a sounding chord (else music21 makes a 2nd voice)
         off = s.tick / tpb
         # straight into its bar: inserted at part level, music21 parks it in an extra voice at beat 1
@@ -263,6 +274,125 @@ def add_symbols(part, segs: list[Segment], key: Key, tpb: int, end_tick: int) ->
             part.insert(off, cs)
         n += 1
     return n
+
+
+# ---------- chord sheet (2-3b): chord names typed or read from an uploaded sheet --------------------------------
+_PC = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+_NAME_RE = re.compile(r"^\s*([A-Ga-g])([#♯b♭]?)(.*?)\s*(?:/\s*([A-Ga-g][#♯b♭]?))?\s*$")
+
+
+def parse_name(name: str) -> tuple[int, str, str] | None:
+    """'F#m7' -> (6, 'min', 'F#m7'); 'Bb/D' -> (10, 'maj', 'Bb/D'); None if not a chord name."""
+    m = _NAME_RE.match(name or "")
+    if not m:
+        return None
+    letter, acc, rest, bass = m.groups()
+    pc = _PC[letter.upper()] + (1 if acc in "#♯" and acc else -1 if acc in "b♭" and acc else 0)
+    r = rest.replace(" ", "")
+    if r and not re.match(r"^(maj|M|m|min|-|dim|o|°|aug|\+|sus|add|\d|\(|ø|7|9|11|13|6)", r):
+        return None
+    minor = bool(re.match(r"^(m(?!aj)|min|-|dim|o|°|ø)", r))
+    clean = letter.upper() + acc.replace("♯", "#").replace("♭", "b") + r + (f"/{bass[0].upper()}{bass[1:]}" if bass else "")
+    return pc % 12, "min" if minor else "maj", clean
+
+
+def _m21_figure(name: str) -> str:
+    """music21 spells flats as '-': 'Bb7/Ab' -> 'B-7/A-'."""
+    return re.sub(r"(?<=[A-G])b", "-", name)
+
+
+def _sim(seg: Segment, root: int, quality: str) -> float:
+    if seg.root < 0:
+        return 0.0
+    if seg.root == root and seg.quality == quality:
+        return 1.0
+    other = {(root + s) % 12 for s in QUALITY_STEPS[quality]}
+    shared = len(seg.pcs & other)
+    if seg.root == root:
+        return 0.6
+    return 0.45 if shared >= 2 else 0.0      # relative major/minor, 3rd-related: same two notes
+
+
+def align_sheet(segs: list[Segment], names: list[str]) -> tuple[list[Segment], dict]:
+    """Line a chord sheet (chord names in playing order) up with the chords heard in the audio, and take the
+    sheet's names. Monotonic DP over (audio segment, sheet position): the sheet may start after an intro, end
+    before the song does, skip a heard chord change (extraction split a chord) or hold one sheet chord over a
+    missed change. Unmatched segments keep the audio chord."""
+    sheet = [p for p in (parse_name(n) for n in names) if p]
+    if not sheet or not segs:
+        return segs, {"sheet_chords": len(sheet), "matched": 0}
+    n, m = len(segs), len(sheet)
+    PRE, POST = -1, m            # before the sheet starts / after it ended
+    STAY, NEXT, SKIP, OUT = 0.35, 0.0, 0.9, 0.25   # costs
+    INF = float("inf")
+    states = list(range(-1, m + 1))
+    cost = {s: INF for s in states}
+    back: list[dict] = []
+    def emit(i, s):
+        if s in (PRE, POST):
+            return OUT
+        return 1.0 - _sim(segs[i], sheet[s][0], sheet[s][1])
+    # first segment: before the sheet, or on one of its first chords
+    for s in states:
+        if s == PRE or 0 <= s < 3:
+            cost[s] = emit(0, s) + (0.3 * s if s > 0 else 0)
+    back.append({s: None for s in states})
+    for i in range(1, n):
+        new, bp = {}, {}
+        for s in states:
+            best, arg = INF, None
+            for p in states:
+                if cost[p] == INF:
+                    continue
+                if s == PRE:
+                    step = 0 if p == PRE else None
+                elif s == POST:
+                    step = 0 if p in (POST, m - 1) else None
+                elif p == PRE:
+                    step = NEXT if s == 0 else (SKIP * s if s < 3 else None)
+                elif p == POST:
+                    step = None
+                elif s == p:
+                    step = STAY
+                elif s == p + 1:
+                    step = NEXT
+                elif s == p + 2:
+                    step = SKIP
+                else:
+                    step = None
+                if step is None:
+                    continue
+                c = cost[p] + step
+                if c < best:
+                    best, arg = c, p
+            new[s] = best + emit(i, s) if best < INF else INF
+            bp[s] = arg
+        cost = new
+        back.append(bp)
+    end = min(states, key=lambda s: cost[s] + (0.5 * (m - 1 - s) if 0 <= s < m - 1 else 0))
+    path = [end]
+    for i in range(n - 1, 0, -1):
+        path.append(back[i][path[-1]])
+    path.reverse()
+    out, matched, changed = [], 0, 0
+    for seg, s in zip(segs, path):
+        if s is None or s in (PRE, POST) or seg.root < 0:
+            out.append(seg)
+            continue
+        root, quality, name = sheet[s]
+        matched += 1
+        changed += (root, quality) != (seg.root, seg.quality)
+        out.append(Segment(seg.tick, seg.length, root, quality, name))
+    # merge neighbours that now carry the same sheet chord
+    merged: list[Segment] = []
+    for s in out:
+        if merged and merged[-1].name and merged[-1].name == s.name and merged[-1].tick + merged[-1].length == s.tick:
+            p = merged[-1]
+            merged[-1] = Segment(p.tick, p.length + s.length, p.root, p.quality, p.name)
+        else:
+            merged.append(s)
+    return merged, {"sheet_chords": m, "matched": matched, "changed_from_audio": changed,
+                    "sheet_used": len({s for s in path if s is not None and 0 <= s < m})}
 
 
 def to_json(segs: list[Segment], key: Key, tpb: int) -> list[dict]:

@@ -5,6 +5,7 @@ import JobCard from "./JobCard";
 import { arrangeJob, createTicket, readMediaDuration, uploadJob } from "@/lib/api";
 import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, RearrangeInput, StartInput } from "@/lib/chat";
 import { history, useHistory } from "@/lib/history";
+import { isSheetFile, readSheet, SHEET_ACCEPT, SHEET_MAX_FILES, type SheetAttachment } from "@/lib/sheet";
 import { ARRANGEMENTS, describeParts, site, UPLOAD_LIMITS } from "@/lib/site";
 
 type Props = {
@@ -29,6 +30,7 @@ function fmtSec(s: number) {
 }
 const ATTACH_PREFIX = "[첨부 파일] ";
 const SOURCE_PREFIX = "[편곡할 곡] ";
+const SHEET_PREFIX = "[코드 악보] ";
 const TOOL_NAMES = new Set(["start_transcription", "rearrange"]);
 
 function labelOf(arrangement: StartInput["arrangement"], parts?: StartInput["parts"]): string | undefined {
@@ -52,6 +54,7 @@ export default function Chat({ onQuotaChange, onFirstMessage, source }: Props) {
   const [messages, setMessages] = useState<ApiMessage[]>([]);
   const [runs, setRuns] = useState<Record<string, Run>>({});
   const [file, setFile] = useState<{ file: File; duration: number | null } | null>(null);
+  const [sheets, setSheets] = useState<SheetAttachment[]>([]);
   const [text, setText] = useState("");
   const [thinking, setThinking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -103,7 +106,8 @@ export default function Chat({ onQuotaChange, onFirstMessage, source }: Props) {
       try {
         const { ticket, apiUrl } = await createTicket();
         const parts = input.arrangement === "custom" ? input.parts : undefined;
-        const opts = { arrangement: input.arrangement, instrument: input.instrument, level: input.level, title, parts };
+        const chordSheet = input.chord_sheet?.length ? input.chord_sheet : undefined;
+        const opts = { arrangement: input.arrangement, instrument: input.instrument, level: input.level, title, parts, chordSheet };
         const { job_id, access_key } = await uploadJob(apiUrl, ticket, file.file, opts, (ratio) =>
           setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio, title } })),
         );
@@ -154,6 +158,7 @@ export default function Chat({ onQuotaChange, onFirstMessage, source }: Props) {
           level: input.level,
           parts,
           title: src.title,
+          chord_sheet: input.chord_sheet?.length ? input.chord_sheet : undefined,
         });
         history.add({
           jobId: job_id,
@@ -204,20 +209,43 @@ export default function Chat({ onQuotaChange, onFirstMessage, source }: Props) {
         text: `${ATTACH_PREFIX}${file.file.name} (${fmtBytes(file.file.size)}${file.duration !== null ? `, ${fmtSec(file.duration)}` : ""})`,
       });
     }
+    if (sheets.length) {
+      content.push({ type: "text", text: `${SHEET_PREFIX}${sheets.map((s) => s.name).join(", ")}` });
+      for (const s of sheets) content.push(...s.blocks);
+    }
     if (opts.choice) content.push({ type: "text", text: opts.choice.label });
     else if (typed) content.push({ type: "text", text: typed });
     if (content.length === 0) return;
     setText("");
+    setSheets([]);
     if (messages.length === 0) onFirstMessage?.();
     void ask([...messages, { role: "user", content }]);
+  }
+
+  async function pickMany(list: FileList | File[] | null | undefined) {
+    for (const f of Array.from(list ?? [])) await pick(f);
   }
 
   async function pick(f: File | undefined) {
     setError(null);
     if (!f) return;
     const ext = `.${f.name.split(".").pop()?.toLowerCase() ?? ""}`;
+    if (isSheetFile(f.name)) {
+      if (sheets.length >= SHEET_MAX_FILES) {
+        setError(`코드 악보는 한 번에 ${SHEET_MAX_FILES}장까지 올릴 수 있습니다.`);
+        return;
+      }
+      try {
+        const s = await readSheet(f);
+        setSheets((cur) => [...cur, s].slice(0, SHEET_MAX_FILES));
+        textRef.current?.focus();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "코드 악보를 읽지 못했습니다");
+      }
+      return;
+    }
     if (!(UPLOAD_LIMITS.accept as readonly string[]).includes(ext)) {
-      setError(`지원하지 않는 형식입니다. ${UPLOAD_LIMITS.accept.join(", ")} 파일을 올려 주세요.`);
+      setError(`지원하지 않는 형식입니다. 음원 ${UPLOAD_LIMITS.accept.join(", ")} 또는 코드 악보 ${SHEET_ACCEPT.join(", ")} 파일을 올려 주세요.`);
       return;
     }
     if (f.size > UPLOAD_LIMITS.maxBytes) {
@@ -243,9 +271,28 @@ export default function Chat({ onQuotaChange, onFirstMessage, source }: Props) {
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
-        void pick(e.dataTransfer.files[0]);
+        void pickMany(e.dataTransfer.files);
       }}
     >
+      {(file || sheets.length > 0) && (
+        <div className="flex flex-wrap gap-2 px-4 pt-3">
+          {sheets.map((s, i) => (
+            <span key={i} className="inline-flex max-w-full items-center gap-2 rounded-xl border border-line bg-paper px-3 py-1.5 text-sm">
+              <span aria-hidden>📄</span>
+              <span className="truncate">{s.name}</span>
+              <span className="shrink-0 text-xs text-muted">코드 악보</span>
+              <button
+                type="button"
+                onClick={() => setSheets((cur) => cur.filter((_, j) => j !== i))}
+                aria-label="코드 악보 첨부 취소"
+                className="shrink-0 rounded px-1 text-muted hover:text-foreground"
+              >
+                ✕
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       {file && (
         <div className="px-4 pt-3">
           <span className="inline-flex max-w-full items-center gap-2 rounded-xl border border-line bg-paper px-3 py-1.5 text-sm">
@@ -270,18 +317,19 @@ export default function Chat({ onQuotaChange, onFirstMessage, source }: Props) {
         <input
           ref={inputRef}
           type="file"
-          accept={UPLOAD_LIMITS.accept.join(",")}
+          accept={[...UPLOAD_LIMITS.accept, ...SHEET_ACCEPT].join(",")}
+          multiple
           className="hidden"
           onChange={(e) => {
-            void pick(e.target.files?.[0]);
+            void pickMany(e.target.files);
             e.target.value = "";
           }}
         />
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
-          aria-label="음원·동영상 파일 올리기"
-          title="음원·동영상 파일 올리기 (mp3·wav·m4a·mp4·mov, 10분·50MB 이하)"
+          aria-label="음원·동영상 또는 코드 악보 올리기"
+          title="음원·동영상(mp3·wav·m4a·mp4·mov, 10분·50MB 이하)과 코드 악보(사진·PDF·txt)를 올릴 수 있습니다"
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line text-xl text-muted transition hover:border-accent hover:text-accent-ink"
         >
           +
@@ -307,7 +355,7 @@ export default function Chat({ onQuotaChange, onFirstMessage, source }: Props) {
         <button
           type="button"
           onClick={() => send({ text })}
-          disabled={thinking || (!text.trim() && !file)}
+          disabled={thinking || (!text.trim() && !file && sheets.length === 0)}
           aria-label="보내기"
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-white transition hover:bg-accent-ink disabled:cursor-not-allowed disabled:opacity-30"
         >
@@ -327,7 +375,7 @@ export default function Chat({ onQuotaChange, onFirstMessage, source }: Props) {
           <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-muted">
             {source
               ? "예: 멜로디는 플루트, 반주는 피아노, 베이스는 첼로 — 몇 초면 새 악보가 나옵니다."
-              : "+ 버튼으로 음원·동영상을 올리면, 몇 가지를 여쭤본 뒤 악보로 만들어 드립니다. 총보를 본 뒤 원하는 악기 편성으로 바꿀 수도 있어요."}
+              : "+ 버튼으로 음원·동영상을 올리면, 몇 가지를 여쭤본 뒤 악보로 만들어 드립니다. 코드가 적힌 악보 사진이나 PDF 를 같이 올리면 그 코드로 맞춰 드려요."}
           </p>
         </section>
       ) : (
@@ -345,7 +393,12 @@ export default function Chat({ onQuotaChange, onFirstMessage, source }: Props) {
                         <span aria-hidden>🎼</span>
                         {source?.title ?? b.text.slice(SOURCE_PREFIX.length)}
                       </span>
-                    ) : b.text.startsWith(ATTACH_PREFIX) ? (
+                    ) : b.text.startsWith(SHEET_PREFIX) ? (
+                      <span key={j} className="inline-flex items-center gap-2 rounded-xl border border-line bg-paper px-3 py-1.5 text-sm">
+                        <span aria-hidden>📄</span>
+                        코드 악보 · {b.text.slice(SHEET_PREFIX.length)}
+                      </span>
+                    ) : b.text.startsWith("[코드 악보 내용") ? null : b.text.startsWith(ATTACH_PREFIX) ? (
                       <span key={j} className="inline-flex items-center gap-2 rounded-xl border border-line bg-paper px-3 py-1.5 text-sm">
                         <span aria-hidden>🎵</span>
                         {b.text.slice(ATTACH_PREFIX.length)}

@@ -43,6 +43,13 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보 도우미입�
 - 편성 확인: custom 편성이 정해지면 시작 전에 한 번, 파트 순서대로 한 줄로 요약해 ask_choices 로 확인합니다 (예: question "1st 우쿨렐레 멜로디 · 2nd 기타 화음 선율 · 3rd 기타 반주 · 4th 기타 베이스, 쉬운 버전으로 할까요?", 선택지 "이대로 시작" / "바꿀게요"). 사용자가 이미 같은 내용을 확인했거나 "바로 해줘"라고 했으면 생략합니다. 난이도를 모르면 이 확인 질문의 선택지를 "쉬운 버전으로 시작" / "원곡 충실로 시작" / "바꿀게요"로 합쳐 한 번에 묻습니다.
 - 사용자가 고치면(예: "세컨은 반주로 해줘") 그 부분만 바꿔 다시 한 줄로 확인합니다.
 
+코드 악보 (사용자가 [코드 악보] 로 사진·PDF·글을 첨부한 경우):
+- 악보에 적힌 코드 이름을 연주 순서대로 읽어 chord_sheet 목록으로 만듭니다. 도돌이표, "x2", 1·2번 괄호, D.S./D.C./Coda 가 분명하면 펼쳐서 실제로 치는 순서로 씁니다. 한 마디에 코드가 여러 개면 적힌 순서대로 모두 넣습니다.
+- 코드 이름은 악보 표기 그대로(C, Am7, G/B, F#m7b5, Bb, Dsus4). 가사나 마디 번호는 넣지 않습니다. 읽기 어려운 코드는 추측하지 말고 빼고, 사용자에게 한 문장으로 알립니다.
+- 읽은 뒤 "코드 N개를 읽었어요 (처음: C - G - Am - F …)"처럼 한 문장으로 알려 주고, 원래 흐름대로 변환을 진행합니다. 소리에서 뽑은 코드와 순서를 맞춰 악보 위 코드 이름이 악보 표기대로 바뀐다고 안내합니다.
+- 음원 없이 코드 악보만 왔으면 음원도 같이 올려 달라고 합니다. 이미 변환한 곡에 코드 악보를 올렸으면 rearrange 에 chord_sheet 를 넣어 같은 편성으로 다시 만들 수 있습니다.
+- 이 대화에서 코드 악보를 읽었다면 이후의 start_transcription·rearrange 에도 같은 chord_sheet 를 넣습니다. 코드 악보가 없으면 chord_sheet 는 빈 목록입니다.
+
 지켜야 할 것:
 - 한국어 존댓말, 1~3문장으로 짧게. 목록이나 제목 서식은 쓰지 않습니다.
 - 역할 배정이 애매하면(예: "피아노랑 첼로로") 자연스러운 배정을 제안하는 ask_choices 를 보여 줍니다. 예: 멜로디 첼로 + 반주·베이스 피아노 / 멜로디 피아노 + 베이스 첼로.
@@ -92,6 +99,11 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
         instrument: { type: "string", enum: ["guitar", "classical"], description: "기타 중주의 악기. 그 밖에는 guitar" },
         level: { type: "string", enum: ["faithful", "easy"] },
         title: { type: "string", description: "곡 제목" },
+        chord_sheet: {
+          type: "array",
+          description: "코드 악보를 읽었으면 연주 순서대로 펼친 코드 이름 목록 (예: [\"C\", \"G/B\", \"Am7\", \"F\"]). 없으면 빈 목록",
+          items: { type: "string" },
+        },
         parts: {
           type: "array",
           description: "custom 일 때 역할별 악기 (1~6개). custom 이 아니면 빈 목록",
@@ -106,7 +118,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
           },
         },
       },
-      required: ["arrangement", "instrument", "level", "title", "parts"],
+      required: ["arrangement", "instrument", "level", "title", "parts", "chord_sheet"],
     },
   },
   {
@@ -122,6 +134,11 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
         arrangement: { type: "string", enum: ["score", "duet", "trio", "quartet", "custom"] },
         instrument: { type: "string", enum: ["guitar", "classical"], description: "기타 중주의 악기. 그 밖에는 guitar" },
         level: { type: "string", enum: ["faithful", "easy"] },
+        chord_sheet: {
+          type: "array",
+          description: "코드 악보를 읽었으면 연주 순서대로 펼친 코드 이름 목록 (예: [\"C\", \"G/B\", \"Am7\", \"F\"]). 없으면 빈 목록",
+          items: { type: "string" },
+        },
         parts: {
           type: "array",
           description: "custom 일 때 역할별 악기 (1~6개). custom 이 아니면 빈 목록",
@@ -136,7 +153,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
           },
         },
       },
-      required: ["job_id", "arrangement", "instrument", "level", "parts"],
+      required: ["job_id", "arrangement", "instrument", "level", "parts", "chord_sheet"],
     },
   },
 ];
@@ -182,16 +199,29 @@ export async function POST(req: Request) {
   if (messages.length > MAX_CHAT_MESSAGES) {
     return NextResponse.json({ error: "대화가 길어졌습니다. 새 변환을 눌러 다시 시작해 주세요." }, { status: 413 });
   }
-  if (JSON.stringify(messages).length > 60_000) {
-    return NextResponse.json({ error: "메시지가 너무 깁니다." }, { status: 413 });
+  // 허용하는 블록: 글·도구 호출/결과, 그리고 사용자가 올린 코드 악보(사진 JPEG/PNG/WebP, PDF — base64 만)
+  const blocks = messages.flatMap((m) => m.content as unknown as { type: string; source?: { type?: string; media_type?: string } }[]);
+  const mediaOk = blocks.every((b) =>
+    b.type === "image"
+      ? b.source?.type === "base64" && ["image/jpeg", "image/png", "image/webp"].includes(b.source.media_type ?? "")
+      : b.type === "document"
+        ? b.source?.type === "base64" && b.source.media_type === "application/pdf"
+        : ["text", "tool_use", "tool_result", "thinking", "redacted_thinking"].includes(b.type),
+  );
+  if (!mediaOk) return NextResponse.json({ error: "잘못된 요청입니다." }, { status: 400 });
+  const media = blocks.filter((b) => b.type === "image" || b.type === "document").length;
+  const size = JSON.stringify(messages).length;
+  if (media > 8 || size > (media ? 4_000_000 : 60_000)) {
+    return NextResponse.json({ error: media ? "첨부한 코드 악보가 너무 큽니다. 사진 장수를 줄여 주세요." : "메시지가 너무 깁니다." }, { status: 413 });
   }
 
   client ??= new Anthropic();
   try {
     const res = await client.beta.messages.create({
       model: MODEL,
-      max_tokens: 2048,
-      output_config: { effort: "low" },
+      // 코드 악보를 읽을 때는 꼼꼼히(코드 수백 개가 될 수 있음)
+      max_tokens: media ? 8192 : 2048,
+      output_config: { effort: media ? "medium" : "low" },
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
       cache_control: { type: "ephemeral" },

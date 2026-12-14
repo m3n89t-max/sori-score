@@ -62,7 +62,7 @@ def build(stems: str | Path, raw_gp5: str | Path, tab_dir: str | Path) -> dict:
         "fingering": fing,
         "bass": bass,
         "drums": drums,
-        "chords": [[s.tick, s.length, s.root, s.quality] for s in segs],
+        "chords": [[s.tick, s.length, s.root, s.quality] + ([s.name] if s.name else []) for s in segs],
         "key": [key.tonic, key.mode],
     }
 
@@ -86,9 +86,19 @@ def events(an: dict, name: str, level: str | None = None) -> list[tuple[int, int
     return [(int(t), int(length), [int(p) for p in ps]) for t, length, ps in raw]
 
 
+def apply_sheet(an: dict, names: list[str]) -> dict:
+    """Chord sheet (2-3b): replace the extracted chords with the sheet's, lined up with the audio. In place."""
+    import chords as ch
+    segs, _ = chord_data(an)
+    aligned, stats = ch.align_sheet(segs, names)
+    an["chords"] = [[s.tick, s.length, s.root, s.quality] + ([s.name] if s.name else []) for s in aligned]
+    an["chord_sheet"] = {"names": list(names), **stats}
+    return stats
+
+
 def chord_data(an: dict):
     import chords as ch
-    segs = [ch.Segment(int(t), int(length), int(root), q) for t, length, root, q in an["chords"]]
+    segs = [ch.Segment(int(c[0]), int(c[1]), int(c[2]), c[3], c[4] if len(c) > 4 else "") for c in an["chords"]]
     return segs, ch.Key(int(an["key"][0]), an["key"][1])
 
 

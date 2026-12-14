@@ -191,7 +191,7 @@ def process_job(job_id: str) -> dict:
         work = Path("/tmp") / f"job_{job_id}"
         res = pipeline.run(src, work, st.get("arrangement", "score"), st.get("instrument", "guitar"),
                            st.get("level", "easy"), st.get("title", "소리악보"), device=device, progress=progress,
-                           parts=st.get("parts"))
+                           parts=st.get("parts"), chord_sheet=st.get("chord_sheet"))
         out = job_dir / "out"
         out.mkdir(exist_ok=True)
         files = {}
@@ -230,7 +230,7 @@ def process_arrange(job_id: str) -> dict:
         work = Path("/tmp") / f"arr_{job_id}"
         res = pipeline.rearrange(src_dir / "out" / FILE_NAMES["analysis"], work, st.get("arrangement", "custom"),
                                  st.get("instrument", "guitar"), st.get("level", "easy"), st.get("title", "소리악보"),
-                                 progress=progress, parts=st.get("parts"))
+                                 progress=progress, parts=st.get("parts"), chord_sheet=st.get("chord_sheet"))
         out = JOBS_ROOT / job_id / "out"
         out.mkdir(parents=True, exist_ok=True)
         files = {}
@@ -319,6 +319,19 @@ def api():
         except (ValueError, TypeError) as e:
             raise HTTPException(400, f"편성(parts)이 올바르지 않습니다: {e}") from e
 
+    def check_sheet(value) -> list | None:
+        """코드 악보(2-3b): 연주 순서의 코드 이름 목록 (문자열 JSON 또는 목록). 없으면 None."""
+        if value in (None, "", []):
+            return None
+        import json
+        try:
+            names = json.loads(value) if isinstance(value, str) else value
+        except ValueError as e:
+            raise HTTPException(400, "chord_sheet 는 코드 이름 목록(JSON)이어야 합니다") from e
+        if not isinstance(names, list) or len(names) > 600 or not all(isinstance(n, str) and 0 < len(n) <= 16 for n in names):
+            raise HTTPException(400, "chord_sheet: 코드 이름(16자 이하) 600개까지")
+        return names or None
+
     def probe_duration(path: Path) -> float:
         p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
                            capture_output=True, text=True, timeout=60)
@@ -365,7 +378,7 @@ def api():
     @web.post("/jobs")
     async def create_job(file: UploadFile = File(...), arrangement: str = Form("score"),
                          instrument: str = Form("guitar"), level: str = Form("easy"), title: str | None = Form(None),
-                         parts: str | None = Form(None),
+                         parts: str | None = Form(None), chord_sheet: str | None = Form(None),
                          authorization: str | None = Header(default=None),
                          x_upload_ticket: str | None = Header(default=None)):
         if authorization and is_server(authorization):
@@ -384,6 +397,7 @@ def api():
         if level not in LEVELS:
             raise HTTPException(400, f"level 은 {LEVELS} 중 하나")
         part_list = check_parts(arrangement, parts)
+        sheet = check_sheet(chord_sheet)
         ext = Path(file.filename or "").suffix.lower()
         if ext not in ALLOWED_EXT:
             raise HTTPException(400, f"지원 형식: {', '.join(sorted(ALLOWED_EXT))}")
@@ -412,7 +426,7 @@ def api():
         _set_status(job_id, status="queued", progress=0, message="대기 중", created_at=_now(), duration=duration,
                     size=size, filename=file.filename, title=safe_title(title or file.filename or ""),
                     arrangement=arrangement, instrument=instrument, level=level, access_key=access_key,
-                    parts=part_list, quota_id=ticket_info.get("quota_id"),
+                    parts=part_list, chord_sheet=sheet, quota_id=ticket_info.get("quota_id"),
                     eta_seconds=int(duration * SPEED_RATIO["gpu" if GPU else "cpu"]))
         if ticket_info.get("quota_id"):
             quota_consume(ticket_info["quota_id"])
@@ -471,13 +485,14 @@ def api():
         if arrangement not in ARRANGEMENTS or instrument not in INSTRUMENTS or level not in LEVELS:
             raise HTTPException(400, "arrangement / instrument / level 값이 올바르지 않습니다")
         part_list = check_parts(arrangement, body.get("parts"))
+        sheet = check_sheet(body.get("chord_sheet"))
         new_id = secrets.token_urlsafe(12)
         access = secrets.token_urlsafe(24)
         _set_status(job_id, rearranged=int(st.get("rearranged", 0)) + 1)
         _set_status(new_id, status="queued", progress=0, message="대기 중", created_at=_now(),
                     duration=st.get("duration"), title=safe_title(body.get("title") or st.get("title", "")),
                     arrangement=arrangement, instrument=instrument, level=level, parts=part_list,
-                    access_key=access, source_job=job_id, eta_seconds=15)
+                    chord_sheet=sheet, access_key=access, source_job=job_id, eta_seconds=15)
         call = process_arrange.spawn(new_id)
         _set_status(new_id, call_id=call.object_id)
         return JSONResponse({"job_id": new_id, "access_key": access}, status_code=202)

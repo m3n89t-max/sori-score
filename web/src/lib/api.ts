@@ -33,6 +33,7 @@ export type UploadOptions = {
   title: string;
   request?: string; // 요청 문장 — 지금은 저장만 (3단계에서 Claude API 로 해석)
   parts?: PartSpec[]; // arrangement === "custom" 일 때 역할별 악기
+  chordSheet?: string[]; // 코드 악보에서 읽은 코드 (연주 순서)
 };
 
 export class ApiError extends Error {
@@ -84,6 +85,7 @@ export function uploadJob(
   form.append("level", opts.level);
   form.append("title", opts.title);
   if (opts.parts) form.append("parts", JSON.stringify(opts.parts));
+  if (opts.chordSheet?.length) form.append("chord_sheet", JSON.stringify(opts.chordSheet));
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${apiUrl}/jobs`);
@@ -114,7 +116,7 @@ export async function arrangeJob(
   apiUrl: string,
   jobId: string,
   accessKey: string,
-  body: { arrangement: Arrangement; instrument: Instrument; level: Level; parts?: PartSpec[]; title?: string },
+  body: { arrangement: Arrangement; instrument: Instrument; level: Level; parts?: PartSpec[]; title?: string; chord_sheet?: string[] },
 ): Promise<{ job_id: string; access_key: string }> {
   const res = await fetch(`${apiUrl}/jobs/${jobId}/arrange`, {
     method: "POST",
