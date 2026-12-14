@@ -168,7 +168,11 @@ def main():
     grid = make_grid(str(stems / "guitar.wav"), stems / "beat_grid.json")
     ts = f"{grid.num_beats}/4"
     gtr = guitar_events(a.guitar_gp5, grid.tab_shift)
-    voc = monophonic_events(str(stems / "vocals.wav"), grid, 48, 84, "top", min_amp=0.3)
+    import melody as mel
+    raw, _ = mel.vocal_notes(str(stems / "vocals.wav"))
+    voc = mel.to_line(mel.fix_octaves(raw)[0], grid)
+    k = mel.melody_shift(voc, gtr, 84)
+    voc = mel.apply_shift(voc, k, 84, 55)
     bas = monophonic_events(str(stems / "bass.wav"), grid, 28, 55, "bottom", min_amp=0.45, min_len=2 * GRID)
     drm = drum_events(str(stems / "drums.wav"), grid)
     measure = grid.num_beats * TPB
@@ -206,7 +210,7 @@ def main():
         p.makeAccidentals(inPlace=True, overrideStatus=True, cautionaryNotImmediateRepeat=False)
     score.write("musicxml", fp=str(out.with_suffix(".musicxml")))
     score.write("midi", fp=str(out.with_suffix(".mid")))
-    print({"key": str(ks), "tempo": grid.tempo, "time_signature": ts, "measures": end // measure,
+    print({"key": str(ks), "vocal_octave_shift": k, "tempo": grid.tempo, "time_signature": ts, "measures": end // measure,
            "notes": {"vocal": len(voc), "guitar": sum(len(e[2]) for e in gtr), "bass": len(bas),
                      "drums": sum(len(e[2]) for e in drm)}})
 
