@@ -1,16 +1,29 @@
 """소리악보 변환 서버 — Modal (GPU) 배포 정의.
 
-1-1 단계: 이미지 정의 + 로컬 파일 하나를 끝까지 돌리는 `transcribe_local`.
-          (HTTP API는 1-2 단계에서 이 파일에 추가)
+구성
+- image            : Python 3.11 + ffmpeg + MuseScore 3 + 엔진 의존성 + 모델 가중치(빌드 때 미리 받음)
+- process_job      : GPU 함수. Volume의 입력 파일을 끝까지 처리해 결과 파일을 Volume에 쓴다
+- api              : FastAPI 웹 엔드포인트(CPU). 업로드 → 작업 생성 → 상태 조회 → 결과 내려받기
+- cleanup          : 매일 새벽, 30일 지난 작업 폴더 삭제
+- transcribe_local : `modal run` 으로 로컬 파일 하나를 돌려보는 진입점 (개발용)
 
-    modal run engine/modal_app.py --audio "sample/곡.wav" --arrangement score --level easy
-    → 결과는 ./out/<곡 이름>/ 에 저장
+명령
+    modal run    engine/modal_app.py --audio 곡.mp3 --arrangement score --level easy   # 개발: 결과를 ./out/ 에 저장
+    modal serve  engine/modal_app.py                                                  # 개발: 임시 주소로 API 띄움
+    modal deploy engine/modal_app.py                                                  # 배포: 고정 주소
 
 GPU는 비용이 낮은 T4로 시작한다. 더 빠른 GPU가 필요하면 환경변수 SORI_GPU=A10G 또는 L4.
 Modal에 결제수단이 없으면 GPU를 못 쓰므로 SORI_GPU=cpu 로 돌릴 수 있다 (느리지만 파이프라인 확인용).
-"""
-from __future__ import annotations
 
+인증 (두 층)
+- 서버 토큰  : `Authorization: Bearer <TRANSCRIBE_API_TOKEN>` — Next.js 서버(Route Handler)만 가진다. 모든 요청 허용.
+               modal secret create sori-score TRANSCRIBE_API_TOKEN=<긴 무작위 문자열>
+- 업로드 티켓: 브라우저는 Vercel 의 4.5MB 본문 제한 때문에 파일을 이 서버로 직접 올린다.
+               Next.js 서버가 POST /tickets (서버 토큰, 여기서 사용량 제한 검사) 로 1회용 티켓을 받아 브라우저에 주고,
+               브라우저는 `X-Upload-Ticket` 헤더로 POST /jobs. 응답의 access_key 로 그 작업의 상태·파일만 읽을 수 있다
+               (`X-Access-Key` 헤더 또는 ?key= 쿼리).
+"""
+# 주의: `from __future__ import annotations` 를 쓰지 않는다 — FastAPI 가 중첩 함수 안의 UploadFile 타입을 못 찾아 500 이 난다.
 import os
 from pathlib import Path
 
@@ -19,15 +32,24 @@ import modal
 APP_NAME = "sori-score"
 _gpu_env = os.environ.get("SORI_GPU", "T4")          # 로컬(modal run / deploy 시점)에서만 읽힌다
 GPU = None if _gpu_env.lower() in ("cpu", "none", "") else _gpu_env
-
-
-def _device() -> str:
-    """컨테이너 안에서 실제 GPU 유무로 결정 (모듈 변수는 컨테이너에서 다시 import되며 환경변수가 없다)."""
-    import torch
-    return "cuda" if torch.cuda.is_available() else "cpu"
 ENGINE_DIR = Path(__file__).parent          # engine/ (이 파일이 있는 폴더)
 REMOTE_ENGINE = "/root/engine"
 TIMEOUT = 20 * 60                           # 곡 하나 최대 20분
+
+MAX_BYTES = 50 * 1024 * 1024                # 업로드 제한: 50MB
+MAX_SECONDS = 10 * 60                       # 업로드 제한: 10분
+ALLOWED_EXT = {".mp3", ".wav", ".m4a", ".mp4", ".mov"}
+ARRANGEMENTS = ("score", "duet", "trio", "quartet")
+INSTRUMENTS = ("guitar", "classical")
+LEVELS = ("faithful", "easy")
+RETENTION_DAYS = 30
+TICKET_SECONDS = 15 * 60                    # 업로드 티켓 유효 시간
+# 곡 길이 대비 처리 시간 비율 (예상 시간 계산용). CPU 4코어 실측 1.14, GPU는 추정치 — 실측 후 갱신
+SPEED_RATIO = {"cpu": 1.2, "gpu": 0.4}
+
+FILE_NAMES = {"musicxml": "score.musicxml", "midi": "score.mid", "pdf": "score.pdf", "tab_pdf": "tab.pdf", "gp5": "tab.gp5"}
+FILE_TYPES = {"musicxml": "application/vnd.recordare.musicxml+xml", "midi": "audio/midi", "pdf": "application/pdf",
+              "tab_pdf": "application/pdf", "gp5": "application/octet-stream"}
 
 app = modal.App(APP_NAME)
 
@@ -67,17 +89,293 @@ image = (
     .pip_install_from_requirements(str(ENGINE_DIR / "requirements-gaps.txt"), extra_options="--no-deps")
     .env({"QT_QPA_PLATFORM": "offscreen", "HF_HUB_DISABLE_TELEMETRY": "1", "PYTHONUNBUFFERED": "1"})
     .run_function(_download_weights, gpu=None)
+    .env({"SORI_GPU": _gpu_env})   # 배포 시점의 GPU 설정을 컨테이너에도 전달 (/health 표기, 예상 시간 계산)
     .add_local_dir(str(ENGINE_DIR), remote_path=REMOTE_ENGINE,
                    ignore=["__pycache__", "*.pyc", "weights", "*.wav", "*.mp3"])
 )
 
-# 작업 파일 보관소 (1-2 단계에서 작업 대기열·결과 파일에 사용)
+# 작업 파일(입력·결과)은 Volume, 작업 상태는 Dict
 jobs_volume = modal.Volume.from_name("sori-score-jobs", create_if_missing=True)
-JOBS_ROOT = "/data/jobs"
+status_dict = modal.Dict.from_name("sori-score-status", create_if_missing=True)
+api_secret = modal.Secret.from_name("sori-score")   # TRANSCRIBE_API_TOKEN
+JOBS_ROOT = Path("/data/jobs")
 
 
-# ---------- 변환 함수 -------------------------------------------------------------------------------------------
+def _device() -> str:
+    """컨테이너 안에서 실제 GPU 유무로 결정 (모듈 변수는 컨테이너에서 다시 import되며 환경변수가 없다)."""
+    import torch
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def _now() -> float:
+    import time
+    return time.time()
+
+
+def _set_status(job_id: str, **fields) -> dict:
+    cur = status_dict.get(job_id) or {}
+    cur.update(fields, updated_at=_now())
+    status_dict[job_id] = cur
+    return cur
+
+
+# ---------- 변환 작업 (GPU) -------------------------------------------------------------------------------------
 @app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=TIMEOUT, volumes={"/data": jobs_volume})
+def process_job(job_id: str) -> dict:
+    """Volume의 jobs/<id>/input.* 을 처리해 jobs/<id>/out/ 에 결과를 쓰고 상태를 갱신한다."""
+    import shutil
+    import sys
+    import traceback
+
+    sys.path.insert(0, REMOTE_ENGINE)
+    import pipeline
+
+    jobs_volume.reload()
+    job_dir = JOBS_ROOT / job_id
+    st = status_dict.get(job_id) or {}
+    src = next(job_dir.glob("input.*"), None)
+    if src is None:
+        return _set_status(job_id, status="error", error="입력 파일이 없습니다")
+
+    device = _device()
+    total_est = float(st.get("duration", 240)) * SPEED_RATIO["gpu" if device == "cuda" else "cpu"]
+    started = _now()
+
+    def progress(stage: str, pct: int, msg: str):
+        if stage == "done":   # 파일 목록까지 갖춘 뒤 아래에서 한 번에 done 으로 바꾼다 (중간 상태 노출 방지)
+            return
+        remaining = max(0.0, total_est * (1 - pct / 100))
+        _set_status(job_id, status=stage, progress=pct, message=msg, eta_seconds=int(remaining), device=device)
+
+    try:
+        work = Path("/tmp") / f"job_{job_id}"
+        res = pipeline.run(src, work, st.get("arrangement", "score"), st.get("instrument", "guitar"),
+                           st.get("level", "easy"), st.get("title", "소리악보"), device=device, progress=progress)
+        out = job_dir / "out"
+        out.mkdir(exist_ok=True)
+        files = {}
+        for key, path in res["files"].items():
+            dst = out / FILE_NAMES[key]
+            shutil.copy(path, dst)
+            files[key] = dst.name
+        jobs_volume.commit()
+        shutil.rmtree(work, ignore_errors=True)
+        return _set_status(job_id, status="done", progress=100, message="완료", eta_seconds=0, files=files,
+                           summary=res["summary"], timings=res["timings"], seconds=round(_now() - started, 1))
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        return _set_status(job_id, status="error", error=str(e)[-1500:], seconds=round(_now() - started, 1))
+
+
+# ---------- HTTP API -------------------------------------------------------------------------------------------
+@app.function(image=image, cpu=1.0, memory=2048, timeout=300, volumes={"/data": jobs_volume}, secrets=[api_secret],
+              min_containers=0)
+@modal.concurrent(max_inputs=20)
+@modal.asgi_app()
+def api():
+    import re
+    import secrets
+    import shutil
+    import subprocess
+    import tempfile
+
+    from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
+    from fastapi.middleware.cors import CORSMiddleware
+    from fastapi.responses import FileResponse, JSONResponse
+
+    web = FastAPI(title="소리악보 변환 API", version="0.2")
+    # 브라우저가 파일을 직접 올리므로 CORS 허용. 배포 후 ALLOWED_ORIGINS 에 사이트 주소를 넣어 좁힌다.
+    origins = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
+    web.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"],
+                       allow_headers=["Authorization", "X-Upload-Ticket", "X-Access-Key", "Content-Type"])
+    token_expected = os.environ.get("TRANSCRIBE_API_TOKEN", "")
+
+    def is_server(authorization: str | None) -> bool:
+        if not token_expected:
+            raise HTTPException(503, "서버에 TRANSCRIBE_API_TOKEN 이 설정되지 않았습니다")
+        return bool(authorization and authorization.startswith("Bearer ")
+                    and secrets.compare_digest(authorization[7:], token_expected))
+
+    def auth(authorization: str | None = Header(default=None)):
+        """서버 토큰만 허용 (티켓 발급 등 관리 요청)."""
+        if not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(401, "Authorization: Bearer <token> 이 필요합니다")
+        if not is_server(authorization):
+            raise HTTPException(403, "토큰이 올바르지 않습니다")
+
+    def consume_ticket(ticket: str) -> dict:
+        info = status_dict.pop(f"ticket:{ticket}", None)
+        if not info or _now() - info.get("created_at", 0) > TICKET_SECONDS:
+            raise HTTPException(403, "업로드 티켓이 없거나 만료되었습니다. 다시 시도해 주세요")
+        return info
+
+    def job_auth(job_id: str, authorization: str | None, x_access_key: str | None, key: str | None) -> dict:
+        """서버 토큰이거나, 그 작업의 access_key 를 가진 요청만 상태·파일을 읽는다."""
+        st = status_dict.get(job_id)
+        if st is None:
+            raise HTTPException(404, "작업을 찾을 수 없습니다")
+        if authorization and is_server(authorization):
+            return st
+        provided = x_access_key or key or ""
+        if not provided or not secrets.compare_digest(provided, st.get("access_key", "")):
+            raise HTTPException(403, "이 작업을 볼 권한이 없습니다")
+        return st
+
+    def probe_duration(path: Path) -> float:
+        p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                           capture_output=True, text=True, timeout=60)
+        try:
+            return float(p.stdout.strip())
+        except ValueError:
+            raise HTTPException(400, "음원·동영상 파일을 읽을 수 없습니다") from None
+
+    def safe_title(name: str) -> str:
+        stem = Path(name).stem
+        stem = re.sub(r"[\\/:*?\"<>|\x00-\x1f]", " ", stem).strip()
+        return stem[:80] or "소리악보"
+
+    def queue_position(job_id: str) -> int:
+        """내 앞에 대기 중인 작업 수 (아직 처리 시작 전인 작업만)."""
+        me = status_dict.get(job_id) or {}
+        n = 0
+        for other_id, s in status_dict.items():
+            if other_id != job_id and s.get("status") == "queued" and s.get("created_at", 0) < me.get("created_at", 0):
+                n += 1
+        return n
+
+    @web.get("/health")
+    def health():
+        return {"ok": True, "gpu": GPU or "cpu"}
+
+    @web.post("/tickets", dependencies=[Depends(auth)])
+    def create_ticket(quota_id: str | None = None):
+        """브라우저 직접 업로드용 1회용 티켓. 사용량 제한은 이걸 호출하는 Next.js 서버가 검사한다."""
+        ticket = secrets.token_urlsafe(24)
+        status_dict[f"ticket:{ticket}"] = {"created_at": _now(), "quota_id": quota_id}
+        return {"ticket": ticket, "expires_in": TICKET_SECONDS}
+
+    @web.post("/jobs")
+    async def create_job(file: UploadFile = File(...), arrangement: str = Form("score"),
+                         instrument: str = Form("guitar"), level: str = Form("easy"), title: str | None = Form(None),
+                         authorization: str | None = Header(default=None),
+                         x_upload_ticket: str | None = Header(default=None)):
+        if authorization and is_server(authorization):
+            ticket_info = {}
+        elif x_upload_ticket:
+            ticket_info = consume_ticket(x_upload_ticket)
+        else:
+            raise HTTPException(401, "Authorization: Bearer <token> 또는 X-Upload-Ticket 이 필요합니다")
+        if arrangement not in ARRANGEMENTS:
+            raise HTTPException(400, f"arrangement 는 {ARRANGEMENTS} 중 하나")
+        if instrument not in INSTRUMENTS:
+            raise HTTPException(400, f"instrument 는 {INSTRUMENTS} 중 하나")
+        if level not in LEVELS:
+            raise HTTPException(400, f"level 은 {LEVELS} 중 하나")
+        ext = Path(file.filename or "").suffix.lower()
+        if ext not in ALLOWED_EXT:
+            raise HTTPException(400, f"지원 형식: {', '.join(sorted(ALLOWED_EXT))}")
+
+        # 50MB 제한: 스트리밍으로 받으며 넘으면 바로 중단
+        tmp = Path(tempfile.mkdtemp()) / f"input{ext}"
+        size = 0
+        with tmp.open("wb") as f:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_BYTES:
+                    raise HTTPException(400, "파일은 50MB 이하만 올릴 수 있습니다")
+                f.write(chunk)
+        duration = probe_duration(tmp)
+        if duration > MAX_SECONDS:
+            raise HTTPException(400, f"10분 이하 음원만 올릴 수 있습니다 (지금 {int(duration // 60)}분 {int(duration % 60)}초)")
+
+        job_id = secrets.token_urlsafe(12)
+        access_key = secrets.token_urlsafe(24)
+        job_dir = JOBS_ROOT / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(tmp), job_dir / f"input{ext}")   # /tmp → Volume 은 장치가 달라 rename 불가
+        shutil.rmtree(tmp.parent, ignore_errors=True)
+        jobs_volume.commit()
+
+        _set_status(job_id, status="queued", progress=0, message="대기 중", created_at=_now(), duration=duration,
+                    size=size, filename=file.filename, title=safe_title(title or file.filename or ""),
+                    arrangement=arrangement, instrument=instrument, level=level, access_key=access_key,
+                    quota_id=ticket_info.get("quota_id"),
+                    eta_seconds=int(duration * SPEED_RATIO["gpu" if GPU else "cpu"]))
+        call = process_job.spawn(job_id)
+        _set_status(job_id, call_id=call.object_id)
+        return JSONResponse({"job_id": job_id, "access_key": access_key}, status_code=202)
+
+    @web.get("/jobs/{job_id}")
+    def get_job(job_id: str, authorization: str | None = Header(default=None),
+                x_access_key: str | None = Header(default=None), key: str | None = Query(default=None)):
+        st = job_auth(job_id, authorization, x_access_key, key)
+        public = {k: st.get(k) for k in ("status", "progress", "message", "eta_seconds", "error", "title", "arrangement",
+                                          "instrument", "level", "duration", "files", "summary", "timings", "seconds",
+                                          "created_at", "updated_at")}
+        public["job_id"] = job_id
+        if st.get("status") == "queued":
+            public["queue_position"] = queue_position(job_id)
+        return public
+
+    @web.post("/jobs/{job_id}/retry")
+    def retry_job(job_id: str, authorization: str | None = Header(default=None),
+                  x_access_key: str | None = Header(default=None), key: str | None = Query(default=None)):
+        """실패한 작업을 같은 입력 파일로 다시 돌린다 (입력은 Volume 에 남아 있다)."""
+        st = job_auth(job_id, authorization, x_access_key, key)
+        if st.get("status") not in ("error", "done"):
+            raise HTTPException(409, "아직 처리 중인 작업입니다")
+        _set_status(job_id, status="queued", progress=0, message="대기 중", error=None, files=None, summary=None,
+                    eta_seconds=int(float(st.get("duration", 240)) * SPEED_RATIO["gpu" if GPU else "cpu"]))
+        call = process_job.spawn(job_id)
+        _set_status(job_id, call_id=call.object_id)
+        return {"job_id": job_id, "status": "queued"}
+
+    @web.get("/jobs/{job_id}/files/{name}")
+    def get_file(job_id: str, name: str, authorization: str | None = Header(default=None),
+                 x_access_key: str | None = Header(default=None), key: str | None = Query(default=None)):
+        st = job_auth(job_id, authorization, x_access_key, key)
+        if name not in FILE_NAMES:
+            raise HTTPException(404, f"name 은 {tuple(FILE_NAMES)} 중 하나")
+        if st.get("status") != "done" or name not in (st.get("files") or {}):
+            raise HTTPException(409, "아직 결과가 없습니다")
+        jobs_volume.reload()
+        path = JOBS_ROOT / job_id / "out" / FILE_NAMES[name]
+        if not path.exists():
+            raise HTTPException(410, "결과 파일이 삭제되었습니다 (30일 보관)")
+        suffix = {"tab_pdf": "_tab.pdf"}.get(name, Path(FILE_NAMES[name]).suffix)
+        download_name = f"{st.get('title', '소리악보')}_{st.get('arrangement')}_{st.get('level')}{suffix}"
+        return FileResponse(str(path), media_type=FILE_TYPES[name], filename=download_name)
+
+    return web
+
+
+# ---------- 30일 지난 작업 정리 --------------------------------------------------------------------------------
+@app.function(image=image, volumes={"/data": jobs_volume}, schedule=modal.Cron("0 18 * * *"), timeout=600)  # 매일 03:00 KST
+def cleanup():
+    import shutil
+    import time
+
+    jobs_volume.reload()
+    cutoff = time.time() - RETENTION_DAYS * 86400
+    removed = 0
+    for job_dir in JOBS_ROOT.glob("*"):
+        st = status_dict.get(job_dir.name) or {}
+        created = st.get("created_at") or job_dir.stat().st_mtime
+        if created < cutoff:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            status_dict.pop(job_dir.name, None)
+            removed += 1
+    jobs_volume.commit()
+    # 안 쓰고 만료된 업로드 티켓도 정리
+    stale = [k for k, v in status_dict.items() if k.startswith("ticket:") and time.time() - v.get("created_at", 0) > TICKET_SECONDS]
+    for k in stale:
+        status_dict.pop(k, None)
+    print(f"[cleanup] removed {removed} jobs older than {RETENTION_DAYS} days, {len(stale)} stale tickets")
+    return removed
+
+
+# ---------- 개발용: 로컬 파일 하나 돌려보기 ----------------------------------------------------------------------
+@app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=TIMEOUT)
 def transcribe(audio: bytes, filename: str, arrangement: str = "score", instrument: str = "guitar",
                level: str = "easy", title: str | None = None) -> dict:
     """파일 바이트를 받아 끝까지 처리하고 결과 파일을 바이트로 돌려준다 (modal run 용)."""
@@ -99,7 +397,7 @@ def transcribe(audio: bytes, filename: str, arrangement: str = "score", instrume
 @app.local_entrypoint()
 def transcribe_local(audio: str, arrangement: str = "score", instrument: str = "guitar", level: str = "easy",
                      out: str = "out"):
-    """로컬 음원 하나를 Modal GPU에서 돌리고 결과를 ./out/<곡 이름>/ 에 저장."""
+    """로컬 음원 하나를 Modal에서 돌리고 결과를 ./out/<곡 이름>/ 에 저장."""
     import json
     import time
 
