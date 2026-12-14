@@ -31,6 +31,8 @@ export const metadata: Metadata = {
   twitter: { card: "summary_large_image", title, description: site.description, images: ["/og.png"] },
   robots: { index: true, follow: true },
   icons: { icon: "/favicon.ico" },
+  // 구글은 DNS TXT 레코드로 소유 확인됨. 네이버 서치어드바이저는 메타 태그로 확인.
+  verification: { other: { "naver-site-verification": "0b24e73998217dca37a4cf07d2f26887c3fc88f1" } },
 };
 
 /** 구조화 데이터 — 검색엔진이 "무료 웹 앱"으로 이해하도록 */

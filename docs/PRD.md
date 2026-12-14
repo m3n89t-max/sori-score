@@ -132,7 +132,7 @@ Claude API는 음을 듣는 일이 아니라 **판단과 편곡**을 맡습니�
   - [x] Open Graph 이미지 (카톡·SNS 공유 미리보기)
   - [x] sitemap.xml, robots.txt
   - [x] 소개 페이지에 실제 문장 콘텐츠 (사용법, 지원 악기·형식, 자주 묻는 질문)
-  - [ ] 구글 서치 콘솔 + 네이버 서치어드바이저에 사이트 등록·사이트맵 제출
+  - [ ] 구글 서치 콘솔 + 네이버 서치어드바이저에 사이트 등록·사이트맵 제출 (구글 완료: DNS TXT 확인·사이트맵 성공 2026-12-14 / 네이버: 메타 태그 배포됨, 소유확인 대기)
   - [x] 구조화 데이터(JSON-LD, WebApplication)
 - **배포 주소**: https://soriscore.com (www는 308로 넘김, Vercel 도메인 구입·자동 갱신, 2026-12-14) — 기존 https://sori-score-sooty.vercel.app 도 동작
 - **도메인**: soriscore.com — Vercel Domains 에서 구입 후 프로젝트에 연결 (NEXT_PUBLIC_SITE_URL 은 이미 https://soriscore.com)
