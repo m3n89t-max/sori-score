@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import JobCard from "./JobCard";
 import { arrangeJob, attachJob, createTicket, editJob, fetchParts, readMediaDuration, refundTicket, uploadJob, uploadJobFromLink, type ScoreEdit } from "@/lib/api";
-import { refreshProfile } from "@/lib/auth";
+import { providersLabel, refreshProfile } from "@/lib/auth";
 import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, EditInput, ReadInput, RearrangeInput, StartInput, Viewing } from "@/lib/chat";
 import { describeBars, type PartsJson } from "@/lib/score-text";
 import { history, useHistory } from "@/lib/history";
@@ -185,7 +185,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
         result = {
           content:
             plan === "preview"
-              ? `변환을 시작했습니다 (작업 ${job_id}). 비회원 맛보기라 결과는 악보 앞부분만 보입니다 — 회원가입(구글·카카오)하면 2곡을 전체 악보·재생·내려받기로 쓸 수 있다고 한 줄로 알려 주세요.`
+              ? `변환을 시작했습니다 (작업 ${job_id}). 비회원 맛보기라 결과는 악보 앞부분만 보입니다 — 회원가입(${providersLabel})하면 2곡을 전체 악보·재생·내려받기로 쓸 수 있다고 한 줄로 알려 주세요.`
               : sheetMain || file?.score
                 ? `악보를 읽어 편곡을 시작했습니다 (작업 ${job_id}, 악보 ${sheetMain ? sheetFiles.length + "장" : "파일"}). 사진 악보는 1~2분, 악보 파일은 몇 초 뒤 오른쪽 패널에 결과가 나옵니다. 읽기 오류가 있으면 "3마디 둘째 음을 솔로"처럼 말해 고칠 수 있다고 안내하세요.`
                 : `변환을 시작했습니다 (작업 ${job_id}). 진행 상황은 화면 카드에 표시됩니다.`

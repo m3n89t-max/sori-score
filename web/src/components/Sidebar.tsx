@@ -126,6 +126,14 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onDeleted, onClo
         <a href="/about" className="text-muted hover:text-accent-ink">
           소개 · 사용법 · 자주 묻는 질문
         </a>
+        <div className="mt-1 flex gap-3 text-muted">
+          <a href="/privacy" className="hover:text-accent-ink">
+            개인정보처리방침
+          </a>
+          <a href="/terms" className="hover:text-accent-ink">
+            이용약관
+          </a>
+        </div>
       </div>
       <AccountBox />
     </aside>

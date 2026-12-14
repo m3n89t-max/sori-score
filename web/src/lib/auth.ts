@@ -12,6 +12,9 @@ import { useSyncExternalStore } from "react";
 const URL_ = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
 const KEY = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "";
 export const authEnabled = Boolean(URL_ && KEY);
+/** 카카오 로그인 — 카카오 앱(비즈 앱 이메일 동의)과 Supabase Kakao 설정을 마친 뒤 NEXT_PUBLIC_KAKAO_LOGIN=1 로 켠다 */
+export const kakaoEnabled = process.env.NEXT_PUBLIC_KAKAO_LOGIN === "1";
+export const providersLabel = kakaoEnabled ? "구글·카카오" : "구글";
 
 export type Profile = {
   email: string | null;

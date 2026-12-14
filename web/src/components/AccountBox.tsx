@@ -1,6 +1,6 @@
 "use client";
 
-import { authEnabled, signIn, signOut, useAuth } from "@/lib/auth";
+import { authEnabled, kakaoEnabled, signIn, signOut, useAuth } from "@/lib/auth";
 
 /** 사이드바 아래 회원 영역: 비회원이면 구글·카카오 가입 버튼, 회원이면 남은 곡 수 */
 export default function AccountBox() {
@@ -51,9 +51,11 @@ export function LoginButtons({ compact = false }: { compact?: boolean }) {
   const cls = `flex w-full items-center justify-center gap-2 rounded-lg px-3 ${compact ? "py-1.5" : "py-2"} text-sm font-medium transition`;
   return (
     <div className="space-y-1.5">
-      <button onClick={() => void signIn("kakao")} className={`${cls} bg-[#FEE500] text-[#191919] hover:brightness-95`}>
-        카카오로 시작하기
-      </button>
+      {kakaoEnabled && (
+        <button onClick={() => void signIn("kakao")} className={`${cls} bg-[#FEE500] text-[#191919] hover:brightness-95`}>
+          카카오로 시작하기
+        </button>
+      )}
       <button onClick={() => void signIn("google")} className={`${cls} border border-line bg-white text-foreground hover:bg-line/40`}>
         구글로 시작하기
       </button>

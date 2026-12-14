@@ -10,6 +10,15 @@ export const site = {
   locale: "ko_KR",
 } as const;
 
+/** 개인정보처리방침·이용약관(/privacy, /terms)에 쓰는 운영자 정보 */
+export const operator = {
+  name: "와바컴", // 개인사업자
+  representative: "문인성",
+  businessNumber: "", // 사업자등록번호 — 유료화 때 사이트 아래 사업자 정보에 표시
+  email: "m3n89t@gmail.com",
+  effectiveDate: "2026년 12월 15일",
+} as const;
+
 /** 편성·난이도 선택지 (API 의 arrangement / instrument / level 값과 1:1) */
 export const ARRANGEMENTS = [
   { value: "score", label: "총보", hint: "보컬·기타·베이스·드럼을 한 악보에" },
