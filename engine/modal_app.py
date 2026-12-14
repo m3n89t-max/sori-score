@@ -44,6 +44,8 @@ INSTRUMENTS = ("guitar", "classical")
 LEVELS = ("faithful", "easy")
 RETENTION_DAYS = 30
 TICKET_SECONDS = 15 * 60                    # 업로드 티켓 유효 시간
+DAILY_LIMIT_DEFAULT = 3                     # 로그인 없는 사용자 하루 변환 횟수 (secret 의 DAILY_LIMIT 로 바꿀 수 있음)
+KST_OFFSET = 9 * 3600                       # 하루 기준: 한국 시간 자정
 # 곡 길이 대비 처리 시간 비율 (예상 시간 계산용). CPU 4코어 실측 1.14, GPU는 추정치 — 실측 후 갱신
 SPEED_RATIO = {"cpu": 1.2, "gpu": 0.4}
 
@@ -117,6 +119,35 @@ def _set_status(job_id: str, **fields) -> dict:
     cur.update(fields, updated_at=_now())
     status_dict[job_id] = cur
     return cur
+
+
+# ---------- 하루 사용량 (quota_id = Next.js 서버가 만든 익명 ID 또는 로그인 사용자 ID) -------------------------
+def _kst_day() -> str:
+    import datetime as dt
+    return (dt.datetime.utcfromtimestamp(_now() + KST_OFFSET)).strftime("%Y-%m-%d")
+
+
+def _daily_limit() -> int:
+    try:
+        return int(os.environ.get("DAILY_LIMIT", DAILY_LIMIT_DEFAULT))
+    except ValueError:
+        return DAILY_LIMIT_DEFAULT
+
+
+def quota_state(quota_id: str) -> dict:
+    key = f"quota:{quota_id}:{_kst_day()}"
+    used = int(status_dict.get(key) or 0)
+    limit = _daily_limit()
+    import calendar
+    import datetime as dt
+    tomorrow = dt.datetime.utcfromtimestamp(_now() + KST_OFFSET).date() + dt.timedelta(days=1)
+    resets_at = calendar.timegm(tomorrow.timetuple()) - KST_OFFSET   # 다음 KST 자정 (UTC epoch)
+    return {"used": used, "limit": limit, "remaining": max(0, limit - used), "resets_at": resets_at, "day": _kst_day()}
+
+
+def quota_consume(quota_id: str) -> None:
+    key = f"quota:{quota_id}:{_kst_day()}"
+    status_dict[key] = int(status_dict.get(key) or 0) + 1
 
 
 # ---------- 변환 작업 (GPU) -------------------------------------------------------------------------------------
@@ -247,12 +278,20 @@ def api():
     def health():
         return {"ok": True, "gpu": GPU or "cpu"}
 
+    @web.get("/quota/{quota_id}", dependencies=[Depends(auth)])
+    def get_quota(quota_id: str):
+        return quota_state(quota_id)
+
     @web.post("/tickets", dependencies=[Depends(auth)])
-    def create_ticket(quota_id: str | None = None):
-        """브라우저 직접 업로드용 1회용 티켓. 사용량 제한은 이걸 호출하는 Next.js 서버가 검사한다."""
+    def create_ticket(quota_id: str | None = Query(default=None)):
+        """브라우저 직접 업로드용 1회용 티켓. quota_id 가 있으면 하루 사용량을 검사한다 (차감은 작업 생성 때)."""
+        quota = quota_state(quota_id) if quota_id else None
+        if quota and quota["remaining"] <= 0:
+            raise HTTPException(429, f"오늘 사용량({quota['limit']}회)을 모두 썼습니다. 내일 다시 시도해 주세요",
+                                headers={"X-Quota-Resets-At": str(quota["resets_at"])})
         ticket = secrets.token_urlsafe(24)
         status_dict[f"ticket:{ticket}"] = {"created_at": _now(), "quota_id": quota_id}
-        return {"ticket": ticket, "expires_in": TICKET_SECONDS}
+        return {"ticket": ticket, "expires_in": TICKET_SECONDS, "quota": quota}
 
     @web.post("/jobs")
     async def create_job(file: UploadFile = File(...), arrangement: str = Form("score"),
@@ -263,6 +302,9 @@ def api():
             ticket_info = {}
         elif x_upload_ticket:
             ticket_info = consume_ticket(x_upload_ticket)
+            qid = ticket_info.get("quota_id")
+            if qid and quota_state(qid)["remaining"] <= 0:   # 티켓을 여러 장 받아 두고 쓰는 경우
+                raise HTTPException(429, "오늘 사용량을 모두 썼습니다. 내일 다시 시도해 주세요")
         else:
             raise HTTPException(401, "Authorization: Bearer <token> 또는 X-Upload-Ticket 이 필요합니다")
         if arrangement not in ARRANGEMENTS:
@@ -301,9 +343,12 @@ def api():
                     arrangement=arrangement, instrument=instrument, level=level, access_key=access_key,
                     quota_id=ticket_info.get("quota_id"),
                     eta_seconds=int(duration * SPEED_RATIO["gpu" if GPU else "cpu"]))
+        if ticket_info.get("quota_id"):
+            quota_consume(ticket_info["quota_id"])
         call = process_job.spawn(job_id)
         _set_status(job_id, call_id=call.object_id)
-        return JSONResponse({"job_id": job_id, "access_key": access_key}, status_code=202)
+        quota = quota_state(ticket_info["quota_id"]) if ticket_info.get("quota_id") else None
+        return JSONResponse({"job_id": job_id, "access_key": access_key, "quota": quota}, status_code=202)
 
     @web.get("/jobs/{job_id}")
     def get_job(job_id: str, authorization: str | None = Header(default=None),
@@ -366,11 +411,14 @@ def cleanup():
             status_dict.pop(job_dir.name, None)
             removed += 1
     jobs_volume.commit()
-    # 안 쓰고 만료된 업로드 티켓도 정리
-    stale = [k for k, v in status_dict.items() if k.startswith("ticket:") and time.time() - v.get("created_at", 0) > TICKET_SECONDS]
+    # 안 쓰고 만료된 업로드 티켓, 지난 날짜의 사용량 카운터도 정리
+    today = _kst_day()
+    stale = [k for k, v in status_dict.items()
+             if (k.startswith("ticket:") and time.time() - v.get("created_at", 0) > TICKET_SECONDS)
+             or (k.startswith("quota:") and not k.endswith(today))]
     for k in stale:
         status_dict.pop(k, None)
-    print(f"[cleanup] removed {removed} jobs older than {RETENTION_DAYS} days, {len(stale)} stale tickets")
+    print(f"[cleanup] removed {removed} jobs older than {RETENTION_DAYS} days, {len(stale)} stale tickets/quotas")
     return removed
 
 

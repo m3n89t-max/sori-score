@@ -50,10 +50,19 @@ async function readError(res: Response, fallback: string): Promise<string> {
   }
 }
 
-/** 1) Next.js 서버에서 업로드 티켓을 받는다 (여기서 사용량 제한이 걸린다). */
-export async function createTicket(): Promise<{ ticket: string; apiUrl: string }> {
+export type Quota = { used: number; limit: number; remaining: number; resets_at: number | null };
+
+/** 1) Next.js 서버에서 업로드 티켓을 받는다 (여기서 사용량 제한이 걸린다 — 초과면 429). */
+export async function createTicket(): Promise<{ ticket: string; apiUrl: string; quota: Quota | null }> {
   const res = await fetch("/api/tickets", { method: "POST" });
   if (!res.ok) throw new ApiError(await readError(res, "티켓을 받지 못했습니다"), res.status);
+  return res.json();
+}
+
+/** 오늘 남은 사용량 */
+export async function getQuota(): Promise<Quota> {
+  const res = await fetch("/api/quota", { cache: "no-store" });
+  if (!res.ok) throw new ApiError("사용량을 읽지 못했습니다", res.status);
   return res.json();
 }
 
@@ -64,7 +73,7 @@ export function uploadJob(
   file: File,
   opts: UploadOptions,
   onProgress?: (ratio: number) => void,
-): Promise<{ job_id: string; access_key: string }> {
+): Promise<{ job_id: string; access_key: string; quota: Quota | null }> {
   const form = new FormData();
   form.append("file", file, file.name);
   form.append("arrangement", opts.arrangement);

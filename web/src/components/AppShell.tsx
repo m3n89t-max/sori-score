@@ -1,27 +1,40 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Sidebar from "./Sidebar";
+import { getQuota, type Quota } from "@/lib/api";
 import { site } from "@/lib/site";
 
 type Props = {
   activeJobId?: string | null;
   onNew: () => void;
   onSelect: (jobId: string) => void;
-  quotaLeft?: number;
+  /** 바뀔 때마다 사용량을 다시 읽는다 (변환을 시작한 뒤 등) */
+  quotaVersion?: number;
   children: React.ReactNode;
 };
 
 /** 왼쪽 사이드바 + 가운데 대화창. 768px 미만에서는 사이드바가 햄버거 메뉴(드로어)로 바뀐다. */
-export default function AppShell({ activeJobId, onNew, onSelect, quotaLeft, children }: Props) {
+export default function AppShell({ activeJobId, onNew, onSelect, quotaVersion = 0, children }: Props) {
   const [open, setOpen] = useState(false);
+  const [quota, setQuota] = useState<Quota | null>(null);
   const close = () => setOpen(false);
+
+  useEffect(() => {
+    let alive = true;
+    getQuota()
+      .then((q) => alive && setQuota(q))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [quotaVersion]);
 
   return (
     <div className="flex h-full">
       {/* 데스크톱 사이드바 */}
       <div className="hidden md:block">
-        <Sidebar activeJobId={activeJobId} onNew={onNew} onSelect={onSelect} quotaLeft={quotaLeft} />
+        <Sidebar activeJobId={activeJobId} onNew={onNew} onSelect={onSelect} quota={quota} />
       </div>
 
       {/* 모바일 드로어 */}
@@ -31,7 +44,7 @@ export default function AppShell({ activeJobId, onNew, onSelect, quotaLeft, chil
           <div className="absolute inset-y-0 left-0 shadow-xl">
             <Sidebar
               activeJobId={activeJobId}
-              quotaLeft={quotaLeft}
+              quota={quota}
               onNew={() => {
                 onNew();
                 close();

@@ -24,6 +24,7 @@ export default function Home() {
   }, [items, chosen]);
   const activeJobId = chosen ?? null;
   const setActiveJobId = (id: string | null) => setChosen(id);
+  const [quotaVersion, setQuotaVersion] = useState(0);
 
   async function start(file: File, opts: UploadOptions) {
     const tempId = `upload-${Date.now()}`;
@@ -46,13 +47,14 @@ export default function Home() {
       setActiveJobId(job_id);
     } finally {
       setUploading(null);
+      setQuotaVersion((v) => v + 1); // 성공·실패(429 포함) 모두 사이드바 사용량 갱신
     }
   }
 
   const active = activeJobId ? items.find((h) => h.jobId === activeJobId) : null;
 
   return (
-    <AppShell activeJobId={activeJobId} onNew={() => setActiveJobId(null)} onSelect={setActiveJobId}>
+    <AppShell activeJobId={activeJobId} onNew={() => setActiveJobId(null)} onSelect={setActiveJobId} quotaVersion={quotaVersion}>
       <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 py-8 md:py-12">
         <div className="flex-1 space-y-4">
           {!active && !uploading && (

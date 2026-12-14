@@ -3,12 +3,14 @@
 import { ARRANGEMENTS, DAILY_FREE_QUOTA, site } from "@/lib/site";
 import { useHistory } from "@/lib/history";
 
+import type { Quota } from "@/lib/api";
+
 type Props = {
   activeJobId?: string | null;
   onNew: () => void;
   onSelect: (jobId: string) => void;
   onClose?: () => void; // 모바일 드로어 닫기
-  quotaLeft?: number;
+  quota?: Quota | null;
 };
 
 function formatDate(iso: string) {
@@ -16,9 +18,11 @@ function formatDate(iso: string) {
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-export default function Sidebar({ activeJobId, onNew, onSelect, onClose, quotaLeft = DAILY_FREE_QUOTA }: Props) {
+export default function Sidebar({ activeJobId, onNew, onSelect, onClose, quota }: Props) {
   const items = useHistory();
   const label = (v: string) => ARRANGEMENTS.find((a) => a.value === v)?.label ?? v;
+  const limit = quota?.limit ?? DAILY_FREE_QUOTA;
+  const remaining = quota?.remaining ?? limit;
 
   return (
     <aside className="flex h-full w-72 flex-col border-r border-line bg-paper">
@@ -79,11 +83,11 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onClose, quotaLe
       <div className="border-t border-line px-4 py-3 text-xs text-muted">
         <div className="flex items-center justify-between">
           <span>오늘 남은 사용량</span>
-          <span className="font-medium text-foreground">
-            {quotaLeft}회 / {DAILY_FREE_QUOTA}회
+          <span className={`font-medium ${remaining === 0 ? "text-red-600" : "text-foreground"}`}>
+            {remaining}회 / {limit}회
           </span>
         </div>
-        <div className="mt-1">로그인 없이 사용 중 · 결과 파일은 30일 뒤 삭제</div>
+        <div className="mt-1">{remaining === 0 ? "내일 자정(한국 시간)에 다시 채워집니다" : "로그인 없이 사용 중 · 결과 파일은 30일 뒤 삭제"}</div>
       </div>
     </aside>
   );
