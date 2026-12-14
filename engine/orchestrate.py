@@ -1,0 +1,403 @@
+"""Free instrumentation (2-3): any instrument for any role, arranged from analysis.json and the chord progression.
+
+A request is a list of roles, each with an instrument, e.g.
+    [{"role": "melody", "instrument": "guitar"}, {"role": "accomp", "instrument": "piano"},
+     {"role": "bass", "instrument": "cello"}]
+
+roles
+    melody   the vocal melody, moved by octaves into the instrument's range
+    harmony  a second voice a third to a sixth under the melody, on chord tones
+    accomp   the accompaniment, rewritten from the chord progression in the instrument's idiom
+             (piano: voice-led chords, guitar/ukulele: the transcribed strums made playable,
+              single-line instruments: a sustained chord tone that moves as little as possible)
+    bass     easy: chord roots on strong beats / faithful: the transcribed bass line, snapped to the chords
+
+Every part is written at sounding pitch and converted to written pitch at the end, so transposing instruments
+(clarinet and trumpet in Bb, alto sax in Eb, horn in F ...) come out right. A piano with two roles is one grand staff.
+
+    python engine/orchestrate.py --analysis analysis.json --parts '[{"role":"melody","instrument":"flute"}, ...]' --out out/score
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from music21 import clef, instrument as m21i, layout, metadata, stream, tempo as m21tempo
+
+import analysis as A
+import chords as ch
+import ensemble
+import fretted
+from score import GRID, TPB, build_part, drop_empty_voices
+
+ROLES = ("melody", "harmony", "accomp", "bass")
+ROLE_KO = {"melody": "멜로디", "harmony": "화음 선율", "accomp": "반주", "bass": "베이스"}
+MAX_PARTS = 6
+
+
+@dataclass(frozen=True)
+class Inst:
+    ko: str
+    make: type
+    clef: type
+    lo: int              # sounding range (MIDI)
+    hi: int
+    poly: bool = False   # can play chords
+    family: str = "mono"  # mono | piano | guitar | ukulele
+
+
+def _classical():
+    return ensemble._classical()
+
+
+CATALOG: dict[str, Inst] = {
+    "piano": Inst("피아노", m21i.Piano, clef.TrebleClef, 28, 96, True, "piano"),
+    "guitar": Inst("기타", m21i.AcousticGuitar, clef.Treble8vbClef, 40, 83, True, "guitar"),
+    "classical": Inst("클래식기타", _classical, clef.Treble8vbClef, 40, 83, True, "guitar"),
+    "ukulele": Inst("우쿨렐레", m21i.Ukulele, clef.TrebleClef, 60, 81, True, "ukulele"),
+    "violin": Inst("바이올린", m21i.Violin, clef.TrebleClef, 55, 93),
+    "viola": Inst("비올라", m21i.Viola, clef.AltoClef, 48, 81),
+    "cello": Inst("첼로", m21i.Violoncello, clef.BassClef, 36, 72),
+    "contrabass": Inst("콘트라베이스", m21i.Contrabass, clef.Bass8vbClef, 28, 55),
+    "bass_guitar": Inst("베이스기타", m21i.ElectricBass, clef.Bass8vbClef, 28, 60),
+    "flute": Inst("플루트", m21i.Flute, clef.TrebleClef, 60, 93),
+    "oboe": Inst("오보에", m21i.Oboe, clef.TrebleClef, 58, 88),
+    "clarinet": Inst("클라리넷", m21i.Clarinet, clef.TrebleClef, 50, 86),
+    "alto_sax": Inst("알토색소폰", m21i.AltoSaxophone, clef.TrebleClef, 49, 80),
+    "tenor_sax": Inst("테너색소폰", m21i.TenorSaxophone, clef.TrebleClef, 44, 75),
+    "trumpet": Inst("트럼펫", m21i.Trumpet, clef.TrebleClef, 54, 82),
+    "horn": Inst("호른", m21i.Horn, clef.TrebleClef, 41, 77),
+    "trombone": Inst("트롬본", m21i.Trombone, clef.BassClef, 40, 72),
+    "bassoon": Inst("바순", m21i.Bassoon, clef.BassClef, 34, 72),
+}
+EASY_TRIM = 4   # easy: stay this many semitones under the top of the range
+
+
+# ---------- small helpers ------------------------------------------------------------------------------------
+def fold(p: int, lo: int, hi: int) -> int:
+    while p > hi and p - 12 >= lo:
+        p -= 12
+    while p < lo and p + 12 <= hi:
+        p += 12
+    return p
+
+
+def fit_line(events, lo: int, hi: int, target: float = 0.5):
+    """Move a whole line by octaves so most notes fit (centred at `target` of the range), then fold the rest."""
+    if not events:
+        return events, 0
+    mid = lo + target * (hi - lo)
+    best = None
+    for k in range(-48, 49, 12):
+        inside = sum(lo <= ps[0] + k <= hi for _, _, ps in events)
+        center = abs(sum(ps[0] + k for _, _, ps in events) / len(events) - mid)
+        cand = (inside, -center, k)
+        best = cand if best is None or cand > best else best
+    k = best[2]
+    return [(t, length, [fold(ps[0] + k, lo, hi)]) for t, length, ps in events], k
+
+
+def _strong_ticks(seg: ch.Segment, beats_per_bar: int, step_beats: int):
+    """Segment start plus every `step_beats` boundary inside it (bar-aligned)."""
+    step = step_beats * TPB
+    ts = [seg.tick]
+    t = (seg.tick // step + 1) * step
+    while t < seg.tick + seg.length:
+        ts.append(t)
+        t += step
+    return ts
+
+
+def _split(seg: ch.Segment, step_beats: int, beats_per_bar: int):
+    ts = _strong_ticks(seg, beats_per_bar, step_beats)
+    ends = ts[1:] + [seg.tick + seg.length]
+    return list(zip(ts, (b - a for a, b in zip(ts, ends))))
+
+
+def _voicing(pcs: set[int], root: int, lo: int, hi: int, prev: list[int] | None, size: int = 3) -> list[int]:
+    """Closed chord voicing in [lo, hi] nearest to the previous one (smooth voice leading)."""
+    cands = []
+    for base in range(lo, hi + 1):
+        if base % 12 not in pcs:
+            continue
+        v = [base]
+        p = base
+        while len(v) < size:
+            p += 1
+            while p % 12 not in pcs:
+                p += 1
+            v.append(p)
+        if v[-1] <= hi:
+            cands.append(v)
+    if not cands:
+        return [fold(root + 48, lo, hi)]
+    if not prev:
+        mid = (lo + hi) / 2
+        return min(cands, key=lambda v: abs(sum(v) / len(v) - mid))
+    return min(cands, key=lambda v: sum(abs(a - b) for a, b in zip(v, prev)))
+
+
+# ---------- role content (sounding pitch) --------------------------------------------------------------------
+def _upper(inst: Inst) -> tuple[int, int]:
+    """Range for a melody / harmony voice (piano: the right hand)."""
+    return (60, 88) if inst.family == "piano" else (inst.lo, inst.hi)
+
+
+def melody_part(line, inst: Inst, level: str):
+    lo, hi = _upper(inst)
+    return fit_line(line, lo, hi - (EASY_TRIM if level == "easy" else 0), target=0.6)[0]
+
+
+def harmony_part(line, segs, scale, inst: Inst, level: str):
+    out = []
+    for t, length, ps in line:
+        top = ps[0]
+        seg = ch.at(segs, t)
+        tones = [top - d for d in range(3, 10) if seg and (top - d) % 12 in seg.pcs]
+        if not tones:
+            tones = [top - d for d in (3, 4) if (top - d) % 12 in scale] or [top - 4]
+        out.append((t, length, [max(tones)]))
+    lo, hi = _upper(inst)
+    return fit_line(out, lo, hi - (EASY_TRIM if level == "easy" else 0), target=0.5)[0]
+
+
+def bass_part(an, segs, scale, inst: Inst, level: str, beats_per_bar: int):
+    lo = max(inst.lo, 28)
+    hi = min(inst.hi, lo + 24)
+    transcribed = A.events(an, "bass")
+    bars = max(1, (max((s.tick + s.length for s in segs), default=0)) // (beats_per_bar * TPB))
+    if level == "faithful" and len(transcribed) >= bars:
+        line, _ = ch.snap_line(transcribed, segs, scale, max_len=2 * GRID)
+        return [(t, length, [fold(ps[0], lo, hi)]) for t, length, ps in line]
+    step = 2 if beats_per_bar == 4 else beats_per_bar
+    out = []
+    for seg in segs:
+        if seg.root < 0:
+            continue
+        for t, length in _split(seg, step, beats_per_bar):
+            out.append((t, length, [fold(seg.root + 36, lo, hi)]))
+    return out
+
+
+def accomp_part(an, segs, line, inst: Inst, level: str, beats_per_bar: int, has_bass: bool, lo=None, hi=None):
+    lo = inst.lo if lo is None else lo
+    hi = inst.hi if hi is None else hi
+    if inst.family == "guitar":
+        gtr = A.events(an, "guitar", level)
+        gtr, _ = ch.clean_chords(gtr, segs, ch.Key(*an["key"]).scale)
+        accomp, _, _ = ensemble.arrange(gtr, line, 3 if has_bass else 2, level, None)
+        return accomp
+    out, prev = [], None
+    if inst.family in ("piano", "ukulele"):
+        step = (2 if level == "easy" else 1) if beats_per_bar == 4 else (beats_per_bar if level == "easy" else 1)
+        vlo, vhi = (max(lo, 53), min(hi, 76)) if inst.family == "piano" else (lo, min(hi, 76))
+        size = 3 if inst.family == "piano" else 4
+        for seg in segs:
+            if seg.root < 0:
+                continue
+            for t, length in _split(seg, step, beats_per_bar):
+                shape = fretted.shape_pitches(seg.root, seg.quality) if inst.family == "ukulele" else None
+                v = shape or _voicing(seg.pcs, seg.root, vlo, vhi, prev, size)
+                prev = v
+                out.append((t, length, v))
+        return out
+    # single-line instrument: one sustained chord tone per chord, moving as little as possible
+    span_lo, span_hi = lo + (hi - lo) // 4, lo + 3 * (hi - lo) // 4
+    for seg in segs:
+        if seg.root < 0:
+            continue
+        cands = [p for p in range(span_lo, span_hi + 1) if p % 12 in seg.pcs]
+        if not cands:
+            continue
+        p = min(cands, key=lambda q: abs(q - prev)) if prev is not None else cands[len(cands) // 2]
+        prev = p
+        out.append((seg.tick, seg.length, [p]))
+    return out
+
+
+def _merge(*streams):
+    """Union of event streams into one (piano staff): same tick -> one chord."""
+    by_tick: dict[int, tuple[int, set[int]]] = {}
+    for evs in streams:
+        for t, length, ps in evs:
+            cur = by_tick.get(t)
+            by_tick[t] = (min(cur[0], length) if cur else length, (cur[1] if cur else set()) | set(ps))
+    return [(t, length, sorted(ps)) for t, (length, ps) in sorted(by_tick.items())]
+
+
+# ---------- the score --------------------------------------------------------------------------------------
+def validate(parts: list[dict]) -> list[dict]:
+    if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_PARTS:
+        raise ValueError(f"파트는 1~{MAX_PARTS}개여야 합니다")
+    out = []
+    for p in parts:
+        role, inst = p.get("role"), p.get("instrument")
+        if role not in ROLES:
+            raise ValueError(f"role 은 {ROLES} 중 하나 (받은 값: {role})")
+        if inst not in CATALOG:
+            raise ValueError(f"instrument 는 {tuple(CATALOG)} 중 하나 (받은 값: {inst})")
+        out.append({"role": role, "instrument": inst})
+    if not any(p["role"] in ("melody", "accomp") for p in out):
+        raise ValueError("멜로디나 반주 중 하나는 있어야 합니다")
+    return out
+
+
+def describe(parts: list[dict]) -> str:
+    return ", ".join(f"{ROLE_KO[p['role']]} {CATALOG[p['instrument']].ko}" for p in parts)
+
+
+def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악보") -> dict:
+    """Write <out>.musicxml and <out>.mid for the requested instrumentation and return a summary."""
+    parts = validate(parts)
+    if level not in ("easy", "faithful"):
+        raise ValueError("level 은 easy / faithful")
+    grid = A.GridInfo(an["grid"])
+    bpb = grid.num_beats
+    segs, key = A.chord_data(an)
+    scale = key.scale
+    melody = A.events(an, "melody")
+    melody, _ = ch.snap_line(melody, segs, scale, max_len=2 * GRID)
+    has_bass = any(p["role"] == "bass" for p in parts)
+
+    # 1) content per requested (role, instrument), sounding pitch
+    content: list[tuple[dict, list]] = []
+    mel_ref = melody
+    for p in parts:
+        inst = CATALOG[p["instrument"]]
+        if p["role"] == "melody":
+            ev = melody_part(melody, inst, level)
+            mel_ref = ev
+        elif p["role"] == "harmony":
+            ev = harmony_part(melody, segs, scale, inst, level)
+        elif p["role"] == "bass":
+            ev = bass_part(an, segs, scale, inst, level, bpb)
+        else:
+            ev = None  # accompaniment needs the melody's final octave (guitar keeps under it)
+        content.append((p, ev))
+    for i, (p, ev) in enumerate(content):
+        if ev is None:
+            inst = CATALOG[p["instrument"]]
+            content[i] = (p, accomp_part(an, segs, mel_ref, inst, level, bpb, has_bass))
+
+    # 2) whole-bar offset so the music starts in bar 1
+    measure = bpb * TPB
+    allev = [e for _, ev in content for e in ev]
+    if not allev:
+        raise ValueError("만들 음표가 없습니다")
+    off = -(min(e[0] for e in allev) // measure) * measure
+    content = [(p, [(t + off, length, ps) for t, length, ps in ev]) for p, ev in content]
+    end = (max(e[0] + e[1] for e in allev) + off) // measure * measure + measure
+    segs = ch.shifted(segs, off)
+
+    # 3) music21 parts; piano roles share one grand staff
+    ts = f"{bpb}/4"
+    counts: dict[str, int] = {}
+    for p in parts:
+        counts[p["instrument"]] = counts.get(p["instrument"], 0) + 1
+    piano_roles = [(p, ev) for p, ev in content if p["instrument"] == "piano"]
+    m21parts, groups, seen = [], [], set()
+    numbered: dict[str, int] = {}
+    for p, ev in content:
+        name_inst = p["instrument"]
+        inst = CATALOG[name_inst]
+        if name_inst == "piano":
+            if "piano" in seen:
+                continue
+            seen.add("piano")
+            upper = [e for q, e in piano_roles if q["role"] in ("melody", "harmony")]
+            accs = [e for q, e in piano_roles if q["role"] == "accomp"]
+            lows = [e for q, e in piano_roles if q["role"] == "bass"]
+            if upper:
+                rh = _merge(*upper)
+                if accs and not lows:   # melody + accompaniment: chords move to the left hand
+                    lows = [[(t, length, [fold(x, 43, 60) for x in ps]) for t, length, ps in a] for a in accs]
+                elif accs:              # melody + accompaniment + bass: thin chords under the melody
+                    rh = _merge(rh, *[[(t, length, [x for x in ps if x < 67][-2:]) for t, length, ps in a] for a in accs])
+            else:
+                rh = _merge(*accs) if accs else []
+                if accs and not lows:   # accompaniment only: chord roots in the left hand
+                    lows = [[(seg.tick + off, seg.length, [fold(seg.root + 36, 36, 52)])
+                             for seg in A.chord_data(an)[0] if seg.root >= 0]]
+            lh = _merge(*lows) if lows else []
+            label = "피아노 (" + "·".join(ROLE_KO[q["role"]] for q, _ in piano_roles) + ")"
+            ps_r = build_part(label, inst.make(), rh, clef.TrebleClef(), ts, end, part_cls=stream.PartStaff)
+            ps_l = build_part(label, inst.make(), lh, clef.BassClef(), ts, end, part_cls=stream.PartStaff)
+            m21parts += [ps_r, ps_l]
+            groups.append(layout.StaffGroup([ps_r, ps_l], name="피아노", abbreviation="Pno.", symbol="brace",
+                                            barTogether=True))
+            continue
+        numbered[name_inst] = numbered.get(name_inst, 0) + 1
+        num = f" {numbered[name_inst]}" if counts[name_inst] > 1 else ""
+        label = f"{inst.ko}{num} ({ROLE_KO[p['role']]})"
+        m21parts.append(build_part(label, inst.make(), ev, inst.clef(), ts, end))
+
+    m21parts[0].insert(0, m21tempo.MetronomeMark(number=grid.tempo))
+
+    score = stream.Score()
+    md = metadata.Metadata(title=title)
+    md.composer = f"소리악보 자동 편곡 · {describe(parts)} · {'쉬운 버전' if level == 'easy' else '원곡 충실'}"
+    score.insert(0, md)
+    for p in m21parts:
+        score.insert(0, p)
+    for g in groups:
+        score.insert(0, g)
+    from music21 import key as m21key
+    ks = m21key.Key(ch.NAMES_SHARP[key.tonic], key.mode)
+    for p in score.parts:
+        if not any(isinstance(c, clef.PercussionClef) for c in p.getElementsByClass(clef.Clef)):
+            p.insert(0, m21key.KeySignature(ks.sharps))
+    score = score.makeNotation()
+    n_symbols = ch.add_symbols(score.parts[0], segs, key, TPB, end)   # after bars exist: into each bar
+    out = Path(out)
+    drop_empty_voices(score)
+    score.write("midi", fp=str(out.with_suffix(".mid")))         # MIDI at sounding pitch
+    score.atSoundingPitch = True                                   # everything above was built at sounding pitch
+    for p in score.parts:
+        p.atSoundingPitch = True
+    written = score.toWrittenPitch(inPlace=False)                  # Bb / Eb / F instruments
+    drop_empty_voices(written)
+    for n in written.recurse().notes:              # drop leftover naturals, then spell accidentals per bar again
+        for pt in n.pitches:
+            if pt.accidental is not None and pt.accidental.name == "natural":
+                pt.accidental = None
+    for p in written.parts:
+        kss = list(p.recurse().getElementsByClass(m21key.KeySignature))
+        for m in p.getElementsByClass(stream.Measure):
+            m.makeAccidentals(inPlace=True, overrideStatus=True, cautionaryNotImmediateRepeat=False,
+                              useKeySignature=kss[0] if kss else True)
+    written.write("musicxml", fp=str(out.with_suffix(".musicxml")))
+    # TAB for guitar / ukulele parts (ukulele: chord diagrams on the accompaniment)
+    tab_tracks = []
+    for p, ev in content:
+        if p["instrument"] in fretted.TUNINGS and ev:
+            name = f"{fretted.EN[p['instrument']]} - {p['role'].capitalize()}"   # GP5 text is single-byte
+            diagrams = p["instrument"] == "ukulele" and (p["role"] == "accomp" or not any(
+                q["instrument"] == "ukulele" and q["role"] == "accomp" for q in parts))
+            tab_tracks.append((name, p["instrument"], fretted.fret_events(ev, level, fretted.TUNINGS[p["instrument"]]),
+                               diagrams))
+    tab_path = None
+    if tab_tracks:
+        tab_path = out.with_name(out.name + "_tab.gp5")
+        fretted.write_gp5(tab_tracks, segs, key, grid.tempo, bpb, TPB, end, title, tab_path)
+    return {"arrangement": "custom", "parts": parts, "tab_gp5": str(tab_path) if tab_path else None, "description": describe(parts), "key": str(key),
+            "tempo": grid.tempo, "time_signature": ts, "measures": end // measure, "chord_symbols": n_symbols,
+            "chords": ch.to_json(segs, key, TPB),
+            "notes": {f"{ROLE_KO[p['role']]} {CATALOG[p['instrument']].ko}": sum(len(e[2]) for e in ev)
+                      for p, ev in content}}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--analysis", required=True)
+    ap.add_argument("--parts", required=True, help='JSON: [{"role":"melody","instrument":"flute"}, ...]')
+    ap.add_argument("--level", choices=("easy", "faithful"), default="easy")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--title", default="소리악보")
+    a = ap.parse_args()
+    print(json.dumps(build(A.load(a.analysis), json.loads(a.parts), a.level, a.out, a.title), ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

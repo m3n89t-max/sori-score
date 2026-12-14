@@ -4,6 +4,7 @@
  * 그래야 tool_use / tool_result 와 thinking 블록이 바뀌지 않고 다음 요청에 다시 들어간다.
  */
 import type Anthropic from "@anthropic-ai/sdk";
+import type { PartSpec } from "./site";
 
 /** 이 사이트에서 쓰는 대화 메시지: user / assistant 만, content 는 항상 블록 배열 */
 export type ApiBlock = Anthropic.Beta.BetaContentBlockParam;
@@ -18,10 +19,20 @@ export type ChoicesInput = {
 
 /** AI 가 변환을 시작할 때 (start_transcription 도구) — API 의 업로드 옵션과 1:1 */
 export type StartInput = {
-  arrangement: "score" | "duet" | "trio" | "quartet";
+  arrangement: "score" | "duet" | "trio" | "quartet" | "custom";
   instrument: "guitar" | "classical";
   level: "faithful" | "easy";
   title: string;
+  parts: PartSpec[]; // custom 일 때만 쓰임
+};
+
+/** AI 가 끝난 곡을 다른 편성으로 다시 편곡할 때 (rearrange 도구) */
+export type RearrangeInput = {
+  job_id: string;
+  arrangement: "score" | "duet" | "trio" | "quartet" | "custom";
+  instrument: "guitar" | "classical";
+  level: "faithful" | "easy";
+  parts: PartSpec[];
 };
 
 export type ChatResponse = { content: AssistantBlock[]; stop_reason: string | null } | { error: string };

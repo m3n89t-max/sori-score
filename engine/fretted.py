@@ -1,0 +1,190 @@
+"""TAB for the fretted parts of a free instrumentation (guitar, classical guitar, ukulele) -> one Guitar Pro file.
+
+Ukulele: standard re-entrant tuning G4 C4 E4 A4 (string 1 = A4 ... string 4 = G4), and every chord change carries the
+common ukulele chord shape (C = 0003, Am = 2000, F = 2010, G = 0232 ...) so MuseScore draws the chord diagram.
+Each note or chord gets the string/fret with the least hand movement (same search as fingering.py).
+MuseScore 3 turns the .gp5 into the TAB PDF exactly like the guitar TAB of the transcription.
+"""
+from __future__ import annotations
+
+import guitarpro as gp
+from guitarpro import models as gm
+
+import chords as ch
+from fingering import MODES, beat_candidates
+
+
+def fold(p: int, lo: int, hi: int) -> int:
+    while p > hi:
+        p -= 12
+    while p < lo:
+        p += 12
+    return p
+
+UKULELE = [69, 64, 60, 67]          # string 1..4: A4 E4 C4 G4
+GUITAR = [64, 59, 55, 50, 45, 40]   # string 1..6: E4 B3 G3 D3 A2 E2
+TUNINGS = {"ukulele": UKULELE, "guitar": GUITAR, "classical": GUITAR}
+GM_PROGRAM = {"ukulele": 24, "guitar": 25, "classical": 24}   # GM has no ukulele: nylon guitar
+MAX_FRET = {"easy": 7, "faithful": 12}
+EN = {"ukulele": "Ukulele", "guitar": "Guitar", "classical": "Classical Guitar"}
+
+# Common shapes, written G C E A (string 4 -> 1) like ukulele chord charts. None = muted.
+SHAPES: dict[tuple[int, str], tuple[int, int, int, int]] = {
+    (0, "maj"): (0, 0, 0, 3), (0, "min"): (0, 3, 3, 3),
+    (1, "maj"): (1, 1, 1, 4), (1, "min"): (1, 1, 0, 4),
+    (2, "maj"): (2, 2, 2, 0), (2, "min"): (2, 2, 1, 0),
+    (3, "maj"): (0, 3, 3, 1), (3, "min"): (3, 3, 2, 1),
+    (4, "maj"): (1, 4, 0, 2), (4, "min"): (0, 4, 3, 2),
+    (5, "maj"): (2, 0, 1, 0), (5, "min"): (1, 0, 1, 3),
+    (6, "maj"): (3, 1, 2, 1), (6, "min"): (2, 1, 2, 0),
+    (7, "maj"): (0, 2, 3, 2), (7, "min"): (0, 2, 3, 1),
+    (8, "maj"): (5, 3, 4, 3), (8, "min"): (1, 3, 4, 2),
+    (9, "maj"): (2, 1, 0, 0), (9, "min"): (2, 0, 0, 0),
+    (10, "maj"): (3, 2, 1, 1), (10, "min"): (3, 1, 1, 1),
+    (11, "maj"): (4, 3, 2, 2), (11, "min"): (4, 2, 2, 2),
+}
+
+# 16th grid -> Guitar Pro durations (longest first): (sixteenths, value, dotted)
+_DURS = [(16, 1, False), (12, 2, True), (8, 2, False), (6, 4, True), (4, 4, False), (3, 8, True), (2, 8, False), (1, 16, False)]
+
+
+def shape_frets(shape) -> list[tuple[int, int]]:
+    """(string, fret) list, string 1 first, for a G-C-E-A ordered shape."""
+    g, c, e, a = shape
+    return [(1, a), (2, e), (3, c), (4, g)]
+
+
+def shape_pitches(root: int, quality: str) -> list[int] | None:
+    """Sounding pitches of the common ukulele shape for a chord (low to high), or None."""
+    shape = SHAPES.get((root, quality))
+    if shape is None:
+        return None
+    return sorted(UKULELE[s - 1] + f for s, f in shape_frets(shape))
+
+
+_BY_PITCHES = {tuple(sorted(UKULELE[s - 1] + f for s, f in shape_frets(sh))): shape_frets(sh) for sh in SHAPES.values()}
+
+
+def fret_events(events, level: str, tuning=UKULELE):
+    """events (tick, length, [pitches]) -> (tick, length, [(string, fret)]) with little hand movement."""
+    cfg = dict(MODES[level], max_fret=MAX_FRET[level], max_notes=len(tuning))
+    low, high = min(tuning), max(tuning) + cfg["max_fret"]
+    out, prev = [], None
+    for t, length, ps in events:
+        if tuning == UKULELE and tuple(sorted(ps)) in _BY_PITCHES:     # a standard chord shape: keep its fingering
+            out.append((t, length, _BY_PITCHES[tuple(sorted(ps))]))
+            continue
+        ps = sorted({fold(p, low, high) for p in ps}, reverse=True)[: len(tuning)]
+        cands = beat_candidates(ps, tuning, cfg)
+        while not cands and len(ps) > 1:          # thin the chord from the middle, keep top (melody) and bottom
+            ps.pop(len(ps) // 2 if len(ps) > 2 else -1)
+            cands = beat_candidates(ps, tuning, cfg)
+        if not cands:
+            continue
+        def move(c):
+            if prev is None or c.pos is None:
+                return 0
+            return abs(c.pos - prev)
+        best = min(cands, key=lambda c: c.cost + 0.8 * move(c) + (3 if move(c) > 4 else 0))
+        if best.pos is not None:
+            prev = best.pos
+        out.append((t, length, list(best.frets)))
+    return out
+
+
+def _pieces(start16: int, n16: int, bar16: int):
+    """Split a duration into notatable pieces that do not cross the bar line."""
+    while n16 > 0:
+        room = bar16 - start16 % bar16
+        take = min(n16, room)
+        for d, value, dotted in _DURS:
+            if d <= take and (start16 % d == 0 or d < 4):
+                yield start16, d, value, dotted
+                start16 += d
+                n16 -= d
+                break
+
+
+def _chord_effect(beat, seg: ch.Segment, key: ch.Key):
+    shape = SHAPES.get((seg.root, seg.quality))
+    if shape is None:
+        return
+    c = gm.Chord(length=6)
+    c.name = seg.label(key.flats)
+    frets = [f for f in shape if f]
+    c.firstFret = 1 if not frets or max(frets) <= 4 else min(frets)
+    c.strings = [shape[3], shape[2], shape[1], shape[0], -1, -1]   # string 1..6 (ukulele uses 1..4)
+    c.show = True
+    c.newFormat = True
+    beat.effect.chord = c
+
+
+def write_gp5(tracks: list[tuple[str, str, list, bool]], segs, key: ch.Key, tempo: int, beats_per_bar: int, tpb: int,
+              end_tick: int, title: str, path) -> None:
+    """tracks: [(name, instrument, fretted events, show chord diagrams)] -> .gp5"""
+    g16 = tpb // 4
+    bar16 = beats_per_bar * 4
+    n_bars = max(1, -(-end_tick // (bar16 * g16)))
+    song = gm.Song()
+    song.title = title
+    song.tempo = int(round(tempo))
+    song.tracks = []
+    for i, (name, inst, _, _) in enumerate(tracks, start=1):
+        tr = gm.Track(song, number=i, name=name, fretCount=15 if inst == "ukulele" else 20)
+        tr.strings = [gm.GuitarString(n, v) for n, v in enumerate(TUNINGS[inst], start=1)]
+        tr.channel.instrument = GM_PROGRAM[inst]
+        tr.channel.channel = i - 1
+        tr.channel.effectChannel = i - 1
+        tr.measures = []
+        song.tracks.append(tr)
+    song.measureHeaders = []
+    for b in range(n_bars):
+        song.newMeasure()
+        h = song.measureHeaders[-1]
+        h.number = b + 1
+        h.timeSignature.numerator = beats_per_bar
+        h.timeSignature.denominator.value = 4
+
+    chord_segs = sorted((s for s in segs if s.root >= 0), key=lambda s: s.tick)
+    for tr, (_, _, events, diagrams) in zip(song.tracks, tracks):
+        nxt_seg = 0
+        # one slot per 16th: (string,fret) list starting there, or None
+        timeline: list[tuple[int, int, list]] = []
+        evs = sorted(((t // g16, max(1, length // g16), fr) for t, length, fr in events), key=lambda e: e[0])
+        for i, (s16, n16, fr) in enumerate(evs):
+            nxt = evs[i + 1][0] if i + 1 < len(evs) else n_bars * bar16
+            n16 = min(n16, nxt - s16)
+            if n16 > 0 and s16 < n_bars * bar16:
+                timeline.append((s16, n16, fr))
+        cursor = 0
+        items: list[tuple[int, int, list | None]] = []
+        for s16, n16, fr in timeline:
+            if s16 > cursor:
+                items.append((cursor, s16 - cursor, None))
+            items.append((s16, n16, fr))
+            cursor = s16 + n16
+        if cursor < n_bars * bar16:
+            items.append((cursor, n_bars * bar16 - cursor, None))
+        for s16, n16, fr in items:
+            first = True
+            for p16, d, value, dotted in _pieces(s16, n16, bar16):
+                measure = tr.measures[p16 // bar16]
+                voice = measure.voices[0]
+                beat = gm.Beat(voice)
+                beat.duration = gm.Duration(value=value, isDotted=dotted)
+                if fr is None:
+                    beat.status = gm.BeatStatus.rest
+                else:
+                    beat.status = gm.BeatStatus.normal
+                    kind = gm.NoteType.normal if first else gm.NoteType.tie
+                    beat.notes = [gm.Note(beat, value=f, velocity=95, string=s, type=kind) for s, f in fr]
+                if diagrams and fr is not None and first:   # diagram on the first chord played in each chord
+                    due = None
+                    while nxt_seg < len(chord_segs) and chord_segs[nxt_seg].tick // g16 <= p16:
+                        due = chord_segs[nxt_seg]
+                        nxt_seg += 1
+                    if due is not None and p16 < (due.tick + due.length) // g16:
+                        _chord_effect(beat, due, key)
+                voice.beats.append(beat)
+                first = False
+    gp.write(song, str(path), encoding="utf-8")   # MuseScore on Linux reads the title as UTF-8

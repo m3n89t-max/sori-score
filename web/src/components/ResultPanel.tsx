@@ -11,8 +11,9 @@ const DOWNLOADS: { kind: FileKind; label: string; hint: string }[] = [
   { kind: "musicxml", label: "MusicXML", hint: "MuseScore·Guitar Pro·Finale 에서 열기" },
   { kind: "midi", label: "MIDI", hint: "DAW·재생용" },
   { kind: "pdf", label: "PDF", hint: "인쇄용 악보" },
-  { kind: "tab_pdf", label: "TAB PDF", hint: "기타 타브 악보" },
+  { kind: "tab_pdf", label: "TAB PDF", hint: "기타·우쿨렐레 타브 악보 (우쿨렐레는 코드 운지표 포함)" },
   { kind: "gp5", label: "GP5", hint: "Guitar Pro 5 (운지 포함)" },
+  { kind: "analysis", label: "분석 JSON", hint: "박자·멜로디·코드 등 채보 결과 (개발자용)" },
 ];
 
 /** 결과 카드 본문: 요약 → 파트 탭 + 악보 미리보기 → 내려받기 → 후속 요청(준비 중) */
@@ -75,11 +76,6 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
       ) : (
         <p className="py-6 text-center text-sm text-muted">악보 파일을 받는 중…</p>
       )}
-
-      {/* 재생기 자리 (2단계) */}
-      <div className="rounded-lg border border-dashed border-line px-3 py-2 text-xs text-muted">
-        파트별 재생(재생·정지·음소거·단독)은 2단계에서 여기에 들어갑니다.
-      </div>
 
       {/* 내려받기 */}
       <div>

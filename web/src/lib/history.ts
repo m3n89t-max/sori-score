@@ -16,6 +16,8 @@ export type HistoryItem = {
   level: Level;
   createdAt: string; // ISO
   status: "running" | "done" | "error";
+  description?: string; // 자유 편성이면 "멜로디 기타 · 반주 피아노"
+  sourceJob?: string; // 다시 편곡한 작업이면 원본 작업
 };
 
 const KEY = "sori.history.v1";

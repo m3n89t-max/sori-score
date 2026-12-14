@@ -245,14 +245,22 @@ def shifted(segs: list[Segment], off: int) -> list[Segment]:
 
 def add_symbols(part, segs: list[Segment], key: Key, tpb: int, end_tick: int) -> int:
     """Put chord names above a music21 part (MusicXML <harmony>, shown by MuseScore and Verovio)."""
-    from music21 import harmony
+    from music21 import duration, harmony, stream
+    measures = list(part.getElementsByClass(stream.Measure))
     n = 0
     for s in segs:
         if s.root < 0 or s.tick >= end_tick:
             continue
         root = (NAMES_FLAT if key.flats else NAMES_SHARP)[s.root].replace("b", "-")
         cs = harmony.ChordSymbol(root=root, kind="minor" if s.quality == "min" else "major")
-        part.insert(s.tick / tpb, cs)
+        cs.duration = duration.Duration(0)       # a label, not a sounding chord (else music21 makes a 2nd voice)
+        off = s.tick / tpb
+        # straight into its bar: inserted at part level, music21 parks it in an extra voice at beat 1
+        bar = next((m for m in measures if m.offset <= off < m.offset + m.barDuration.quarterLength), None)
+        if bar is not None:
+            bar.insert(off - bar.offset, cs)
+        else:
+            part.insert(off, cs)
         n += 1
     return n
 

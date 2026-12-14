@@ -1,6 +1,6 @@
 "use client";
 
-import type { Arrangement, Instrument, Level } from "./site";
+import type { Arrangement, Instrument, Level, PartSpec } from "./site";
 
 /** 변환 서버와 주고받는 작업 상태 (engine/modal_app.py 의 get_job 응답) */
 export type JobStatus = {
@@ -20,9 +20,11 @@ export type JobStatus = {
   timings: Record<string, number> | null;
   seconds: number | null;
   queue_position?: number;
+  parts?: PartSpec[] | null;
+  source_job?: string | null;
 };
 
-export type FileKind = "musicxml" | "midi" | "pdf" | "tab_pdf" | "gp5";
+export type FileKind = "musicxml" | "midi" | "pdf" | "tab_pdf" | "gp5" | "analysis";
 
 export type UploadOptions = {
   arrangement: Arrangement;
@@ -30,6 +32,7 @@ export type UploadOptions = {
   level: Level;
   title: string;
   request?: string; // 요청 문장 — 지금은 저장만 (3단계에서 Claude API 로 해석)
+  parts?: PartSpec[]; // arrangement === "custom" 일 때 역할별 악기
 };
 
 export class ApiError extends Error {
@@ -80,6 +83,7 @@ export function uploadJob(
   form.append("instrument", opts.instrument);
   form.append("level", opts.level);
   form.append("title", opts.title);
+  if (opts.parts) form.append("parts", JSON.stringify(opts.parts));
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${apiUrl}/jobs`);
@@ -103,6 +107,22 @@ export function uploadJob(
     xhr.onerror = () => reject(new ApiError("네트워크 오류로 업로드하지 못했습니다", 0));
     xhr.send(form);
   });
+}
+
+/** 끝난 곡을 다른 편성으로 다시 편곡 (2-3) — 악기 분리·채보 없이 몇 초. 하루 사용량을 쓰지 않는다. */
+export async function arrangeJob(
+  apiUrl: string,
+  jobId: string,
+  accessKey: string,
+  body: { arrangement: Arrangement; instrument: Instrument; level: Level; parts?: PartSpec[]; title?: string },
+): Promise<{ job_id: string; access_key: string }> {
+  const res = await fetch(`${apiUrl}/jobs/${jobId}/arrange`, {
+    method: "POST",
+    headers: { "X-Access-Key": accessKey, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new ApiError(await readError(res, "다시 편곡하지 못했습니다"), res.status);
+  return res.json();
 }
 
 /** 3) 작업 상태 조회 — access_key 로 그 작업만 읽는다. */

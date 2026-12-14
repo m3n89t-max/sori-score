@@ -8,6 +8,9 @@
   - `fingering.py` 운지 보정 (faithful / easy)
   - `melody.py` 보컬 잡음 정리·옥타브 보정·멜로디 옥타브 자동 올림
   - `chords.py` 코드 추출(박마다 크로마 → 장·단3화음 + Viterbi) → 악보 위 코드 이름, 코드·조에 안 맞는 짧은 음 정리 (2-2)
+  - `analysis.py` 채보 결과(박자·멜로디·기타 두 난이도·베이스·드럼·코드)를 `analysis.json` 하나로 저장 → 편곡은 이 파일만으로 다시 만듦
+  - `fretted.py` 자유 편성의 기타·우쿨렐레 TAB(GP5, 우쿨렐레 코드 운지표)
+  - `orchestrate.py` 자유 편성 (2-3): 역할(melody/harmony/accomp/bass) × 악기 18종, `--parts` JSON
   - `score.py` 총보 생성 (보컬·기타·베이스·드럼 → MusicXML·MIDI)
   - `ensemble.py` 기타/클래식기타 2·3·4중주 편곡 (`--parts`, `--instrument`, `--level`)
   - `playability.py` 연주 난이도 점검, `compare_models.py` 채보 모델 비교, `run_yourmt3.py`
@@ -27,7 +30,9 @@ ffmpeg(동영상→소리) → Demucs htdemucs_6s(악기 분리) → Guitab(기�
 ```
 python engine/fingering.py guitar.gp5 fix_easy.gp5 --mode easy
 python engine/score.py --stems stems/ --guitar_gp5 fix_easy.gp5 --out 총보
-python engine/ensemble.py --stems stems/ --guitar_gp5 fix_easy.gp5 --parts 4 --instrument classical --level easy --out 4중주
+python engine/analysis.py --stems stems/ --guitar_gp5 guitar.gp5 --tab_dir tab/ --out analysis.json   # 채보 결과 한 파일로
+python engine/ensemble.py --analysis analysis.json --parts 4 --instrument classical --level easy --out 4중주
+python engine/orchestrate.py --analysis analysis.json --parts '[{"role":"melody","instrument":"flute"},{"role":"accomp","instrument":"piano"}]' --out 편곡
 python engine/pipeline.py 곡.mp3 --out work/ --arrangement trio --level easy   # 한 곡 전체 (로컬, GPU 없으면 --device cpu)
 modal run engine/modal_app.py --audio 곡.mp3 --arrangement score --level easy   # Modal GPU에서 전체 실행 → out/
 ```

@@ -16,7 +16,38 @@ export const ARRANGEMENTS = [
   { value: "duet", label: "기타 2중주", hint: "멜로디 + 반주" },
   { value: "trio", label: "기타 3중주", hint: "멜로디 + 반주 + 베이스" },
   { value: "quartet", label: "기타 4중주", hint: "멜로디 + 화음 선율 + 반주 + 베이스" },
+  { value: "custom", label: "자유 편성", hint: "역할마다 원하는 악기 (2-3)" },
 ] as const;
+
+/** 자유 편성(2-3) — engine/orchestrate.py 의 ROLES·CATALOG 와 같은 값 */
+export const ROLES = { melody: "멜로디", harmony: "화음 선율", accomp: "반주", bass: "베이스" } as const;
+export const ORCH_INSTRUMENTS = {
+  piano: "피아노",
+  guitar: "기타",
+  classical: "클래식기타",
+  ukulele: "우쿨렐레",
+  violin: "바이올린",
+  viola: "비올라",
+  cello: "첼로",
+  contrabass: "콘트라베이스",
+  bass_guitar: "베이스기타",
+  flute: "플루트",
+  oboe: "오보에",
+  clarinet: "클라리넷",
+  alto_sax: "알토색소폰",
+  tenor_sax: "테너색소폰",
+  trumpet: "트럼펫",
+  horn: "호른",
+  trombone: "트롬본",
+  bassoon: "바순",
+} as const;
+export type Role = keyof typeof ROLES;
+export type OrchInstrument = keyof typeof ORCH_INSTRUMENTS;
+export type PartSpec = { role: Role; instrument: OrchInstrument };
+
+export function describeParts(parts: PartSpec[]): string {
+  return parts.map((p) => `${ROLES[p.role]} ${ORCH_INSTRUMENTS[p.instrument]}`).join(" · ");
+}
 export const INSTRUMENTS = [
   { value: "guitar", label: "기타" },
   { value: "classical", label: "클래식기타" },

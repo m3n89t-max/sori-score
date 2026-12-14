@@ -6,8 +6,11 @@ so the web UI can show a progress bar.
 
     run(src, workdir, arrangement="score", instrument="guitar", level="easy", title="...", device="cuda")
 
-arrangement: "score" (총보) | "duet" | "trio" | "quartet"
+arrangement: "score" (총보) | "duet" | "trio" | "quartet" | "custom" (자유 편성, parts 필요 — orchestrate.py)
 level:       "faithful" (원곡 충실) | "easy" (쉬운 버전)
+
+The transcription is saved as out/analysis.json, so rearrange() can build another arrangement of the same song
+in seconds, without separating and transcribing it again.
 """
 from __future__ import annotations
 
@@ -101,12 +104,38 @@ def correct_fingering(gp5: Path, out_gp5: Path, level: str) -> dict:
     return fingering.correct(str(gp5), str(out_gp5), level)
 
 
-def arrange(stems: Path, gp5: Path, out_base: Path, arrangement: str, instrument: str, level: str, title: str) -> dict:
+ARRANGEMENTS = ("score", *PARTS, "custom")
+
+
+def arrange(an: dict, out_base: Path, arrangement: str, instrument: str, level: str, title: str,
+            parts: list[dict] | None = None) -> dict:
     if arrangement == "score":
         from score import build_score
-        return build_score(stems, str(gp5), out_base, title)
+        return build_score(an, level, out_base, title)
+    if arrangement == "custom":
+        import orchestrate
+        return orchestrate.build(an, parts or [], level, out_base, title)
     from ensemble import build_ensemble
-    return build_ensemble(stems, str(gp5), out_base, PARTS[arrangement], instrument, level, title)
+    return build_ensemble(an, out_base, PARTS[arrangement], instrument, level, title)
+
+
+def arrange_label(arrangement: str, parts: list[dict] | None) -> str:
+    if arrangement == "score":
+        return "총보 만들기"
+    if arrangement == "custom":
+        import orchestrate
+        return f"편곡 ({orchestrate.describe(orchestrate.validate(parts or []))})"
+    return f"{PARTS[arrangement]}중주 편곡"
+
+
+def _check(arrangement: str, level: str, parts: list[dict] | None) -> None:
+    if arrangement not in ARRANGEMENTS:
+        raise ValueError(f"arrangement must be one of {ARRANGEMENTS}, got {arrangement}")
+    if level not in ("faithful", "easy"):
+        raise ValueError(f"level must be faithful or easy, got {level}")
+    if arrangement == "custom":
+        import orchestrate
+        orchestrate.validate(parts or [])
 
 
 def render_pdf(musicxml: Path, pdf: Path) -> Path:
@@ -127,12 +156,11 @@ def render_tab_pdf(gp5: Path, pdf: Path) -> Path | None:
 
 # ---------- whole run -----------------------------------------------------------------------------------------
 def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instrument: str = "guitar",
-        level: str = "easy", title: str = "소리악보", device: str = "cuda", progress: Progress = _noop) -> dict:
+        level: str = "easy", title: str = "소리악보", device: str = "cuda", progress: Progress = _noop,
+        parts: list[dict] | None = None) -> dict:
     """Returns {"files": {name: path}, "summary": {...}, "timings": {stage: seconds}}."""
-    if arrangement not in ("score", *PARTS):
-        raise ValueError(f"arrangement must be one of score/duet/trio/quartet, got {arrangement}")
-    if level not in ("faithful", "easy"):
-        raise ValueError(f"level must be faithful or easy, got {level}")
+    _check(arrangement, level, parts)
+    import analysis as A
     src, work = Path(src), Path(workdir)
     work.mkdir(parents=True, exist_ok=True)
     stems, tab, out = work / "stems", work / "tab", work / "out"
@@ -150,32 +178,63 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     stage("separating", "악기 분리 (Demucs)")
     separate(wav, stems, device)
 
-    stage("transcribing", "기타 채보 (Guitab)")
+    stage("transcribing", "채보 (기타·보컬·베이스) · 코드 추출")
     raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device)
     transcribe_guitar_gaps(stems / "guitar.wav", tab / "guitar_gaps.mid", device)
+    an = A.build(stems, raw_gp5, tab)            # fingering for both levels, melody, bass, drums, chords
+    A.save(an, out / "analysis.json")
     fixed_gp5 = tab / f"guitar_{level}.gp5"
-    fing = correct_fingering(raw_gp5, fixed_gp5, level)
 
-    stage("arranging", "코드 추출 · " + ("총보 만들기" if arrangement == "score" else f"{PARTS[arrangement]}중주 편곡"))
+    stage("arranging", arrange_label(arrangement, parts))
     base = out / "score"
-    summary = arrange(stems, fixed_gp5, base, arrangement, instrument, level, title)
+    summary = arrange(an, base, arrangement, instrument, level, title, parts)
 
     stage("rendering", "PDF 만들기 (MuseScore)")
     render_pdf(base.with_suffix(".musicxml"), base.with_suffix(".pdf"))
-    render_tab_pdf(fixed_gp5, out / "tab.pdf")
-    shutil.copy(fixed_gp5, out / "tab.gp5")
+    tab_src = Path(summary["tab_gp5"]) if summary.get("tab_gp5") else fixed_gp5   # 자유 편성의 기타·우쿨렐레 TAB
+    if tab_src != out / "tab.gp5":
+        shutil.copy(tab_src, out / "tab.gp5")
+    render_tab_pdf(out / "tab.gp5", out / "tab.pdf")
 
     stage("done", "완료")
     files = {"musicxml": base.with_suffix(".musicxml"), "midi": base.with_suffix(".mid"), "pdf": base.with_suffix(".pdf"),
-             "gp5": out / "tab.gp5"}
+             "gp5": out / "tab.gp5", "analysis": out / "analysis.json"}
     if (out / "tab.pdf").exists():
         files["tab_pdf"] = out / "tab.pdf"
 
     keys = list(timings)
     secs = {k: round(timings[keys[i + 1]] - timings[k], 1) for i, k in enumerate(keys[:-1])}
     return {"files": {k: str(v) for k, v in files.items()},
-            "summary": {**summary, "fingering": fing, "arrangement": arrangement, "instrument": instrument, "level": level},
+            "summary": {**summary, "fingering": an["fingering"][level], "arrangement": arrangement,
+                        "instrument": instrument, "level": level},
             "timings": secs}
+
+
+def rearrange(analysis_json: str | Path, workdir: str | Path, arrangement: str = "custom", instrument: str = "guitar",
+              level: str = "easy", title: str = "소리악보", progress: Progress = _noop,
+              parts: list[dict] | None = None) -> dict:
+    """Another arrangement of an already transcribed song (seconds, no GPU): analysis.json -> score + PDF."""
+    _check(arrangement, level, parts)
+    import analysis as A
+    an = A.load(analysis_json)
+    work = Path(workdir)
+    work.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    progress("arranging", STAGE_PROGRESS["arranging"], arrange_label(arrangement, parts))
+    base = work / "score"
+    summary = arrange(an, base, arrangement, instrument, level, title, parts)
+    t1 = time.time()
+    progress("rendering", STAGE_PROGRESS["rendering"], "PDF 만들기 (MuseScore)")
+    render_pdf(base.with_suffix(".musicxml"), base.with_suffix(".pdf"))
+    files = {"musicxml": base.with_suffix(".musicxml"), "midi": base.with_suffix(".mid"), "pdf": base.with_suffix(".pdf")}
+    if summary.get("tab_gp5"):                     # 기타·우쿨렐레 파트가 있으면 그 TAB
+        gp5 = Path(summary["tab_gp5"])
+        files["gp5"] = gp5
+        if render_tab_pdf(gp5, work / "tab.pdf"):
+            files["tab_pdf"] = work / "tab.pdf"
+    return {"files": {k: str(v) for k, v in files.items()},
+            "summary": {**summary, "arrangement": arrangement, "instrument": instrument, "level": level},
+            "timings": {"arranging": round(t1 - t0, 1), "rendering": round(time.time() - t1, 1)}}
 
 
 if __name__ == "__main__":
@@ -185,12 +244,14 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="로컬 실행: python engine/pipeline.py 곡.mp3 --out work/ --arrangement trio")
     ap.add_argument("src")
     ap.add_argument("--out", default="work")
-    ap.add_argument("--arrangement", choices=("score", "duet", "trio", "quartet"), default="score")
+    ap.add_argument("--arrangement", choices=("score", "duet", "trio", "quartet", "custom"), default="score")
+    ap.add_argument("--parts", default=None, help='custom: JSON [{"role":"melody","instrument":"flute"}, ...]')
     ap.add_argument("--instrument", choices=("guitar", "classical"), default="guitar")
     ap.add_argument("--level", choices=("faithful", "easy"), default="easy")
     ap.add_argument("--title", default=None)
     ap.add_argument("--device", default="cuda")
     a = ap.parse_args()
     res = run(a.src, a.out, a.arrangement, a.instrument, a.level, a.title or Path(a.src).stem, a.device,
-              progress=lambda s, p, m: print(f"[{p:3d}%] {s}: {m}", flush=True))
+              progress=lambda s, p, m: print(f"[{p:3d}%] {s}: {m}", flush=True),
+              parts=json.loads(a.parts) if a.parts else None)
     print(json.dumps(res, ensure_ascii=False, indent=1))

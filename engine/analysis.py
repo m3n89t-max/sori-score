@@ -1,0 +1,106 @@
+"""Everything the arrangers need, computed once per song and saved as analysis.json (2-3).
+
+The heavy work (Demucs stems, Guitab, Basic Pitch, beat grid, chords) happens once. score.py, ensemble.py and
+orchestrate.py then build any arrangement from this file in seconds, so a user can look at the full score and ask
+for "melody on guitar, accompaniment on piano" without the song being separated and transcribed again.
+
+All events are (tick, length_ticks, [midi pitches]) on the shared beat grid (score.TPB ticks per beat), before any
+whole-bar offset — the builders shift them so the first note lands in bar 1.
+
+    python engine/analysis.py --stems stems/ --guitar_gp5 guitar.gp5 --tab_dir tab/ --out analysis.json
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+VERSION = 1
+
+
+class GridInfo:
+    """The parts of score.Grid the arrangers use (no audio needed)."""
+
+    def __init__(self, d: dict):
+        self.beats = d["beats"]
+        self.origin = d["origin"]
+        self.num_beats = d["num_beats"]
+        self.tab_shift = d.get("tab_shift", 0)
+        self.tempo = d["tempo"]
+
+
+def build(stems: str | Path, raw_gp5: str | Path, tab_dir: str | Path) -> dict:
+    import chords as ch
+    import fingering
+    import melody as mel
+    from score import TPB, GRID, drum_events, guitar_events, make_grid, monophonic_events
+
+    stems, tab_dir = Path(stems), Path(tab_dir)
+    grid = make_grid(str(stems / "guitar.wav"), stems / "beat_grid.json")
+
+    guitar, fing = {}, {}
+    for level in ("easy", "faithful"):
+        fixed = tab_dir / f"guitar_{level}.gp5"
+        fing[level] = fingering.correct(str(raw_gp5), str(fixed), level)
+        guitar[level] = guitar_events(str(fixed), grid.tab_shift)
+
+    raw, quiet = mel.vocal_notes(str(stems / "vocals.wav"))
+    fixed_notes, moved, dropped = mel.fix_octaves(raw)
+    melody = mel.to_line(fixed_notes, grid)
+    bass = monophonic_events(str(stems / "bass.wav"), grid, 28, 55, "bottom", min_amp=0.45, min_len=2 * GRID)
+    drums = drum_events(str(stems / "drums.wav"), grid)
+    segs, key = ch.for_grid(stems, grid, TPB)
+
+    return {
+        "version": VERSION,
+        "tpb": TPB,
+        "grid": {"beats": [float(b) for b in grid.beats], "origin": int(grid.origin), "num_beats": int(grid.num_beats),
+                 "tab_shift": int(grid.tab_shift), "tempo": int(grid.tempo)},
+        "melody": melody,
+        "vocal_stats": {"noise_removed": quiet + dropped, "octave_slips_fixed": moved},
+        "guitar": guitar,
+        "fingering": fing,
+        "bass": bass,
+        "drums": drums,
+        "chords": [[s.tick, s.length, s.root, s.quality] for s in segs],
+        "key": [key.tonic, key.mode],
+    }
+
+
+def save(an: dict, path: str | Path) -> Path:
+    path = Path(path)
+    path.write_text(json.dumps(an, ensure_ascii=False, separators=(",", ":")))
+    return path
+
+
+def load(path: str | Path) -> dict:
+    an = json.loads(Path(path).read_text())
+    if an.get("version") != VERSION:
+        raise ValueError(f"analysis.json version {an.get('version')} != {VERSION}; 곡을 다시 변환해 주세요")
+    return an
+
+
+def events(an: dict, name: str, level: str | None = None) -> list[tuple[int, int, list[int]]]:
+    """JSON lists back to (tick, length, [pitches]) tuples."""
+    raw = an[name][level] if level else an[name]
+    return [(int(t), int(length), [int(p) for p in ps]) for t, length, ps in raw]
+
+
+def chord_data(an: dict):
+    import chords as ch
+    segs = [ch.Segment(int(t), int(length), int(root), q) for t, length, root, q in an["chords"]]
+    return segs, ch.Key(int(an["key"][0]), an["key"][1])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--stems", required=True)
+    ap.add_argument("--guitar_gp5", required=True, help="raw Guitab tab (fingering is applied here for both levels)")
+    ap.add_argument("--tab_dir", required=True)
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    print(save(build(a.stems, a.guitar_gp5, a.tab_dir), a.out))
+
+
+if __name__ == "__main__":
+    main()

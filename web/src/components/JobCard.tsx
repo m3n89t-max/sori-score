@@ -78,7 +78,7 @@ export default function JobCard({ item, apiUrl, uploadRatio, onStatus }: Props) 
     }
   }, [apiUrl, item.jobId, item.accessKey]);
 
-  const arrangement = ARRANGEMENTS.find((a) => a.value === item.arrangement)?.label ?? item.arrangement;
+  const arrangement = item.description ?? ARRANGEMENTS.find((a) => a.value === item.arrangement)?.label ?? item.arrangement;
   const level = LEVELS.find((l) => l.value === item.level)?.label ?? item.level;
   const step = uploadRatio != null ? 0 : status ? STEP_OF[status.status] : 0;
 

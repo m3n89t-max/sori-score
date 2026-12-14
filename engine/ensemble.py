@@ -15,7 +15,7 @@ from music21 import clef, instrument, key, layout, metadata, note, stream, tempo
 
 import fingering
 import melody as mel
-from score import GRID, TPB, build_part, guitar_events, make_grid
+from score import GRID, TPB, build_part, drop_empty_voices
 
 STD = [64, 59, 55, 50, 45, 40]           # standard tuning, string 1 first
 RANGE = {"easy": (40, 79), "faithful": (40, 83)}   # E2 .. G5 (fret 15) / B5 (fret 19)
@@ -99,27 +99,26 @@ def arrange(gtr, line, n_parts, level, scale=None):
     return accomp, bass, harmony
 
 
-def build_ensemble(stems, guitar_gp5, out, parts=3, instrument="guitar", level="easy", title="소리악보") -> dict:
-    """Write <out>.musicxml and <out>.mid for a guitar duo / trio / quartet and return a summary."""
-    stems = Path(stems)
+def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", title="소리악보") -> dict:
+    """Write <out>.musicxml and <out>.mid for a guitar duo / trio / quartet (from analysis.json data)."""
+    import analysis as A
+    import chords as ch
     if parts not in (2, 3, 4):
         raise ValueError(f"parts must be 2, 3 or 4, got {parts}")
     if instrument not in INSTRUMENTS or level not in RANGE:
         raise ValueError(f"unknown instrument/level: {instrument}/{level}")
 
-    grid = make_grid(str(stems / "guitar.wav"), stems / "beat_grid.json")
-    gtr = guitar_events(guitar_gp5, grid.tab_shift)
-
-    raw, quiet = mel.vocal_notes(str(stems / "vocals.wav"))
-    fixed, moved, dropped = mel.fix_octaves(raw)
-    line = mel.to_line(fixed, grid)
+    grid = A.GridInfo(an["grid"])
+    gtr = A.events(an, "guitar", level)
+    line = A.events(an, "melody")
+    quiet, moved = an["vocal_stats"]["noise_removed"], an["vocal_stats"]["octave_slips_fixed"]
+    dropped = 0
     lo, hi = RANGE[level]
     k = mel.melody_shift(line, gtr, hi)
     line = mel.apply_shift(line, k, hi, 52)
 
     # 2-2: chord progression first; it gives the key and cleans the melody and the guitar chords
-    import chords as ch
-    segs, ckey = ch.for_grid(stems, grid, TPB)
+    segs, ckey = A.chord_data(an)
     scale = ckey.scale
     line, moved_v = ch.snap_line(line, segs, scale, max_len=2 * GRID)
     gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
@@ -146,7 +145,6 @@ def build_ensemble(stems, guitar_gp5, out, parts=3, instrument="guitar", level="
     m21parts = [build_part(f"{name} {r}", inst_cls(), ev, clef_cls(), ts, end, ks=ks) for r, ev in roles]
     m21parts[0].insert(0, m21tempo.MetronomeMark(number=grid.tempo))
     segs = ch.shifted(segs, off)
-    n_symbols = ch.add_symbols(m21parts[0], segs, ckey, TPB, end)
 
     md = metadata.Metadata(title=title)
     md.composer = f"소리악보 자동 편곡 · {name} {parts}중주 · {'쉬운 버전' if level == 'easy' else '원곡 충실'}"
@@ -156,6 +154,7 @@ def build_ensemble(stems, guitar_gp5, out, parts=3, instrument="guitar", level="
         score.insert(0, p)
     score.insert(0, layout.StaffGroup(m21parts, symbol="bracket"))
     score = score.makeNotation()
+    n_symbols = ch.add_symbols(score.parts[0], segs, ckey, TPB, end)   # after bars exist: into each bar
     for p in score.parts:
         for n in p.recurse().notes:
             for pt in getattr(n, "pitches", ()):
@@ -163,6 +162,7 @@ def build_ensemble(stems, guitar_gp5, out, parts=3, instrument="guitar", level="
                     pt.accidental = None
         p.makeAccidentals(inPlace=True, overrideStatus=True, cautionaryNotImmediateRepeat=False)
     out = Path(out)
+    drop_empty_voices(score)
     score.write("musicxml", fp=str(out.with_suffix(".musicxml")))
     score.write("midi", fp=str(out.with_suffix(".mid")))
     return {"key": str(ks), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
@@ -175,15 +175,15 @@ def build_ensemble(stems, guitar_gp5, out, parts=3, instrument="guitar", level="
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stems", required=True)
-    ap.add_argument("--guitar_gp5", required=True)
+    ap.add_argument("--analysis", required=True, help="analysis.json (pipeline / score.py 가 저장)")
     ap.add_argument("--parts", type=int, choices=(2, 3, 4), default=3)
     ap.add_argument("--instrument", choices=INSTRUMENTS, default="guitar")
     ap.add_argument("--level", choices=("easy", "faithful"), default="easy")
     ap.add_argument("--out", required=True)
     ap.add_argument("--title", default="소리악보")
     a = ap.parse_args()
-    print(build_ensemble(a.stems, a.guitar_gp5, a.out, a.parts, a.instrument, a.level, a.title))
+    import analysis as A
+    print(build_ensemble(A.load(a.analysis), a.out, a.parts, a.instrument, a.level, a.title))
 
 
 if __name__ == "__main__":

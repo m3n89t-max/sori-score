@@ -45,7 +45,8 @@ TIMEOUT = 20 * 60                           # 곡 하나 최대 20분
 MAX_BYTES = 50 * 1024 * 1024                # 업로드 제한: 50MB
 MAX_SECONDS = 10 * 60                       # 업로드 제한: 10분
 ALLOWED_EXT = {".mp3", ".wav", ".m4a", ".mp4", ".mov"}
-ARRANGEMENTS = ("score", "duet", "trio", "quartet")
+ARRANGEMENTS = ("score", "duet", "trio", "quartet", "custom")
+MAX_REARRANGE = 30                          # 한 곡에서 다시 편곡할 수 있는 횟수 (남용 방지)
 INSTRUMENTS = ("guitar", "classical")
 LEVELS = ("faithful", "easy")
 RETENTION_DAYS = 30
@@ -55,9 +56,10 @@ KST_OFFSET = 9 * 3600                       # 하루 기준: 한국 시간 자�
 # 곡 길이 대비 처리 시간 비율 (예상 시간 계산용). CPU 4코어 실측 1.14, GPU는 추정치 — 실측 후 갱신
 SPEED_RATIO = {"cpu": 1.2, "gpu": 0.4}
 
-FILE_NAMES = {"musicxml": "score.musicxml", "midi": "score.mid", "pdf": "score.pdf", "tab_pdf": "tab.pdf", "gp5": "tab.gp5"}
+FILE_NAMES = {"musicxml": "score.musicxml", "midi": "score.mid", "pdf": "score.pdf", "tab_pdf": "tab.pdf", "gp5": "tab.gp5",
+              "analysis": "analysis.json"}
 FILE_TYPES = {"musicxml": "application/vnd.recordare.musicxml+xml", "midi": "audio/midi", "pdf": "application/pdf",
-              "tab_pdf": "application/pdf", "gp5": "application/octet-stream"}
+              "tab_pdf": "application/pdf", "gp5": "application/octet-stream", "analysis": "application/json"}
 
 app = modal.App(APP_NAME)
 
@@ -188,7 +190,8 @@ def process_job(job_id: str) -> dict:
     try:
         work = Path("/tmp") / f"job_{job_id}"
         res = pipeline.run(src, work, st.get("arrangement", "score"), st.get("instrument", "guitar"),
-                           st.get("level", "easy"), st.get("title", "소리악보"), device=device, progress=progress)
+                           st.get("level", "easy"), st.get("title", "소리악보"), device=device, progress=progress,
+                           parts=st.get("parts"))
         out = job_dir / "out"
         out.mkdir(exist_ok=True)
         files = {}
@@ -196,6 +199,49 @@ def process_job(job_id: str) -> dict:
             dst = out / FILE_NAMES[key]
             shutil.copy(path, dst)
             files[key] = dst.name
+        jobs_volume.commit()
+        shutil.rmtree(work, ignore_errors=True)
+        return _set_status(job_id, status="done", progress=100, message="완료", eta_seconds=0, files=files,
+                           summary=res["summary"], timings=res["timings"], seconds=round(_now() - started, 1))
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        return _set_status(job_id, status="error", error=str(e)[-1500:], seconds=round(_now() - started, 1))
+
+
+@app.function(image=image, cpu=2.0, memory=4096, timeout=300, volumes={"/data": jobs_volume})
+def process_arrange(job_id: str) -> dict:
+    """다시 편곡 (2-3): 원본 작업의 analysis.json 으로 새 편성 악보만 만든다 (악기 분리·채보 없이 몇 초)."""
+    import shutil
+    import sys
+    import traceback
+
+    sys.path.insert(0, REMOTE_ENGINE)
+    import pipeline
+
+    jobs_volume.reload()
+    st = status_dict.get(job_id) or {}
+    src_dir = JOBS_ROOT / st.get("source_job", "")
+    started = _now()
+
+    def progress(stage: str, pct: int, msg: str):
+        _set_status(job_id, status=stage, progress=pct, message=msg, eta_seconds=10, device="cpu")
+
+    try:
+        work = Path("/tmp") / f"arr_{job_id}"
+        res = pipeline.rearrange(src_dir / "out" / FILE_NAMES["analysis"], work, st.get("arrangement", "custom"),
+                                 st.get("instrument", "guitar"), st.get("level", "easy"), st.get("title", "소리악보"),
+                                 progress=progress, parts=st.get("parts"))
+        out = JOBS_ROOT / job_id / "out"
+        out.mkdir(parents=True, exist_ok=True)
+        files = {}
+        for key, path in res["files"].items():
+            shutil.copy(path, out / FILE_NAMES[key])
+            files[key] = FILE_NAMES[key]
+        for key in ("tab_pdf", "gp5", "analysis"):   # 새 편성에 TAB 이 없으면 원본의 기타 TAB·분석 파일
+            f = src_dir / "out" / FILE_NAMES[key]
+            if key not in files and f.exists():
+                shutil.copy(f, out / FILE_NAMES[key])
+                files[key] = FILE_NAMES[key]
         jobs_volume.commit()
         shutil.rmtree(work, ignore_errors=True)
         return _set_status(job_id, status="done", progress=100, message="완료", eta_seconds=0, files=files,
@@ -217,7 +263,7 @@ def api():
     import subprocess
     import tempfile
 
-    from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
+    from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
     from fastapi.middleware.cors import CORSMiddleware
     from fastapi.responses import FileResponse, JSONResponse
 
@@ -259,6 +305,20 @@ def api():
             raise HTTPException(403, "이 작업을 볼 권한이 없습니다")
         return st
 
+    def check_parts(arrangement: str, parts) -> list | None:
+        """자유 편성(custom)이면 [{"role", "instrument"}] 목록을 검사한다 (문자열 JSON 또는 목록)."""
+        if arrangement != "custom":
+            return None
+        import json
+        import sys
+        sys.path.insert(0, REMOTE_ENGINE)
+        import orchestrate
+        try:
+            value = json.loads(parts) if isinstance(parts, str) else parts
+            return orchestrate.validate(value or [])
+        except (ValueError, TypeError) as e:
+            raise HTTPException(400, f"편성(parts)이 올바르지 않습니다: {e}") from e
+
     def probe_duration(path: Path) -> float:
         p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
                            capture_output=True, text=True, timeout=60)
@@ -277,6 +337,8 @@ def api():
         me = status_dict.get(job_id) or {}
         n = 0
         for other_id, s in status_dict.items():
+            if not isinstance(s, dict):          # 사용량 카운터(quota:…)는 숫자
+                continue
             if other_id != job_id and s.get("status") == "queued" and s.get("created_at", 0) < me.get("created_at", 0):
                 n += 1
         return n
@@ -303,6 +365,7 @@ def api():
     @web.post("/jobs")
     async def create_job(file: UploadFile = File(...), arrangement: str = Form("score"),
                          instrument: str = Form("guitar"), level: str = Form("easy"), title: str | None = Form(None),
+                         parts: str | None = Form(None),
                          authorization: str | None = Header(default=None),
                          x_upload_ticket: str | None = Header(default=None)):
         if authorization and is_server(authorization):
@@ -320,6 +383,7 @@ def api():
             raise HTTPException(400, f"instrument 는 {INSTRUMENTS} 중 하나")
         if level not in LEVELS:
             raise HTTPException(400, f"level 은 {LEVELS} 중 하나")
+        part_list = check_parts(arrangement, parts)
         ext = Path(file.filename or "").suffix.lower()
         if ext not in ALLOWED_EXT:
             raise HTTPException(400, f"지원 형식: {', '.join(sorted(ALLOWED_EXT))}")
@@ -348,7 +412,7 @@ def api():
         _set_status(job_id, status="queued", progress=0, message="대기 중", created_at=_now(), duration=duration,
                     size=size, filename=file.filename, title=safe_title(title or file.filename or ""),
                     arrangement=arrangement, instrument=instrument, level=level, access_key=access_key,
-                    quota_id=ticket_info.get("quota_id"),
+                    parts=part_list, quota_id=ticket_info.get("quota_id"),
                     eta_seconds=int(duration * SPEED_RATIO["gpu" if GPU else "cpu"]))
         if ticket_info.get("quota_id"):
             quota_consume(ticket_info["quota_id"])
@@ -363,7 +427,7 @@ def api():
         st = job_auth(job_id, authorization, x_access_key, key)
         public = {k: st.get(k) for k in ("status", "progress", "message", "eta_seconds", "error", "title", "arrangement",
                                           "instrument", "level", "duration", "files", "summary", "timings", "seconds",
-                                          "created_at", "updated_at")}
+                                          "created_at", "updated_at", "parts", "source_job")}
         public["job_id"] = job_id
         if st.get("status") == "queued":
             public["queue_position"] = queue_position(job_id)
@@ -378,9 +442,45 @@ def api():
             raise HTTPException(409, "아직 처리 중인 작업입니다")
         _set_status(job_id, status="queued", progress=0, message="대기 중", error=None, files=None, summary=None,
                     eta_seconds=int(float(st.get("duration", 240)) * SPEED_RATIO["gpu" if GPU else "cpu"]))
-        call = process_job.spawn(job_id)
+        call = (process_arrange if st.get("source_job") else process_job).spawn(job_id)
         _set_status(job_id, call_id=call.object_id)
         return {"job_id": job_id, "status": "queued"}
+
+    @web.post("/jobs/{job_id}/arrange")
+    async def arrange_job(job_id: str, request: Request, authorization: str | None = Header(default=None),
+                          x_access_key: str | None = Header(default=None), key: str | None = Query(default=None)):
+        """끝난 작업을 다른 편성으로 다시 편곡 (2-3). 본문 JSON: {arrangement, instrument, level, parts, title}.
+        원본 작업의 access_key 로 요청하고, 새 작업의 job_id·access_key 를 돌려준다. 하루 사용량은 쓰지 않는다."""
+        st = job_auth(job_id, authorization, x_access_key, key)
+        if st.get("source_job"):                       # 다시 편곡한 작업에서 또 편곡하면 원본을 기준으로
+            job_id, st = st["source_job"], status_dict.get(st["source_job"]) or {}
+        if st.get("status") != "done":
+            raise HTTPException(409, "원본 변환이 아직 끝나지 않았습니다")
+        jobs_volume.reload()
+        if not (JOBS_ROOT / job_id / "out" / FILE_NAMES["analysis"]).exists():
+            raise HTTPException(410, "이 곡은 다시 편곡할 수 없습니다 (예전 방식으로 변환된 곡). 새로 변환해 주세요")
+        if int(st.get("rearranged", 0)) >= MAX_REARRANGE:
+            raise HTTPException(429, f"한 곡은 {MAX_REARRANGE}번까지 다시 편곡할 수 있습니다")
+        try:
+            body = await request.json()
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(400, "JSON 본문이 필요합니다") from e
+        arrangement = body.get("arrangement", "custom")
+        instrument = body.get("instrument", "guitar")
+        level = body.get("level", st.get("level", "easy"))
+        if arrangement not in ARRANGEMENTS or instrument not in INSTRUMENTS or level not in LEVELS:
+            raise HTTPException(400, "arrangement / instrument / level 값이 올바르지 않습니다")
+        part_list = check_parts(arrangement, body.get("parts"))
+        new_id = secrets.token_urlsafe(12)
+        access = secrets.token_urlsafe(24)
+        _set_status(job_id, rearranged=int(st.get("rearranged", 0)) + 1)
+        _set_status(new_id, status="queued", progress=0, message="대기 중", created_at=_now(),
+                    duration=st.get("duration"), title=safe_title(body.get("title") or st.get("title", "")),
+                    arrangement=arrangement, instrument=instrument, level=level, parts=part_list,
+                    access_key=access, source_job=job_id, eta_seconds=15)
+        call = process_arrange.spawn(new_id)
+        _set_status(new_id, call_id=call.object_id)
+        return JSONResponse({"job_id": new_id, "access_key": access}, status_code=202)
 
     @web.get("/jobs/{job_id}/files/{name}")
     def get_file(job_id: str, name: str, authorization: str | None = Header(default=None),
@@ -421,7 +521,7 @@ def cleanup():
     # 안 쓰고 만료된 업로드 티켓, 지난 날짜의 사용량 카운터도 정리
     today = _kst_day()
     stale = [k for k, v in status_dict.items()
-             if (k.startswith("ticket:") and time.time() - v.get("created_at", 0) > TICKET_SECONDS)
+             if (k.startswith("ticket:") and isinstance(v, dict) and time.time() - v.get("created_at", 0) > TICKET_SECONDS)
              or (k.startswith("quota:") and not k.endswith(today))]
     for k in stale:
         status_dict.pop(k, None)
@@ -432,7 +532,7 @@ def cleanup():
 # ---------- 개발용: 로컬 파일 하나 돌려보기 ----------------------------------------------------------------------
 @app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=TIMEOUT)
 def transcribe(audio: bytes, filename: str, arrangement: str = "score", instrument: str = "guitar",
-               level: str = "easy", title: str | None = None) -> dict:
+               level: str = "easy", title: str | None = None, parts: list | None = None) -> dict:
     """파일 바이트를 받아 끝까지 처리하고 결과 파일을 바이트로 돌려준다 (modal run 용)."""
     import sys
     import tempfile
@@ -444,24 +544,26 @@ def transcribe(audio: bytes, filename: str, arrangement: str = "score", instrume
     src = work / filename
     src.write_bytes(audio)
     res = pipeline.run(src, work, arrangement, instrument, level, title or Path(filename).stem, device=_device(),
-                       progress=lambda s, p, m: print(f"[{p:3d}%] {s}: {m}", flush=True))
+                       progress=lambda s, p, m: print(f"[{p:3d}%] {s}: {m}", flush=True), parts=parts)
     return {"summary": res["summary"], "timings": res["timings"],
             "files": {name: Path(p).read_bytes() for name, p in res["files"].items()}}
 
 
 @app.local_entrypoint()
 def transcribe_local(audio: str, arrangement: str = "score", instrument: str = "guitar", level: str = "easy",
-                     out: str = "out"):
+                     out: str = "out", parts: str = ""):
     """로컬 음원 하나를 Modal에서 돌리고 결과를 ./out/<곡 이름>/ 에 저장."""
     import json
     import time
 
     src = Path(audio)
     t0 = time.time()
-    res = transcribe.remote(src.read_bytes(), src.name, arrangement, instrument, level, src.stem)
+    res = transcribe.remote(src.read_bytes(), src.name, arrangement, instrument, level, src.stem,
+                            json.loads(parts) if parts else None)
     dst = Path(out) / src.stem
     dst.mkdir(parents=True, exist_ok=True)
-    ext = {"musicxml": ".musicxml", "midi": ".mid", "pdf": ".pdf", "tab_pdf": "_tab.pdf", "gp5": ".gp5"}
+    ext = {"musicxml": ".musicxml", "midi": ".mid", "pdf": ".pdf", "tab_pdf": "_tab.pdf", "gp5": ".gp5",
+           "analysis": "_analysis.json"}
     for name, data in res["files"].items():
         (dst / f"{arrangement}_{level}{ext[name]}").write_bytes(data)
     print(json.dumps({"summary": res["summary"], "timings": res["timings"]}, ensure_ascii=False, indent=1))

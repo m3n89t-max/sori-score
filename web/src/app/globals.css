@@ -33,3 +33,15 @@ body {
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
 }
+
+/* 악보 재생: 지금 나는 음표 */
+.score-svg g.score-playing,
+.score-svg g.score-playing * {
+  fill: var(--accent) !important;
+  stroke: var(--accent);
+  color: var(--accent);
+}
+.score-svg g.note,
+.score-svg g.chord {
+  cursor: pointer;
+}

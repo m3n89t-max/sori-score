@@ -15,6 +15,8 @@ export default function Home() {
   const [chosen, setChosen] = useState<string | null | undefined>(undefined);
   const [chatKey, setChatKey] = useState(0); // 바뀌면 새 대화
   const [quotaVersion, setQuotaVersion] = useState(0);
+  // 지난 곡을 다른 편성으로 바꾸려고 연 대화 (2-3)
+  const [source, setSource] = useState<{ jobId: string; title: string } | null>(null);
 
   // 새로 고침하면 대화는 사라지므로, 진행 중이던 작업이 있으면 그 카드를 보여 준다
   useEffect(() => {
@@ -31,6 +33,7 @@ export default function Home() {
       activeJobId={chosen ?? null}
       onNew={() => {
         setChosen(null);
+        setSource(null);
         setChatKey((k) => k + 1);
       }}
       onSelect={setChosen}
@@ -46,20 +49,37 @@ export default function Home() {
               if (s.status === "done" || s.status === "error") history.update(active.jobId, { status: s.status });
             }}
           />
-          <button
-            type="button"
-            onClick={() => {
-              setChosen(null);
-              setChatKey((k) => k + 1);
-            }}
-            className="w-full rounded-2xl border border-line bg-white px-4 py-3 text-sm text-muted shadow-sm transition hover:border-accent hover:text-accent-ink"
-          >
-            ＋ 새 곡 변환하기
-          </button>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {active.status === "done" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSource({ jobId: active.jobId, title: active.title });
+                  setChosen(null);
+                  setChatKey((k) => k + 1);
+                }}
+                className="w-full rounded-2xl border border-accent bg-accent px-4 py-3 text-sm font-medium text-white shadow-sm transition hover:opacity-90"
+              >
+                🎻 다른 악기로 편곡하기
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setChosen(null);
+                setSource(null);
+                setChatKey((k) => k + 1);
+              }}
+              className="w-full rounded-2xl border border-line bg-white px-4 py-3 text-sm text-muted shadow-sm transition hover:border-accent hover:text-accent-ink"
+            >
+              ＋ 새 곡 변환하기
+            </button>
+          </div>
         </div>
       ) : (
         <Chat
           key={chatKey}
+          source={source ?? undefined}
           onQuotaChange={() => setQuotaVersion((v) => v + 1)}
           onFirstMessage={() => setChosen((c) => (c === undefined ? null : c))}
         />

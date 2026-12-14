@@ -2,16 +2,18 @@
 
 import { useEffect, useRef, useState } from "react";
 import JobCard from "./JobCard";
-import { createTicket, readMediaDuration, uploadJob } from "@/lib/api";
-import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, StartInput } from "@/lib/chat";
+import { arrangeJob, createTicket, readMediaDuration, uploadJob } from "@/lib/api";
+import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, RearrangeInput, StartInput } from "@/lib/chat";
 import { history, useHistory } from "@/lib/history";
-import { site, UPLOAD_LIMITS } from "@/lib/site";
+import { ARRANGEMENTS, describeParts, site, UPLOAD_LIMITS } from "@/lib/site";
 
 type Props = {
   /** 변환을 시작해 사이드바 사용량이 바뀌었을 때 */
   onQuotaChange?: () => void;
   /** 사용자가 처음 말을 걸었을 때 (새로 고침 복원 기능이 대화를 가리지 않도록 페이지에 알림) */
   onFirstMessage?: () => void;
+  /** 지난 변환을 다른 편성으로 바꾸려고 연 대화 (사이드바의 "다른 악기로 편곡") */
+  source?: { jobId: string; title: string };
 };
 
 /** start_transcription 도구 하나의 실행 상태 (tool_use id 별) */
@@ -26,6 +28,13 @@ function fmtSec(s: number) {
   return `${Math.floor(s / 60)}분 ${Math.round(s % 60)}초`;
 }
 const ATTACH_PREFIX = "[첨부 파일] ";
+const SOURCE_PREFIX = "[편곡할 곡] ";
+const TOOL_NAMES = new Set(["start_transcription", "rearrange"]);
+
+function labelOf(arrangement: StartInput["arrangement"], parts?: StartInput["parts"]): string | undefined {
+  if (arrangement === "custom" && parts?.length) return describeParts(parts);
+  return ARRANGEMENTS.find((a) => a.value === arrangement)?.label;
+}
 
 /** 마지막 AI 메시지에서 아직 결과를 보내지 않은 도구 호출들 */
 function pendingToolUses(messages: ApiMessage[]): ToolUse[] {
@@ -38,7 +47,7 @@ function pendingToolUses(messages: ApiMessage[]): ToolUse[] {
  * 메인 채팅 (2-1). 입력창 하나 + 왼쪽 + 버튼(파일 첨부). AI 가 버튼으로 편성·난이도를 물은 뒤 변환을 시작한다.
  * 파일은 브라우저에 머물다가 AI 가 start_transcription 을 부르면 변환 서버로 바로 올라간다.
  */
-export default function Chat({ onQuotaChange, onFirstMessage }: Props) {
+export default function Chat({ onQuotaChange, onFirstMessage, source }: Props) {
   const items = useHistory();
   const [messages, setMessages] = useState<ApiMessage[]>([]);
   const [runs, setRuns] = useState<Record<string, Run>>({});
@@ -70,8 +79,8 @@ export default function Chat({ onQuotaChange, onFirstMessage }: Props) {
       if (!res.ok || "error" in body) throw new Error("error" in body ? body.error : `오류 (${res.status})`);
       const withReply: ApiMessage[] = [...next, { role: "assistant", content: body.content as unknown as ApiBlock[] }];
       setMessages(withReply);
-      const start = body.content.find((b): b is ToolUse => b.type === "tool_use" && b.name === "start_transcription");
-      if (start) void runStart(start, withReply);
+      const action = body.content.find((b): b is ToolUse => b.type === "tool_use" && TOOL_NAMES.has(b.name));
+      if (action) void (action.name === "rearrange" ? runRearrange(action, withReply) : runStart(action, withReply));
     } catch (e) {
       setError(e instanceof Error ? e.message : "AI 응답을 받지 못했습니다");
     } finally {
@@ -93,7 +102,8 @@ export default function Chat({ onQuotaChange, onFirstMessage }: Props) {
       setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio: 0, title } }));
       try {
         const { ticket, apiUrl } = await createTicket();
-        const opts = { arrangement: input.arrangement, instrument: input.instrument, level: input.level, title };
+        const parts = input.arrangement === "custom" ? input.parts : undefined;
+        const opts = { arrangement: input.arrangement, instrument: input.instrument, level: input.level, title, parts };
         const { job_id, access_key } = await uploadJob(apiUrl, ticket, file.file, opts, (ratio) =>
           setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio, title } })),
         );
@@ -104,6 +114,7 @@ export default function Chat({ onQuotaChange, onFirstMessage }: Props) {
           title,
           arrangement: input.arrangement,
           level: input.level,
+          description: labelOf(input.arrangement, parts),
           createdAt: new Date().toISOString(),
           status: "running",
         });
@@ -124,6 +135,52 @@ export default function Chat({ onQuotaChange, onFirstMessage }: Props) {
     ]);
   }
 
+  /** 끝난 곡을 다른 편성으로: 원본 작업의 열쇠로 변환 서버에 바로 요청 (파일·사용량 필요 없음) */
+  async function runRearrange(tool: ToolUse, current: ApiMessage[]) {
+    if (startedRef.current.has(tool.id)) return;
+    startedRef.current.add(tool.id);
+    const input = tool.input as RearrangeInput;
+    const src = history.all().find((h) => h.jobId === input.job_id);
+    let result: { content: string; is_error?: boolean };
+    if (!src?.accessKey || !src.apiUrl) {
+      setRuns((r) => ({ ...r, [tool.id]: { state: "failed", error: "원본 곡을 찾지 못했습니다" } }));
+      result = { content: "그 작업 번호의 곡을 이 브라우저 기록에서 찾지 못했습니다. 파일을 다시 올려 달라고 안내하세요.", is_error: true };
+    } else {
+      const parts = input.arrangement === "custom" ? input.parts : undefined;
+      try {
+        const { job_id, access_key } = await arrangeJob(src.apiUrl, src.jobId, src.accessKey, {
+          arrangement: input.arrangement,
+          instrument: input.instrument,
+          level: input.level,
+          parts,
+          title: src.title,
+        });
+        history.add({
+          jobId: job_id,
+          accessKey: access_key,
+          apiUrl: src.apiUrl,
+          title: src.title,
+          arrangement: input.arrangement,
+          level: input.level,
+          description: labelOf(input.arrangement, parts),
+          sourceJob: src.sourceJob ?? src.jobId,
+          createdAt: new Date().toISOString(),
+          status: "running",
+        });
+        setRuns((r) => ({ ...r, [tool.id]: { state: "started", jobId: job_id } }));
+        result = { content: `다시 편곡을 시작했습니다 (작업 ${job_id}, 원본 ${src.sourceJob ?? src.jobId}). 몇 초 뒤 화면 카드에 결과가 나옵니다.` };
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "다시 편곡하지 못했습니다";
+        setRuns((r) => ({ ...r, [tool.id]: { state: "failed", error: msg } }));
+        result = { content: `시작하지 못했습니다: ${msg}`, is_error: true };
+      }
+    }
+    await ask([
+      ...current,
+      { role: "user", content: [{ type: "tool_result", tool_use_id: tool.id, content: result.content, is_error: result.is_error }] },
+    ]);
+  }
+
   /** 사용자 입력(글 또는 버튼 선택)을 보낸다. 대기 중인 도구 호출에는 결과를 붙여 대화 형식을 맞춘다. */
   function send(opts: { text?: string; choice?: { label: string; value: string } }) {
     if (thinking) return;
@@ -136,6 +193,9 @@ export default function Chat({ onQuotaChange, onFirstMessage }: Props) {
         tool_use_id: t.id,
         content: opts.choice ? `사용자 선택: ${opts.choice.value} (${opts.choice.label})` : `사용자가 버튼 대신 직접 입력함: ${typed}`,
       });
+    }
+    if (source && messages.length === 0) {
+      content.push({ type: "text", text: `${SOURCE_PREFIX}${source.title} (작업 번호 ${source.jobId})` });
     }
     const isNewAttachment = file && !messages.some((m) => JSON.stringify(m.content).includes(`${ATTACH_PREFIX}${file.file.name}`));
     if (isNewAttachment && file) {
@@ -261,9 +321,13 @@ export default function Chat({ onQuotaChange, onFirstMessage }: Props) {
     <div className={`mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 ${empty ? "justify-center py-10" : "py-6"}`}>
       {empty ? (
         <section className="mb-6 break-keep text-center">
-          <h1 className="text-2xl font-bold tracking-tight md:text-3xl">{site.tagline}</h1>
+          <h1 className="text-2xl font-bold tracking-tight md:text-3xl">
+            {source ? `「${source.title}」를 어떤 악기로 바꿀까요?` : site.tagline}
+          </h1>
           <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-muted">
-            + 버튼으로 음원·동영상을 올리면, 몇 가지를 여쭤본 뒤 악보로 만들어 드립니다.
+            {source
+              ? "예: 멜로디는 플루트, 반주는 피아노, 베이스는 첼로 — 몇 초면 새 악보가 나옵니다."
+              : "+ 버튼으로 음원·동영상을 올리면, 몇 가지를 여쭤본 뒤 악보로 만들어 드립니다. 총보를 본 뒤 원하는 악기 편성으로 바꿀 수도 있어요."}
           </p>
         </section>
       ) : (
@@ -276,7 +340,12 @@ export default function Chat({ onQuotaChange, onFirstMessage }: Props) {
               return (
                 <div key={i} className="flex flex-col items-end gap-1.5">
                   {texts.map((b, j) =>
-                    b.text.startsWith(ATTACH_PREFIX) ? (
+                    b.text.startsWith(SOURCE_PREFIX) ? (
+                      <span key={j} className="inline-flex items-center gap-2 rounded-xl border border-line bg-paper px-3 py-1.5 text-sm">
+                        <span aria-hidden>🎼</span>
+                        {source?.title ?? b.text.slice(SOURCE_PREFIX.length)}
+                      </span>
+                    ) : b.text.startsWith(ATTACH_PREFIX) ? (
                       <span key={j} className="inline-flex items-center gap-2 rounded-xl border border-line bg-paper px-3 py-1.5 text-sm">
                         <span aria-hidden>🎵</span>
                         {b.text.slice(ATTACH_PREFIX.length)}
@@ -322,13 +391,13 @@ export default function Chat({ onQuotaChange, onFirstMessage }: Props) {
                       </div>
                     );
                   }
-                  if (b.type === "tool_use" && b.name === "start_transcription") {
+                  if (b.type === "tool_use" && TOOL_NAMES.has(b.name)) {
                     const run = runs[b.id];
                     if (!run) return null;
                     if (run.state === "failed") {
                       return (
                         <p key={j} className="text-sm text-red-600">
-                          변환을 시작하지 못했습니다: {run.error}
+                          {b.name === "rearrange" ? "편곡을" : "변환을"} 시작하지 못했습니다: {run.error}
                         </p>
                       );
                     }
@@ -344,6 +413,7 @@ export default function Chat({ onQuotaChange, onFirstMessage }: Props) {
                             title: run.title,
                             arrangement: input.arrangement,
                             level: input.level,
+                            description: labelOf(input.arrangement, input.arrangement === "custom" ? input.parts : []),
                             createdAt: new Date().toISOString(),
                             status: "running",
                           }}
