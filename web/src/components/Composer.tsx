@@ -6,6 +6,8 @@ import { readMediaDuration, type UploadOptions } from "@/lib/api";
 
 type Props = {
   disabled?: boolean;
+  /** 결과를 보는 중에는 접힌 한 줄 버튼으로 두고, 누르면 펼친다 */
+  collapsible?: boolean;
   onSubmit: (file: File, opts: UploadOptions) => Promise<void>;
 };
 
@@ -17,8 +19,9 @@ function fmtSec(s: number) {
 }
 
 /** 대화창 입력부: 파일 끌어놓기 + 편성·악기·난이도 선택 + 요청 문장 + 변환 시작 */
-export default function Composer({ disabled, onSubmit }: Props) {
+export default function Composer({ disabled, collapsible, onSubmit }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const [expanded, setExpanded] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [duration, setDuration] = useState<number | null>(null);
   const [arrangement, setArrangement] = useState<Arrangement>("score");
@@ -68,6 +71,7 @@ export default function Composer({ disabled, onSubmit }: Props) {
       setFile(null);
       setDuration(null);
       setRequest("");
+      setExpanded(false);
       if (inputRef.current) inputRef.current.value = "";
     } catch (e) {
       setError(e instanceof Error ? e.message : "변환을 시작하지 못했습니다");
@@ -78,8 +82,27 @@ export default function Composer({ disabled, onSubmit }: Props) {
 
   const isEnsemble = arrangement !== "score";
 
+  if (collapsible && !expanded) {
+    return (
+      <button
+        type="button"
+        onClick={() => setExpanded(true)}
+        className="w-full rounded-2xl border border-line bg-white px-4 py-3 text-sm text-muted shadow-sm transition hover:border-accent hover:text-accent-ink"
+      >
+        ＋ 다른 곡 변환하기
+      </button>
+    );
+  }
+
   return (
     <div className="rounded-2xl border border-line bg-white shadow-sm">
+      {collapsible && (
+        <div className="flex justify-end px-3 pt-2">
+          <button type="button" onClick={() => setExpanded(false)} className="text-xs text-muted hover:text-foreground">
+            접기 ✕
+          </button>
+        </div>
+      )}
       {/* 파일 끌어놓기 */}
       <div
         onDragOver={(e) => {

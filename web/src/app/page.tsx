@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import AppShell from "@/components/AppShell";
 import Composer from "@/components/Composer";
 import JobCard from "@/components/JobCard";
@@ -15,8 +15,14 @@ export default function Home() {
   const [uploading, setUploading] = useState<{ tempId: string; ratio: number; title: string; opts: UploadOptions } | null>(
     null,
   );
-  // 새로 고침해도 진행 중이던 작업 카드가 돌아온다
-  const activeJobId = chosen === undefined ? (items.find((h) => h.status === "running")?.jobId ?? null) : chosen;
+  // 새로 고침해도 진행 중이던 작업 카드가 돌아온다 (localStorage 는 마운트 뒤에만 읽을 수 있어 effect 에서 한 번 고른다)
+  useEffect(() => {
+    if (chosen !== undefined) return;
+    const running = items.find((h) => h.status === "running");
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 외부 저장소(localStorage) 복원
+    if (running) setChosen(running.jobId);
+  }, [items, chosen]);
+  const activeJobId = chosen ?? null;
   const setActiveJobId = (id: string | null) => setChosen(id);
 
   async function start(file: File, opts: UploadOptions) {
@@ -89,7 +95,7 @@ export default function Home() {
         </div>
 
         <div className="sticky bottom-0 mt-8 bg-background/90 pb-2 pt-3 backdrop-blur">
-          <Composer disabled={!!uploading} onSubmit={start} />
+          <Composer disabled={!!uploading} collapsible={!!active || !!uploading} onSubmit={start} />
         </div>
       </div>
     </AppShell>

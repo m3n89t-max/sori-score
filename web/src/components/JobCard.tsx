@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import ResultPanel from "./ResultPanel";
 import { getJob, retryJob, type JobStatus } from "@/lib/api";
 import { ARRANGEMENTS, LEVELS } from "@/lib/site";
 import type { HistoryItem } from "@/lib/history";
@@ -127,10 +128,11 @@ export default function JobCard({ item, apiUrl, uploadRatio, onStatus }: Props) 
             </button>
           </div>
         ) : status.status === "done" ? (
-          <p className="text-accent-ink">
-            변환 완료{status.seconds ? ` (${Math.round(status.seconds)}초)` : ""} — 악보 미리보기와 내려받기는 다음
-            단계(1-6)에서 이 자리에 표시됩니다.
-          </p>
+          item.accessKey ? (
+            <ResultPanel apiUrl={apiUrl} jobId={item.jobId} accessKey={item.accessKey} status={status} />
+          ) : (
+            <p className="text-accent-ink">변환 완료</p>
+          )
         ) : (
           <Bar
             label={[
