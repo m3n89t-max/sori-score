@@ -1,0 +1,388 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import JobCard from "./JobCard";
+import { createTicket, readMediaDuration, uploadJob } from "@/lib/api";
+import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, StartInput } from "@/lib/chat";
+import { history, useHistory } from "@/lib/history";
+import { site, UPLOAD_LIMITS } from "@/lib/site";
+
+type Props = {
+  /** 변환을 시작해 사이드바 사용량이 바뀌었을 때 */
+  onQuotaChange?: () => void;
+};
+
+/** start_transcription 도구 하나의 실행 상태 (tool_use id 별) */
+type Run = { state: "uploading"; ratio: number; title: string } | { state: "started"; jobId: string } | { state: "failed"; error: string };
+
+type ToolUse = Extract<AssistantBlock, { type: "tool_use" }>;
+
+function fmtBytes(n: number) {
+  return n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : `${Math.round(n / 1024)}KB`;
+}
+function fmtSec(s: number) {
+  return `${Math.floor(s / 60)}분 ${Math.round(s % 60)}초`;
+}
+const ATTACH_PREFIX = "[첨부 파일] ";
+
+/** 마지막 AI 메시지에서 아직 결과를 보내지 않은 도구 호출들 */
+function pendingToolUses(messages: ApiMessage[]): ToolUse[] {
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== "assistant") return [];
+  return (last.content as unknown as AssistantBlock[]).filter((b): b is ToolUse => b.type === "tool_use");
+}
+
+/**
+ * 메인 채팅 (2-1). 입력창 하나 + 왼쪽 + 버튼(파일 첨부). AI 가 버튼으로 편성·난이도를 물은 뒤 변환을 시작한다.
+ * 파일은 브라우저에 머물다가 AI 가 start_transcription 을 부르면 변환 서버로 바로 올라간다.
+ */
+export default function Chat({ onQuotaChange }: Props) {
+  const items = useHistory();
+  const [messages, setMessages] = useState<ApiMessage[]>([]);
+  const [runs, setRuns] = useState<Record<string, Run>>({});
+  const [file, setFile] = useState<{ file: File; duration: number | null } | null>(null);
+  const [text, setText] = useState("");
+  const [thinking, setThinking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  // 같은 start_transcription 을 두 번 실행하지 않도록
+  const startedRef = useRef(new Set<string>());
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages, thinking, runs]);
+
+  async function ask(next: ApiMessage[]) {
+    setMessages(next);
+    setThinking(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: next }),
+      });
+      const body = (await res.json()) as ChatResponse;
+      if (!res.ok || "error" in body) throw new Error("error" in body ? body.error : `오류 (${res.status})`);
+      const withReply: ApiMessage[] = [...next, { role: "assistant", content: body.content as unknown as ApiBlock[] }];
+      setMessages(withReply);
+      const start = body.content.find((b): b is ToolUse => b.type === "tool_use" && b.name === "start_transcription");
+      if (start) void runStart(start, withReply);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "AI 응답을 받지 못했습니다");
+    } finally {
+      setThinking(false);
+    }
+  }
+
+  /** AI 가 변환을 시작하라고 하면: 업로드 → 작업 카드 → 결과를 AI 에게 알려 마무리 한 마디를 받는다 */
+  async function runStart(tool: ToolUse, current: ApiMessage[]) {
+    if (startedRef.current.has(tool.id)) return;
+    startedRef.current.add(tool.id);
+    const input = tool.input as StartInput;
+    let result: { content: string; is_error?: boolean };
+    if (!file) {
+      setRuns((r) => ({ ...r, [tool.id]: { state: "failed", error: "첨부된 파일이 없습니다" } }));
+      result = { content: "첨부된 파일이 없어 시작하지 못했습니다. 사용자에게 + 버튼으로 파일을 올려 달라고 안내하세요.", is_error: true };
+    } else {
+      const title = input.title?.trim() || file.file.name.replace(/\.[^.]+$/, "");
+      setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio: 0, title } }));
+      try {
+        const { ticket, apiUrl } = await createTicket();
+        const opts = { arrangement: input.arrangement, instrument: input.instrument, level: input.level, title };
+        const { job_id, access_key } = await uploadJob(apiUrl, ticket, file.file, opts, (ratio) =>
+          setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio, title } })),
+        );
+        history.add({
+          jobId: job_id,
+          accessKey: access_key,
+          apiUrl,
+          title,
+          arrangement: input.arrangement,
+          level: input.level,
+          createdAt: new Date().toISOString(),
+          status: "running",
+        });
+        setRuns((r) => ({ ...r, [tool.id]: { state: "started", jobId: job_id } }));
+        setFile(null);
+        result = { content: `변환을 시작했습니다 (작업 ${job_id}). 진행 상황은 화면 카드에 표시됩니다.` };
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "업로드하지 못했습니다";
+        setRuns((r) => ({ ...r, [tool.id]: { state: "failed", error: msg } }));
+        result = { content: `시작하지 못했습니다: ${msg}`, is_error: true };
+      } finally {
+        onQuotaChange?.();
+      }
+    }
+    await ask([
+      ...current,
+      { role: "user", content: [{ type: "tool_result", tool_use_id: tool.id, content: result.content, is_error: result.is_error }] },
+    ]);
+  }
+
+  /** 사용자 입력(글 또는 버튼 선택)을 보낸다. 대기 중인 도구 호출에는 결과를 붙여 대화 형식을 맞춘다. */
+  function send(opts: { text?: string; choice?: { label: string; value: string } }) {
+    if (thinking) return;
+    const typed = opts.text?.trim() ?? "";
+    const pending = pendingToolUses(messages).filter((t) => t.name === "ask_choices");
+    const content: ApiBlock[] = [];
+    for (const t of pending) {
+      content.push({
+        type: "tool_result",
+        tool_use_id: t.id,
+        content: opts.choice ? `사용자 선택: ${opts.choice.value} (${opts.choice.label})` : `사용자가 버튼 대신 직접 입력함: ${typed}`,
+      });
+    }
+    const isNewAttachment = file && !messages.some((m) => JSON.stringify(m.content).includes(`${ATTACH_PREFIX}${file.file.name}`));
+    if (isNewAttachment && file) {
+      content.push({
+        type: "text",
+        text: `${ATTACH_PREFIX}${file.file.name} (${fmtBytes(file.file.size)}${file.duration !== null ? `, ${fmtSec(file.duration)}` : ""})`,
+      });
+    }
+    if (opts.choice) content.push({ type: "text", text: opts.choice.label });
+    else if (typed) content.push({ type: "text", text: typed });
+    if (content.length === 0) return;
+    setText("");
+    void ask([...messages, { role: "user", content }]);
+  }
+
+  async function pick(f: File | undefined) {
+    setError(null);
+    if (!f) return;
+    const ext = `.${f.name.split(".").pop()?.toLowerCase() ?? ""}`;
+    if (!(UPLOAD_LIMITS.accept as readonly string[]).includes(ext)) {
+      setError(`지원하지 않는 형식입니다. ${UPLOAD_LIMITS.accept.join(", ")} 파일을 올려 주세요.`);
+      return;
+    }
+    if (f.size > UPLOAD_LIMITS.maxBytes) {
+      setError(`파일이 ${fmtBytes(f.size)} 입니다. 50MB 이하만 올릴 수 있습니다.`);
+      return;
+    }
+    const duration = await readMediaDuration(f);
+    if (duration !== null && duration > UPLOAD_LIMITS.maxSeconds) {
+      setError(`길이가 ${fmtSec(duration)} 입니다. 10분 이하 음원만 올릴 수 있습니다.`);
+      return;
+    }
+    setFile({ file: f, duration });
+    textRef.current?.focus();
+  }
+
+  const empty = messages.length === 0;
+  const pending = pendingToolUses(messages);
+  const lastIndex = messages.length - 1;
+
+  const composer = (
+    <div
+      className="rounded-3xl border border-line bg-white shadow-sm focus-within:border-accent/60"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        void pick(e.dataTransfer.files[0]);
+      }}
+    >
+      {file && (
+        <div className="px-4 pt-3">
+          <span className="inline-flex max-w-full items-center gap-2 rounded-xl border border-line bg-paper px-3 py-1.5 text-sm">
+            <span aria-hidden>🎵</span>
+            <span className="truncate">{file.file.name}</span>
+            <span className="shrink-0 text-xs text-muted">
+              {fmtBytes(file.file.size)}
+              {file.duration !== null && ` · ${fmtSec(file.duration)}`}
+            </span>
+            <button
+              type="button"
+              onClick={() => setFile(null)}
+              aria-label="첨부 취소"
+              className="shrink-0 rounded px-1 text-muted hover:text-foreground"
+            >
+              ✕
+            </button>
+          </span>
+        </div>
+      )}
+      <div className="flex items-end gap-2 p-2">
+        <input
+          ref={inputRef}
+          type="file"
+          accept={UPLOAD_LIMITS.accept.join(",")}
+          className="hidden"
+          onChange={(e) => {
+            void pick(e.target.files?.[0]);
+            e.target.value = "";
+          }}
+        />
+        <button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          aria-label="음원·동영상 파일 올리기"
+          title="음원·동영상 파일 올리기 (mp3·wav·m4a·mp4·mov, 10분·50MB 이하)"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line text-xl text-muted transition hover:border-accent hover:text-accent-ink"
+        >
+          +
+        </button>
+        <textarea
+          ref={textRef}
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            e.target.style.height = "auto";
+            e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              send({ text });
+            }
+          }}
+          rows={1}
+          placeholder={file ? "원하는 편성을 적거나 그냥 보내세요" : "음원을 올리거나 메시지 입력"}
+          className="max-h-40 min-h-10 flex-1 resize-none bg-transparent px-2 py-2 text-[15px] outline-none placeholder:text-muted"
+        />
+        <button
+          type="button"
+          onClick={() => send({ text })}
+          disabled={thinking || (!text.trim() && !file)}
+          aria-label="보내기"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-white transition hover:bg-accent-ink disabled:cursor-not-allowed disabled:opacity-30"
+        >
+          ↑
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className={`mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 ${empty ? "justify-center py-10" : "py-6"}`}>
+      {empty ? (
+        <section className="mb-6 break-keep text-center">
+          <h1 className="text-2xl font-bold tracking-tight md:text-3xl">{site.tagline}</h1>
+          <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-muted">
+            + 버튼으로 음원·동영상을 올리면, 몇 가지를 여쭤본 뒤 악보로 만들어 드립니다.
+          </p>
+        </section>
+      ) : (
+        <div className="flex-1 space-y-4 pb-4">
+          {messages.map((m, i) => {
+            const blocks = m.content;
+            if (m.role === "user") {
+              const texts = blocks.filter((b): b is { type: "text"; text: string } => b.type === "text");
+              if (texts.length === 0) return null; // 도구 결과만 있는 메시지는 화면에 보이지 않음
+              return (
+                <div key={i} className="flex flex-col items-end gap-1.5">
+                  {texts.map((b, j) =>
+                    b.text.startsWith(ATTACH_PREFIX) ? (
+                      <span key={j} className="inline-flex items-center gap-2 rounded-xl border border-line bg-paper px-3 py-1.5 text-sm">
+                        <span aria-hidden>🎵</span>
+                        {b.text.slice(ATTACH_PREFIX.length)}
+                      </span>
+                    ) : (
+                      <div key={j} className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-paper px-4 py-2.5 text-[15px]">
+                        {b.text}
+                      </div>
+                    ),
+                  )}
+                </div>
+              );
+            }
+            return (
+              <div key={i} className="space-y-3">
+                {(blocks as unknown as AssistantBlock[]).map((b, j) => {
+                  if (b.type === "text" && b.text.trim()) {
+                    return (
+                      <p key={j} className="whitespace-pre-wrap text-[15px] leading-relaxed">
+                        {b.text}
+                      </p>
+                    );
+                  }
+                  if (b.type === "tool_use" && b.name === "ask_choices") {
+                    const input = b.input as ChoicesInput;
+                    const active = i === lastIndex && pending.some((p) => p.id === b.id) && !thinking;
+                    return (
+                      <div key={j}>
+                        {input.question && <p className="mb-2 text-[15px] font-medium">{input.question}</p>}
+                        <div className="flex flex-wrap gap-2">
+                          {input.options?.map((o) => (
+                            <button
+                              key={o.value}
+                              type="button"
+                              disabled={!active}
+                              onClick={() => send({ choice: o })}
+                              className="rounded-full border border-line px-4 py-1.5 text-sm transition enabled:hover:border-accent enabled:hover:bg-paper enabled:hover:text-accent-ink disabled:opacity-50"
+                            >
+                              {o.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  }
+                  if (b.type === "tool_use" && b.name === "start_transcription") {
+                    const run = runs[b.id];
+                    if (!run) return null;
+                    if (run.state === "failed") {
+                      return (
+                        <p key={j} className="text-sm text-red-600">
+                          변환을 시작하지 못했습니다: {run.error}
+                        </p>
+                      );
+                    }
+                    if (run.state === "uploading") {
+                      const input = b.input as StartInput;
+                      return (
+                        <JobCard
+                          key={j}
+                          apiUrl=""
+                          uploadRatio={run.ratio}
+                          item={{
+                            jobId: b.id,
+                            title: run.title,
+                            arrangement: input.arrangement,
+                            level: input.level,
+                            createdAt: new Date().toISOString(),
+                            status: "running",
+                          }}
+                        />
+                      );
+                    }
+                    const item = items.find((h) => h.jobId === run.jobId);
+                    if (!item?.apiUrl) return null;
+                    return (
+                      <JobCard
+                        key={run.jobId}
+                        item={item}
+                        apiUrl={item.apiUrl}
+                        onStatus={(s) => {
+                          if (s.status === "done" || s.status === "error") history.update(item.jobId, { status: s.status });
+                        }}
+                      />
+                    );
+                  }
+                  return null;
+                })}
+              </div>
+            );
+          })}
+          {thinking && (
+            <div className="flex gap-1 py-2" aria-label="답변 쓰는 중">
+              <span className="h-2 w-2 animate-bounce rounded-full bg-muted/60 [animation-delay:-0.3s]" />
+              <span className="h-2 w-2 animate-bounce rounded-full bg-muted/60 [animation-delay:-0.15s]" />
+              <span className="h-2 w-2 animate-bounce rounded-full bg-muted/60" />
+            </div>
+          )}
+          <div ref={bottomRef} />
+        </div>
+      )}
+
+      <div className={empty ? "" : "sticky bottom-0 bg-background/90 pb-2 pt-2 backdrop-blur"}>
+        {error && <p className="mb-2 px-2 text-sm text-red-600">{error}</p>}
+        {composer}
+        <p className="mt-2 break-keep text-center text-[11px] text-muted">
+          본인에게 권리가 있거나 허락받은 음원만 올려 주세요. 결과 파일은 30일 뒤 삭제됩니다.
+        </p>
+      </div>
+    </div>
+  );
+}
