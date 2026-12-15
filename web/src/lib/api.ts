@@ -44,7 +44,7 @@ export type ScoreEdit = {
   tempo?: number;
 };
 
-export type FileKind = "musicxml" | "midi" | "pdf" | "tab_pdf" | "gp5" | "analysis" | "parts";
+export type FileKind = "musicxml" | "midi" | "pdf" | "tab_pdf" | "gp5" | "analysis" | "parts" | "mp3";
 
 export type UploadOptions = {
   arrangement: Arrangement;
@@ -54,6 +54,7 @@ export type UploadOptions = {
   request?: string; // 요청 문장 — 지금은 저장만 (3단계에서 Claude API 로 해석)
   parts?: PartSpec[]; // arrangement === "custom" 일 때 역할별 악기
   chordSheet?: string[]; // 코드 악보에서 읽은 코드 (연주 순서)
+  lyricsSheet?: string; // 가사 악보에서 읽은 가사 (부르는 순서)
   sources?: Source[]; // 비우면 엔진이 들리는 악기를 자동 감지, ["guitar"] = 기타 솔로
   pages?: File[]; // 악보 사진이 여러 장일 때 2장째부터 (3-4)
 };
@@ -179,6 +180,7 @@ export function uploadJob(
   form.append("title", opts.title);
   if (opts.parts) form.append("parts", JSON.stringify(opts.parts));
   if (opts.chordSheet?.length) form.append("chord_sheet", JSON.stringify(opts.chordSheet));
+  if (opts.lyricsSheet) form.append("lyrics_sheet", opts.lyricsSheet);
   if (opts.sources?.length) form.append("sources", JSON.stringify(opts.sources));
   for (const p of opts.pages ?? []) form.append("pages", p, p.name);
   return new Promise((resolve, reject) => {
@@ -221,6 +223,7 @@ export async function uploadJobFromLink(
   form.append("title", opts.title);
   if (opts.parts) form.append("parts", JSON.stringify(opts.parts));
   if (opts.chordSheet?.length) form.append("chord_sheet", JSON.stringify(opts.chordSheet));
+  if (opts.lyricsSheet) form.append("lyrics_sheet", opts.lyricsSheet);
   if (opts.sources?.length) form.append("sources", JSON.stringify(opts.sources));
   const res = await fetch(`${apiUrl}/jobs/link`, { method: "POST", headers: { "X-Upload-Ticket": ticket }, body: form });
   if (!res.ok) throw new ApiError(await readError(res, `링크 변환 요청 실패 (${res.status})`), res.status);
@@ -232,7 +235,7 @@ export async function arrangeJob(
   apiUrl: string,
   jobId: string,
   accessKey: string,
-  body: { arrangement: Arrangement; instrument: Instrument; level: Level; parts?: PartSpec[]; title?: string; chord_sheet?: string[] },
+  body: { arrangement: Arrangement; instrument: Instrument; level: Level; parts?: PartSpec[]; title?: string; chord_sheet?: string[]; lyrics_sheet?: string },
 ): Promise<{ job_id: string; access_key: string }> {
   const res = await fetch(`${apiUrl}/jobs/${jobId}/arrange`, {
     method: "POST",

@@ -25,6 +25,7 @@ export type StartInput = {
   title: string;
   parts: PartSpec[]; // custom 일 때만 쓰임
   chord_sheet: string[]; // 코드 악보에서 읽은 코드 (연주 순서). 없으면 빈 목록
+  lyrics_sheet: string; // 가사 악보(사진·PDF)에서 읽은 가사 (부르는 순서). 없으면 빈 문자열
   source_url: string; // 링크 채보(2-4): 사용자가 붙인 링크. 파일 첨부면 빈 문자열
   sources: "guitar"[]; // 빈 목록이면 자동 감지, ["guitar"] = 기타 솔로
   from_sheet: boolean; // 음원 없이 [악보] 사진·PDF 만으로 편곡 (3-4): 첨부한 악보 파일을 올린다
@@ -61,6 +62,7 @@ export type RearrangeInput = {
   level: "faithful" | "easy";
   parts: PartSpec[];
   chord_sheet: string[];
+  lyrics_sheet: string;
 };
 
 export type ChatResponse = { content: AssistantBlock[]; stop_reason: string | null } | { error: string };

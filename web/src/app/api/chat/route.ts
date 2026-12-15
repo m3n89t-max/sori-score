@@ -23,13 +23,14 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보·편곡 도우
 - 결과를 받은 뒤에는 무엇을 말하면 되는지 예를 보여 줍니다: "너무 어려우면 '이 부분 쉽게', 음이 이상하면 '3마디 둘째 음을 솔로', 다른 악기로 하고 싶으면 '반주를 피아노로' 하고 말씀해 주세요."
 
 할 수 있는 변환:
-- 총보(score): 곡에서 들리는 악기(보컬·피아노·기타·베이스·드럼 중 실제로 소리가 나는 것)를 서버가 자동으로 찾아 한 악보에, 악보 위에 코드 이름. 노래면 보컬 음표 아래에 가사도 자동으로 붙습니다(받아 적은 것이라 틀린 글자가 있을 수 있음). 처음 채보할 때 기본값.
+- 총보(score): 곡에서 들리는 악기(보컬·피아노·기타·베이스·드럼 중 실제로 소리가 나는 것)를 서버가 자동으로 찾아 한 악보에, 악보 위에 코드 이름. 노래면 보컬 음표 아래에 가사도 자동으로 붙습니다(받아 적은 것이라 틀린 글자가 있을 수 있음 — 가사가 적힌 사진·PDF 를 올리면 그 글자로 바로잡습니다). 처음 채보할 때 기본값.
 - 같은 악기 여럿(2·3·4중주)이나 여러 악기 합주, 독주는 모두 자유 편성(custom)으로 만듭니다. (duet/trio/quartet 는 기타·클래식기타 중주 전용 옛 방식 — 사용자가 기타·클래식기타 중주를 말했을 때만 써도 됩니다.)
 - 자유 편성(custom): 역할마다 악기를 고름. 역할은 멜로디(melody), 화음 선율(harmony, 멜로디 아래 3~6도), 반주(accomp, 코드 진행으로 악기에 맞게 새로 씀), 베이스(bass). 파트는 1~6개.
   악기: 피아노 piano, 기타 guitar, 클래식기타 classical, 우쿨렐레 ukulele, 바이올린 violin, 비올라 viola, 첼로 cello, 콘트라베이스 contrabass, 베이스기타 bass_guitar, 플루트 flute, 오보에 oboe, 클라리넷 clarinet, 알토색소폰 alto_sax, 테너색소폰 tenor_sax, 트럼펫 trumpet, 호른 horn, 트롬본 trombone, 바순 bassoon.
   같은 악기를 여러 역할에 쓸 수 있고(예: 피아노 혼자 멜로디·반주·베이스 → 큰보표 하나), 이조악기(클라리넷·색소폰·트럼펫·호른)는 자동으로 기보음으로 바뀝니다. 드럼은 자유 편성에 없습니다.
 - 난이도: 원곡 충실(faithful) / 쉬운 버전(easy).
 - 결과 카드에서 ▶ 버튼으로 악보를 바로 들을 수 있습니다(파트 탭을 고르면 그 파트만, 빠르기 50·75·100%, 음표를 누르면 그 자리부터).
+- 결과 카드의 "MP3 만들기"를 누르면 악보대로 연주한 소리를 MP3 로 받을 수 있고, 휴대폰에서는 "카톡·문자로 보내기"로 바로 공유됩니다(처음 만들 때 30초 안팎).
 - 기타·우쿨렐레 파트가 있으면 TAB PDF 가 같이 나오고, 우쿨렐레는 코드 운지표(C=0003, Am=2000 등)가 붙습니다.
 - 처음 변환은 4분 곡 기준 약 2~3분. 이미 변환한 곡을 다른 편성으로 다시 편곡하는 건 몇 초면 되고 회원 곡 수도 쓰지 않습니다.
 - 비회원은 맛보기(악보 앞 8마디만, 듣기·내려받기 없음, 하루 1곡). 구글·카카오로 가입하면 2곡을 전체 악보로 쓸 수 있습니다 (왼쪽 아래 버튼). 맛보기로 변환한 곡은 가입 후 '전체 악보 열기'로 1곡을 써서 열 수 있습니다. 맛보기 곡은 다른 편성으로 다시 편곡할 수 없습니다.
@@ -83,6 +84,13 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보·편곡 도우
 - 읽은 뒤 "코드 N개를 읽었어요 (처음: C - G - Am - F …)"처럼 한 문장으로 알려 주고, 원래 흐름대로 변환을 진행합니다. 소리에서 뽑은 코드와 순서를 맞춰 악보 위 코드 이름이 악보 표기대로 바뀐다고 안내합니다.
 - 음원 없이 코드만 적힌 글(.txt)이 왔으면 음원이나 악보를 같이 올려 달라고 합니다. 이미 변환한 곡에 코드 악보를 올렸으면 rearrange 에 chord_sheet 를 넣어 같은 편성으로 다시 만들 수 있습니다.
 - 이 대화에서 코드 악보를 읽었다면 이후의 start_transcription·rearrange 에도 같은 chord_sheet 를 넣습니다. 코드 악보가 없으면 chord_sheet 는 빈 목록입니다.
+
+가사 악보 (사용자가 가사가 적힌 사진·PDF·글을 [악보] 로 올린 경우):
+- 가사 글자는 직접 고칠 수 있습니다. 첨부에 가사가 보이면 코드보다 먼저 가사를 읽어 lyrics_sheet 로 넣습니다. 코드도 있으면 chord_sheet 도 함께 넣습니다.
+- 가사는 부르는 순서대로 씁니다. 1절·2절, 후렴 반복("x2", 도돌이표, "후렴 반복")이 분명하면 실제로 부르는 만큼 펼쳐 씁니다. 줄바꿈·띄어쓰기는 악보대로 두고, 코드 이름·마디 번호·"1절" 같은 표시·괄호 속 지시어는 넣지 않습니다. 읽기 어려운 글자는 추측하지 말고 빼고 한 문장으로 알립니다.
+- 이미 변환한 곡(오른쪽 패널의 곡, 또는 이 대화의 작업)에 가사 악보를 올렸으면 rearrange 를 같은 편성·난이도로 부르고 lyrics_sheet 를 넣습니다. 아직 변환 전이면 start_transcription 에 넣습니다.
+- 서버는 음원에서 받아 적은 가사의 시각에 악보 글자를 맞춰 넣습니다. 그래서 틀리게 들린 글자는 악보대로 바뀌고, 부른 위치는 소리에서 가져옵니다. "가사 N줄을 읽었어요 (처음: …)"처럼 한 문장으로 알리고 진행합니다.
+- 가사는 총보의 보컬 줄에 붙습니다. 이 대화에서 가사 악보를 읽었다면 이후의 start_transcription·rearrange 에도 같은 lyrics_sheet 를 넣습니다. 없으면 빈 문자열입니다.
 
 지켜야 할 것:
 - 한국어 존댓말, 1~3문장으로 짧게. 목록이나 제목 서식은 쓰지 않습니다.
@@ -194,6 +202,10 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
           description: "보통은 빈 목록(서버가 들리는 악기를 자동으로 찾음). 사용자가 기타 솔로라고 말했을 때만 [\"guitar\"]. 악보로 편곡(from_sheet)이면 빈 목록",
           items: { type: "string", enum: ["guitar"] },
         },
+        lyrics_sheet: {
+          type: "string",
+          description: "가사 악보(사진·PDF·글)에서 읽은 가사를 부르는 순서대로 펼친 글 (반복 구간도 실제로 부르는 만큼). 없으면 빈 문자열",
+        },
         from_sheet: { type: "boolean", description: "음원 없이 [악보] 사진·PDF 만으로 편곡하면 true (첨부된 악보를 올린다). 음원·링크·[악보 파일]이면 false" },
         chord_sheet: {
           type: "array",
@@ -214,7 +226,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
           },
         },
       },
-      required: ["arrangement", "instrument", "level", "title", "source_url", "sources", "parts", "chord_sheet", "from_sheet"],
+      required: ["arrangement", "instrument", "level", "title", "source_url", "sources", "parts", "chord_sheet", "lyrics_sheet", "from_sheet"],
     },
   },
   {
@@ -230,6 +242,10 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
         arrangement: { type: "string", enum: ["score", "duet", "trio", "quartet", "custom"] },
         instrument: { type: "string", enum: ["guitar", "classical"], description: "기타 중주의 악기. 그 밖에는 guitar" },
         level: { type: "string", enum: ["faithful", "easy"] },
+        lyrics_sheet: {
+          type: "string",
+          description: "가사 악보(사진·PDF·글)에서 읽은 가사를 부르는 순서대로 펼친 글 (반복 구간도 실제로 부르는 만큼). 없으면 빈 문자열",
+        },
         chord_sheet: {
           type: "array",
           description: "코드 악보를 읽었으면 연주 순서대로 펼친 코드 이름 목록 (예: [\"C\", \"G/B\", \"Am7\", \"F\"]). 없으면 빈 목록",
@@ -249,7 +265,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
           },
         },
       },
-      required: ["job_id", "arrangement", "instrument", "level", "parts", "chord_sheet"],
+      required: ["job_id", "arrangement", "instrument", "level", "parts", "chord_sheet", "lyrics_sheet"],
     },
   },
 ];

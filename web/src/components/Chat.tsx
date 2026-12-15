@@ -171,8 +171,9 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
         const { ticket, apiUrl, plan } = t;
         const parts = input.arrangement === "custom" ? input.parts : undefined;
         const chordSheet = input.chord_sheet?.length ? input.chord_sheet : undefined;
+        const lyricsSheet = input.lyrics_sheet?.trim() ? input.lyrics_sheet.trim().slice(0, 6000) : undefined;
         const sources = input.sources?.length && !sheetMain ? input.sources : undefined;
-        const opts = { arrangement: input.arrangement, instrument: input.instrument, level: input.level, title, parts, chordSheet, sources,
+        const opts = { arrangement: input.arrangement, instrument: input.instrument, level: input.level, title, parts, chordSheet, lyricsSheet, sources,
           pages: sheetMain ? sheetPages : undefined };
         const { job_id, access_key } = upload
           ? await uploadJob(apiUrl, ticket, upload, opts, (ratio) =>
@@ -247,6 +248,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
           parts,
           title: src.title,
           chord_sheet: input.chord_sheet?.length ? input.chord_sheet : undefined,
+          lyrics_sheet: input.lyrics_sheet?.trim() ? input.lyrics_sheet.trim().slice(0, 6000) : undefined,
         });
         history.add({
           jobId: job_id,

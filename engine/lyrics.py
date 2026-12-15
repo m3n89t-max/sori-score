@@ -72,24 +72,84 @@ def _join(a: str, b: str) -> str:
     return a + b if _SYL.match(b) and _SYL.match(a[-1:]) else f"{a} {b}"
 
 
-def attach(melody: list, lyrics: list, off: int = 0) -> dict[int, str]:
-    """멜로디 음표(악보 좌표, 마디 1 = 틱 0)마다 한 음절. 음절 시각에서 한 박 안쪽의 가장 가까운 빈 음표에 붙이고,
-    그런 음표가 없으면 바로 앞 음표가 아직 울리는 중일 때만 그 음표에 이어 붙인다(빠르게 부른 구간)."""
+def attach(melody: list, lyrics: list, off: int = 0, keep_all: bool = False) -> dict[int, str]:
+    """멜로디 음표(악보 좌표, 마디 1 = 틱 0)마다 한 음절. 음절 시각에서 가까운 빈 음표(한 박 안, 없으면 두 박 안의
+    다음 음표)에 붙이고, 그런 음표가 없으면 바로 앞 음표가 아직 울리는 중일 때만 그 음표에 이어 붙인다(빠르게 부른 구간).
+    keep_all: 가사 악보에서 온 가사 — 한 글자도 버리지 않는다(붙일 데가 없으면 앞 음표에, 맨 앞이면 다음 음표에)."""
     spans = {int(t): int(length) for t, length, ps in melody if len(ps) == 1}
     notes = sorted(spans)
     out: dict[int, str] = {}
     i, last = 0, None
+    waiting: list[str] = []                          # 첫 음표 전에 온 글자 (keep_all)
     for tick, text in sorted((int(t) + off, s) for t, s in lyrics):
         while i < len(notes) and notes[i] < tick - TPB // 2:
             i += 1
         cand = [j for j in (i, i + 1) if j < len(notes) and abs(notes[j] - tick) <= TPB]
+        if not cand and i < len(notes) and notes[i] - tick <= 2 * TPB and (last is None or tick >= last + spans[last]):
+            cand = [i]
         if cand:
             j = min(cand, key=lambda j: abs(notes[j] - tick))
-            out[notes[j]] = text
+            out[notes[j]] = "".join(waiting) + text if waiting else text
+            waiting = []
             last, i = notes[j], j + 1
-        elif last is not None and tick < last + spans[last] + GRID and len(out[last]) < 8:
+        elif last is not None and (keep_all or (tick < last + spans[last] + GRID and len(out[last]) < 8)):
             out[last] = _join(out[last], text)
+        elif keep_all:
+            waiting.append(text)
     return out
+
+
+def sheet_syllables(text: str) -> list[str]:
+    """가사 악보(사진·PDF 에서 읽은 글)를 부르는 순서의 음절로. 한글은 글자마다, 영어는 단어마다."""
+    out = []
+    for word in text.split():
+        sy = _SYL.findall(word) or _WORD.findall(word)
+        out += sy
+    return out
+
+
+def apply_sheet(an: dict, text: str) -> dict:
+    """가사 악보의 글자를 받아 적은 가사(an["lyrics"])의 시각에 맞춰 넣는다. 제자리에서 고치고 통계를 돌려준다.
+
+    받아 적은 음절과 악보 음절을 글자 단위로 맞춰(difflib) 같은 글자는 그 시각, 틀리게 들은 글자는 그 구간의 시각을
+    나눠 쓰고, 못 들은 글자는 앞뒤 맞은 글자 사이에 고르게 넣는다. 받아 적은 가사가 없으면 멜로디 음표에 차례로 한 음절씩.
+    처음 받아 적은 가사는 an["lyrics_heard"] 에 남겨, 다른 가사 악보로 다시 맞출 수 있게 한다."""
+    import difflib
+    sheet = sheet_syllables(text)[:3000]
+    heard = an.get("lyrics_heard")
+    if heard is None:
+        heard = an["lyrics_heard"] = list(an.get("lyrics") or [])
+    heard = sorted([int(t), s] for t, s in heard)
+    if not sheet:
+        return {"syllables": 0}
+    if len(heard) < 8:                                   # 받아 적은 가사가 거의 없음: 멜로디 음표에 차례로
+        onsets = sorted({int(t) for t, _, ps in an.get("melody", []) if ps})
+        an["lyrics"] = [[t, s] for t, s in zip(onsets, sheet)]
+        stats = {"syllables": len(sheet), "matched": 0, "placed": len(an["lyrics"]), "mode": "melody"}
+        an["lyrics_sheet"] = stats
+        return stats
+    ticks = [t for t, _ in heard]
+    sm = difflib.SequenceMatcher(None, [s for _, s in heard], sheet, autojunk=False)
+    placed: list[list] = []
+    matched = 0
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        n = j2 - j1
+        if op == "equal":
+            placed += [[ticks[i1 + k], sheet[j1 + k]] for k in range(n)]
+            matched += n
+        elif op == "replace":                            # 틀리게 들은 구간: 그 구간의 시각을 고르게 나눔
+            a = ticks[i1]
+            b = ticks[i2] if i2 < len(ticks) else ticks[i2 - 1] + GRID * (i2 - i1)
+            placed += [[int(a + (b - a) * k / n), sheet[j1 + k]] for k in range(n)]
+        elif op == "insert":                             # 못 들은 글자: 앞뒤 사이에
+            a = ticks[i1 - 1] if i1 > 0 else max(0, ticks[0] - GRID * 2 * n)
+            b = ticks[i1] if i1 < len(ticks) else ticks[-1] + GRID * 2 * (n + 1)
+            placed += [[int(a + (b - a) * (k + 1) / (n + 1)), sheet[j1 + k]] for k in range(n)]
+    an["lyrics"] = placed
+    stats = {"syllables": len(sheet), "matched": matched, "placed": len(placed), "mode": "aligned",
+             "match_ratio": round(matched / len(sheet), 2)}
+    an["lyrics_sheet"] = stats
+    return stats
 
 
 if __name__ == "__main__":

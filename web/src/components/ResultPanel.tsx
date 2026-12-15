@@ -99,7 +99,9 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
 
       {/* 내려받기 */}
       {!preview && <div>
-        <div className="mb-1.5 text-xs font-medium text-muted">내려받기</div>
+        <Mp3Box key={`${jobId}:${version}`} url={fileUrl(apiUrl, jobId, accessKey, "mp3", version)} title={status.title}
+          onUse={(how) => logArrangement({ kind: "download", job: jobId, arrangement: status.arrangement, level: status.level, detail: `mp3:${how}` })} />
+        <div className="mb-1.5 mt-3 text-xs font-medium text-muted">악보 파일</div>
         <div className="flex flex-wrap gap-2">
           {DOWNLOADS.filter((d) => d.kind in files).map((d) => (
             <a
@@ -244,6 +246,84 @@ function FeedbackBox({ jobId, status }: { jobId: string; status: JobStatus }) {
         </form>
       )}
       <p className="mt-1.5 text-xs text-muted">편곡 방식(편성·수정한 곳·평가)만 모아 더 나은 편곡에 씁니다. 악보·음원·개인정보는 모으지 않습니다.</p>
+    </div>
+  );
+}
+
+/** 악보 소리 MP3: 처음 누르면 서버가 만들고(30초 안팎), 그다음 내려받기·카톡·문자로 보내기 (휴대폰 공유 창) */
+function Mp3Box({ url, title, onUse }: { url: string; title: string; onUse: (how: "save" | "share") => void }) {
+  const [state, setState] = useState<"idle" | "making" | "ready" | "error">("idle");
+  const [file, setFile] = useState<File | null>(null);
+  const [objUrl, setObjUrl] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const name = `${(title || "소리악보").replace(/[\\/:*?"<>|]/g, "_")}.mp3`;
+
+  useEffect(() => () => {
+    if (objUrl) URL.revokeObjectURL(objUrl);
+  }, [objUrl]);
+
+  async function make() {
+    setState("making");
+    setMsg(null);
+    try {
+      const r = await fetch(url, { cache: "no-store" });
+      if (!r.ok) {
+        const d = (await r.json().catch(() => null)) as { detail?: string } | null;
+        throw new Error(d?.detail ?? `소리 파일을 만들지 못했습니다 (${r.status})`);
+      }
+      const blob = await r.blob();
+      const f = new File([blob], name, { type: "audio/mpeg" });
+      setFile(f);
+      setObjUrl(URL.createObjectURL(f));
+      setState("ready");
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "소리 파일을 만들지 못했습니다");
+      setState("error");
+    }
+  }
+
+  const canShare = typeof navigator !== "undefined" && !!file && !!navigator.canShare?.({ files: [file] });
+
+  async function share() {
+    if (!file) return;
+    try {
+      await navigator.share({ files: [file], title: name });
+      onUse("share");
+    } catch (e) {
+      if ((e as DOMException)?.name !== "AbortError") setMsg("공유 창을 열지 못했습니다. 내려받은 뒤 카톡·문자에서 파일로 보내 주세요.");
+    }
+  }
+
+  return (
+    <div className="rounded-lg border border-line bg-paper p-3">
+      <div className="text-sm font-medium">🎧 악보 소리 MP3</div>
+      <p className="mt-0.5 text-xs text-muted">악보대로 연주한 소리입니다. 카톡·문자로 보내 연습용으로 들려줄 수 있어요.</p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {state === "ready" && objUrl ? (
+          <>
+            <a href={objUrl} download={name} onClick={() => onUse("save")}
+              className="rounded-lg border border-line bg-white px-3 py-1.5 text-sm transition hover:border-accent hover:text-accent-ink">
+              MP3 내려받기
+            </a>
+            {canShare && (
+              <button onClick={() => void share()}
+                className="rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-white transition hover:opacity-90">
+                카톡·문자로 보내기
+              </button>
+            )}
+            <audio src={objUrl} controls preload="none" className="h-8 max-w-full" />
+          </>
+        ) : (
+          <button onClick={() => void make()} disabled={state === "making"}
+            className="rounded-lg border border-line bg-white px-3 py-1.5 text-sm transition hover:border-accent hover:text-accent-ink disabled:opacity-60">
+            {state === "making" ? "소리 만드는 중… (30초 안팎)" : state === "error" ? "다시 시도" : "MP3 만들기"}
+          </button>
+        )}
+      </div>
+      {msg && <p className="mt-1.5 text-xs text-red-600">{msg}</p>}
+      {state === "ready" && !canShare && (
+        <p className="mt-1.5 text-xs text-muted">PC 에서는 내려받은 파일을 카톡 PC 버전 대화방에 끌어다 놓으면 보낼 수 있어요.</p>
+      )}
     </div>
   );
 }

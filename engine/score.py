@@ -253,7 +253,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     roles = E.apply_parts({"melody": voc, "accomp": gtr, "piano": pno, "bass": bas, "drums": drm}, edits, measure)   # 3-3
     voc, gtr, pno, bas, drm = roles["melody"], roles["accomp"], roles["piano"], roles["bass"], roles["drums"]
     import lyrics as L
-    lyr = L.attach(voc, an.get("lyrics") or [], off) if present["vocals"] else {}
+    lyr = L.attach(voc, an.get("lyrics") or [], off, keep_all=bool(an.get("lyrics_sheet"))) if present["vocals"] else {}
     allev = gtr + voc + bas + drm + pno
     if not allev:
         raise ValueError("만들 음표가 없습니다")

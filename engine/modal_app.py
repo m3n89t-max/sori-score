@@ -134,6 +134,8 @@ image = (
         f"mkdir -p /opt/tessdata && wget -qO /opt/tessdata/eng.traineddata {TESSDATA_ENG}",
     )
     .pip_install("pillow>=10")
+    # 악보 소리 MP3 (카톡·문자로 보내기): MIDI → FluidSynth(General MIDI 음색) → ffmpeg MP3
+    .apt_install("fluidsynth", "fluid-soundfont-gm")
     .env({"TESSDATA_PREFIX": "/opt/tessdata", "AUDIVERIS_BIN": "/opt/audiveris/bin/Audiveris",
           "JAVA_TOOL_OPTIONS": "-Djava.awt.headless=true"})
     # 배포 시점의 GPU 설정·허용 사이트를 컨테이너에도 전달 (/health 표기, 예상 시간 계산, CORS)
@@ -370,6 +372,7 @@ def process_job(job_id: str) -> dict:
         res = pipeline.run(src, work, st.get("arrangement", "score"), st.get("instrument", "guitar"),
                            st.get("level", "easy"), st.get("title", "소리악보"), device=device, progress=progress,
                            parts=st.get("parts"), chord_sheet=st.get("chord_sheet"), sources=st.get("sources"),
+                           lyrics_sheet=st.get("lyrics_sheet"),
                            pages=sorted(job_dir.glob("page_*")))
         out = job_dir / "out"
         out.mkdir(exist_ok=True)
@@ -394,6 +397,36 @@ def process_job(job_id: str) -> dict:
         elif "만들 음표가 없습니다" in msg:
             msg = "악보로 옮길 음을 찾지 못했습니다. 노래나 악기 소리가 또렷한 음원인지 확인해 주세요"
         return _set_status(job_id, status="error", error=msg[-1500:], seconds=round(_now() - started, 1))
+
+
+SOUNDFONT = "/usr/share/sounds/sf2/FluidR3_GM.sf2"
+
+
+@app.function(image=image, cpu=2.0, memory=4096, timeout=300, volumes={"/data": jobs_volume})
+def render_audio(job_id: str) -> str:
+    """악보(score.mid)를 소리로 → out/score.mp3. 부분 수정으로 악보가 바뀌면(version) 다시 만든다.
+    처음 요청할 때만 만든다 (모든 곡에 미리 만들지 않음)."""
+    import subprocess
+    import tempfile
+
+    jobs_volume.reload()
+    st = _job_status(job_id) or {}
+    out = JOBS_ROOT / job_id / "out"
+    mid = out / FILE_NAMES["midi"]
+    if not mid.exists():
+        raise FileNotFoundError("악보 MIDI 가 없습니다")
+    tmp = Path(tempfile.mkdtemp())
+    wav = tmp / "score.wav"
+    subprocess.run(["fluidsynth", "-ni", "-g", "0.6", "-F", str(wav), "-r", "44100", SOUNDFONT, str(mid)],
+                   check=True, capture_output=True, timeout=240)
+    part = out / "score.mp3.part"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav), "-af", "loudnorm=I=-16:TP=-1.5",
+                    "-codec:a", "libmp3lame", "-b:a", "128k", "-f", "mp3", str(part)],
+                   check=True, capture_output=True, timeout=240)
+    part.replace(out / "score.mp3")
+    jobs_volume.commit()
+    _set_status(job_id, mp3_version=int(st.get("version", 0)))
+    return "score.mp3"
 
 
 @app.function(image=image, cpu=2.0, memory=4096, timeout=300, volumes={"/data": jobs_volume})
@@ -422,7 +455,7 @@ def process_arrange(job_id: str) -> dict:
         res = pipeline.rearrange(src_dir / "out" / FILE_NAMES["analysis"], work, st.get("arrangement", "custom"),
                                  st.get("instrument", "guitar"), st.get("level", "easy"), st.get("title", "소리악보"),
                                  progress=progress, parts=st.get("parts"), chord_sheet=st.get("chord_sheet"),
-                                 edits=st.get("edits"))
+                                 edits=st.get("edits"), lyrics_sheet=st.get("lyrics_sheet"))
         out = JOBS_ROOT / job_id / "out"
         out.mkdir(parents=True, exist_ok=True)
         files = {}
@@ -540,6 +573,14 @@ def api():
             raise HTTPException(400, "chord_sheet: 코드 이름(16자 이하) 600개까지")
         return names or None
 
+    def check_lyrics(value) -> str | None:
+        """가사 악보: 사진·PDF 에서 읽은 가사 글 (부르는 순서). 6000자까지."""
+        if value in (None, ""):
+            return None
+        if not isinstance(value, str) or len(value) > 6000:
+            raise HTTPException(400, "lyrics_sheet: 가사 글 6000자까지")
+        return value.strip() or None
+
     def check_sources(value) -> list | None:
         """곡에 있는 파트: SOURCES 의 부분집합 (문자열 JSON 또는 목록). 없으면 엔진이 들리는 악기를 자동 감지.
         ["guitar"] 는 기타 솔로(악기 분리 생략)."""
@@ -619,6 +660,7 @@ def api():
                          instrument: str = Form("guitar"), level: str = Form("easy"), title: str | None = Form(None),
                          parts: str | None = Form(None), chord_sheet: str | None = Form(None),
                          sources: str | None = Form(None), pages: list[UploadFile] = File(default=[]),
+                         lyrics_sheet: str | None = Form(None),
                          authorization: str | None = Header(default=None),
                          x_upload_ticket: str | None = Header(default=None)):
         if authorization and is_server(authorization):
@@ -630,7 +672,7 @@ def api():
             raise HTTPException(401, "Authorization: Bearer <token> 또는 X-Upload-Ticket 이 필요합니다")
         try:
             return await _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info,
-                                     sources, pages)
+                                     sources, pages, lyrics_sheet)
         except HTTPException:
             if ticket_info.get("plan") == "member":   # 회원 곡을 되돌릴 수 있게 실패한 티켓으로 남긴다
                 status_dict[f"ticket:{ticket_info['ticket']}"] = {**ticket_info, "failed": True, "created_at": _now()}
@@ -640,7 +682,7 @@ def api():
     def create_job_from_link(url: str = Form(...), arrangement: str = Form("score"),
                              instrument: str = Form("guitar"), level: str = Form("easy"), title: str | None = Form(None),
                              parts: str | None = Form(None), chord_sheet: str | None = Form(None),
-                             sources: str | None = Form(None),
+                             sources: str | None = Form(None), lyrics_sheet: str | None = Form(None),
                              authorization: str | None = Header(default=None),
                              x_upload_ticket: str | None = Header(default=None)):
         """링크 채보 (2-4): 파일 대신 링크를 받아 변환 컨테이너가 소리만 내려받은 뒤 같은 파이프라인을 돈다.
@@ -664,6 +706,7 @@ def api():
             part_list = check_parts(arrangement, parts)
             sheet = check_sheet(chord_sheet)
             srcs = check_sources(sources)
+            lyr = check_lyrics(lyrics_sheet)
         except HTTPException:
             if ticket_info.get("plan") == "member":
                 status_dict[f"ticket:{ticket_info['ticket']}"] = {**ticket_info, "failed": True, "created_at": _now()}
@@ -676,7 +719,7 @@ def api():
         _set_status(job_id, status="queued", progress=0, message="대기 중", created_at=_now(), duration=0,
                     size=0, filename=None, source_url=url, title=safe_title(title) if title else "링크 곡",
                     arrangement=arrangement, instrument=instrument, level=level, access_key=access_key,
-                    parts=part_list, chord_sheet=sheet, sources=srcs, quota_id=ticket_info.get("quota_id"),
+                    parts=part_list, chord_sheet=sheet, sources=srcs, lyrics_sheet=lyr, quota_id=ticket_info.get("quota_id"),
                     plan=ticket_info.get("plan", "full"), user=ticket_info.get("user"),
                     eta_seconds=int(240 * SPEED_RATIO["gpu" if GPU else "cpu"]))
         counted = ticket_info.get("quota_id") and ticket_info.get("plan") != "member"
@@ -704,7 +747,7 @@ def api():
         return size
 
     async def _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info, sources=None,
-                          pages=None):
+                          pages=None, lyrics_sheet=None):
         qid = ticket_info.get("quota_id") if ticket_info.get("plan") != "member" else None
         if qid and quota_state(qid, ticket_info.get("limit"))["remaining"] <= 0:   # 티켓을 여러 장 받아 두고 쓰는 경우
             raise HTTPException(429, "오늘 사용량을 모두 썼습니다. 내일 다시 시도해 주세요")
@@ -717,6 +760,7 @@ def api():
         part_list = check_parts(arrangement, parts)
         sheet = check_sheet(chord_sheet)
         srcs = check_sources(sources)
+        lyr = check_lyrics(lyrics_sheet)
         ext = Path(file.filename or "").suffix.lower()
         is_sheet = ext in SHEET_EXT or ext in IMAGE_EXT          # 악보 입력 (3-4)
         if ext not in ALLOWED_EXT and not is_sheet:
@@ -758,7 +802,7 @@ def api():
         _set_status(job_id, status="queued", progress=0, message="대기 중", created_at=_now(), duration=duration,
                     size=size, filename=file.filename, title=safe_title(title or file.filename or ""),
                     arrangement=arrangement, instrument=instrument, level=level, access_key=access_key,
-                    parts=part_list, chord_sheet=sheet, sources=srcs, quota_id=ticket_info.get("quota_id"),
+                    parts=part_list, chord_sheet=sheet, sources=srcs, lyrics_sheet=lyr, quota_id=ticket_info.get("quota_id"),
                     plan=ticket_info.get("plan", "full"), user=ticket_info.get("user"),
                     origin="sheet" if is_sheet else "audio", pages=len(page_files) + 1,
                     eta_seconds=(90 if ext in IMAGE_EXT else 30) if is_sheet else int(duration * SPEED_RATIO["gpu" if GPU else "cpu"]))
@@ -825,13 +869,14 @@ def api():
             raise HTTPException(400, "arrangement / instrument / level 값이 올바르지 않습니다")
         part_list = check_parts(arrangement, body.get("parts"))
         sheet = check_sheet(body.get("chord_sheet"))
+        lyr = check_lyrics(body.get("lyrics_sheet"))
         new_id = secrets.token_urlsafe(12)
         access = secrets.token_urlsafe(24)
         _set_status(job_id, rearranged=int(st.get("rearranged", 0)) + 1)
         _set_status(new_id, status="queued", progress=0, message="대기 중", created_at=_now(),
                     duration=st.get("duration"), title=safe_title(body.get("title") or st.get("title", "")),
                     arrangement=arrangement, instrument=instrument, level=level, parts=part_list,
-                    chord_sheet=sheet, access_key=access, source_job=job_id, eta_seconds=15,
+                    chord_sheet=sheet, lyrics_sheet=lyr, access_key=access, source_job=job_id, eta_seconds=15,
                     plan=st.get("plan", "full"), user=st.get("user"))
         call = process_arrange.spawn(new_id)
         _set_status(new_id, call_id=call.object_id)
@@ -901,6 +946,21 @@ def api():
     def get_file(job_id: str, name: str, authorization: str | None = Header(default=None),
                  x_access_key: str | None = Header(default=None), key: str | None = Query(default=None)):
         st = job_auth(job_id, authorization, x_access_key, key)
+        if name == "mp3":                              # 악보 소리: 처음 요청할 때 만든다 (30초 안팎)
+            if st.get("status") != "done" or "midi" not in (st.get("files") or {}):
+                raise HTTPException(409, "아직 결과가 없습니다")
+            if st.get("plan") == "preview":
+                raise HTTPException(403, "맛보기는 악보 앞부분 보기만 됩니다. 회원가입하면 전체 악보와 파일을 받을 수 있어요")
+            jobs_volume.reload()
+            mp3 = JOBS_ROOT / job_id / "out" / "score.mp3"
+            if not mp3.exists() or st.get("mp3_version") != int(st.get("version", 0)):
+                try:
+                    render_audio.remote(job_id)
+                except Exception as e:  # noqa: BLE001
+                    raise HTTPException(500, "소리 파일을 만들지 못했습니다. 잠시 뒤 다시 시도해 주세요") from e
+                jobs_volume.reload()
+            return FileResponse(str(mp3), media_type="audio/mpeg",
+                                filename=f"{st.get('title', '소리악보')}_{st.get('arrangement')}_{st.get('level')}.mp3")
         if name not in FILE_NAMES:
             raise HTTPException(404, f"name 은 {tuple(FILE_NAMES)} 중 하나")
         if st.get("status") != "done" or name not in (st.get("files") or {}):

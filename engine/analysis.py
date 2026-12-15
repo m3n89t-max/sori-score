@@ -107,12 +107,12 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
 
 def save(an: dict, path: str | Path) -> Path:
     path = Path(path)
-    path.write_text(json.dumps(an, ensure_ascii=False, separators=(",", ":")))
+    path.write_text(json.dumps(an, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     return path
 
 
 def load(path: str | Path) -> dict:
-    an = json.loads(Path(path).read_text())
+    an = json.loads(Path(path).read_text(encoding="utf-8"))
     if an.get("version") != VERSION:
         raise ValueError(f"analysis.json version {an.get('version')} != {VERSION}; 곡을 다시 변환해 주세요")
     import rhythm

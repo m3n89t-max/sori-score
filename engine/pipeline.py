@@ -200,7 +200,7 @@ def render_tab_pdf(gp5: Path, pdf: Path) -> Path | None:
 def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instrument: str = "guitar",
         level: str = "easy", title: str = "소리악보", device: str = "cuda", progress: Progress = _noop,
         parts: list[dict] | None = None, chord_sheet: list[str] | None = None,
-        sources: list[str] | None = None, pages: list[Path] | None = None) -> dict:
+        sources: list[str] | None = None, pages: list[Path] | None = None, lyrics_sheet: str | None = None) -> dict:
     """Returns {"files": {name: path}, "summary": {...}, "timings": {stage: seconds}}.
 
     sources: None (or all four of the old vocals/guitar/bass/drums) = 자동: 악기를 나눈 뒤 실제로 들리는 악기만
@@ -210,7 +210,8 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     """
     _check(arrangement, level, parts)
     if Path(src).suffix.lower() in SHEET_EXT | IMAGE_EXT:
-        return run_sheet(src, workdir, arrangement, instrument, level, title, progress, parts, chord_sheet, sources, pages)
+        return run_sheet(src, workdir, arrangement, instrument, level, title, progress, parts, chord_sheet, sources, pages,
+                         lyrics_sheet)
     import analysis as A
     asked = sorted({x for x in (sources or []) if x in STEMS})
     auto = not asked or set(asked) >= {"vocals", "guitar", "bass", "drums"}
@@ -246,6 +247,9 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     an = A.build(stems, raw_gp5, tab, srcs, mix=wav, device=device)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
     if chord_sheet:                              # 코드 악보를 같이 올렸으면 그 코드로 (소리와 순서 맞춤)
         A.apply_sheet(an, chord_sheet)
+    if lyrics_sheet:                             # 가사 악보를 같이 올렸으면 그 글자로 (받아 적은 가사 시각에 맞춤)
+        import lyrics as L
+        L.apply_sheet(an, lyrics_sheet)
     A.save(an, out / "analysis.json")
     fixed_gp5 = tab / f"guitar_{level}.gp5"
 
@@ -276,7 +280,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     return {"files": {k: str(v) for k, v in files.items()},
             "summary": {**summary, "fingering": an["fingering"].get(level, {}), "arrangement": arrangement,
                         "chord_sheet": an.get("chord_sheet"), "sources": srcs, "detected": auto and levels is not None,
-                        "stem_levels": levels, "lyrics": len(an.get("lyrics") or []),
+                        "stem_levels": levels, "lyrics": len(an.get("lyrics") or []), "lyrics_sheet": an.get("lyrics_sheet"),
                         "tempo_fix": an.get("tempo_fix", 1.0),
                         "instrument": instrument, "level": level},
             "timings": secs}
@@ -284,7 +288,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
 
 def run_sheet(src: str | Path, workdir: str | Path, arrangement: str, instrument: str, level: str, title: str,
               progress: Progress = _noop, parts: list[dict] | None = None, chord_sheet: list[str] | None = None,
-              sources: list[str] | None = None, pages: list[Path] | None = None) -> dict:
+              sources: list[str] | None = None, pages: list[Path] | None = None, lyrics_sheet: str | None = None) -> dict:
     """Sheet music in (3-4): MusicXML/MIDI/GP5, or PDF/photos read by Audiveris -> analysis.json -> arrangement.
     No audio stages; the stage names are kept so the web progress bar works (it relabels them for sheet jobs)."""
     import analysis as A
@@ -309,6 +313,9 @@ def run_sheet(src: str | Path, workdir: str | Path, arrangement: str, instrument
     an = SI.build(sheet_file, sources)
     if chord_sheet:
         A.apply_sheet(an, chord_sheet)
+    if lyrics_sheet:
+        import lyrics as L
+        L.apply_sheet(an, lyrics_sheet)
     A.save(an, out / "analysis.json")
 
     stage("arranging", arrange_label(arrangement, parts))
@@ -339,7 +346,7 @@ def run_sheet(src: str | Path, workdir: str | Path, arrangement: str, instrument
 def rearrange(analysis_json: str | Path, workdir: str | Path, arrangement: str = "custom", instrument: str = "guitar",
               level: str = "easy", title: str = "소리악보", progress: Progress = _noop,
               parts: list[dict] | None = None, chord_sheet: list[str] | None = None,
-              edits: list[dict] | None = None) -> dict:
+              edits: list[dict] | None = None, lyrics_sheet: str | None = None) -> dict:
     """Another arrangement of an already transcribed song (seconds, no GPU): analysis.json -> score + PDF.
     edits: 3-3 partial edits ("bar 12 melody 2nd note -> A"), applied after rhythm cleanup, before notation."""
     _check(arrangement, level, parts)
@@ -347,6 +354,9 @@ def rearrange(analysis_json: str | Path, workdir: str | Path, arrangement: str =
     an = A.load(analysis_json)
     if chord_sheet:
         A.apply_sheet(an, chord_sheet)
+    if lyrics_sheet:
+        import lyrics as L
+        L.apply_sheet(an, lyrics_sheet)
     work = Path(workdir)
     work.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -357,7 +367,7 @@ def rearrange(analysis_json: str | Path, workdir: str | Path, arrangement: str =
     progress("rendering", STAGE_PROGRESS["rendering"], "PDF 만들기 (MuseScore)")
     render_pdf(base.with_suffix(".musicxml"), base.with_suffix(".pdf"))
     files = {"musicxml": base.with_suffix(".musicxml"), "midi": base.with_suffix(".mid"), "pdf": base.with_suffix(".pdf")}
-    if chord_sheet:                                # 코드를 바꿨으면 바뀐 분석 파일을 이 작업의 것으로
+    if chord_sheet or lyrics_sheet:                # 코드·가사를 바꿨으면 바뀐 분석 파일을 이 작업의 것으로
         A.save(an, work / "analysis.json")
         files["analysis"] = work / "analysis.json"
     if summary.get("tab_gp5"):                     # 기타·우쿨렐레 파트가 있으면 그 TAB
@@ -369,7 +379,7 @@ def rearrange(analysis_json: str | Path, workdir: str | Path, arrangement: str =
         files["parts"] = Path(summary["parts_json"])
     return {"files": {k: str(v) for k, v in files.items()},
             "summary": {**summary, "arrangement": arrangement, "instrument": instrument, "level": level,
-                        "chord_sheet": an.get("chord_sheet")},
+                        "chord_sheet": an.get("chord_sheet"), "lyrics_sheet": an.get("lyrics_sheet")},
             "timings": {"arranging": round(t1 - t0, 1), "rendering": round(time.time() - t1, 1)}}
 
 
