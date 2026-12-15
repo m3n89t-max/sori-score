@@ -39,6 +39,8 @@ PRESENT_FRACTION = 0.25
 # 베이스는 더 엄격하게: 기타 저음이 베이스 칸으로 새어 0.22~0.26 이 나왔다(베이스 없는 어쿠스틱 곡, 사용자 확인).
 # 진짜 베이스는 곡 대부분에서 울리므로 0.40.
 PRESENT_BY_STEM = {"bass": 0.40}
+# 또는 평균 비율이 이만큼이면 (일부 구간에서만 크게 나는 악기: 탭 녹음 곡의 기타 share 0.17·active 0.23, 2026-12-15)
+PRESENT_SHARE = 0.12
 PARTS = {"duet": 2, "trio": 3, "quartet": 4}
 
 STAGES = ("uploaded", "extracting", "separating", "transcribing", "arranging", "rendering", "done")
@@ -112,7 +114,8 @@ def stem_levels(stems: Path) -> dict[str, dict]:
 
 def detect_sources(levels: dict[str, dict]) -> list[str]:
     """들리는 악기만 (STEMS 안에서). 아무것도 못 찾으면 가장 큰 소리 하나."""
-    found = [n for n in STEMS if n in levels and levels[n]["active"] >= PRESENT_BY_STEM.get(n, PRESENT_FRACTION)]
+    found = [n for n in STEMS if n in levels and (levels[n]["active"] >= PRESENT_BY_STEM.get(n, PRESENT_FRACTION)
+                                                  or (n != "bass" and levels[n]["share"] >= PRESENT_SHARE))]
     if not found:
         found = [max((n for n in STEMS if n in levels), key=lambda n: levels[n]["share"])]
     return sorted(found)

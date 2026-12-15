@@ -826,6 +826,9 @@ def api():
         public["job_id"] = job_id
         if st.get("status") == "queued":
             public["queue_position"] = queue_position(job_id)
+            # 앞에 기다리는 곡이 없는데 15초 넘게 대기면 GPU 서버를 새로 켜는 중 (한동안 안 썼거나 배포 직후: 1~4분)
+            if not public["queue_position"] and _now() - float(st.get("created_at") or _now()) > 15:
+                public["message"] = "변환 서버를 켜는 중 (한동안 쓰지 않았으면 1~3분 걸려요)"
         return public
 
     @web.post("/jobs/{job_id}/retry")
