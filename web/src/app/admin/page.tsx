@@ -209,7 +209,11 @@ const KIND: Record<string, string> = { start: "새 변환", rearrange: "다시 �
 function ArrangementLogs() {
   const [data, setData] = useState<LogStats | null>(null);
   const [failed, setFailed] = useState(false);
+  const [scores, setScores] = useState<number | null>(null);
   useEffect(() => {
+    void supabase()!
+      .rpc("admin_score_count")
+      .then(({ data, error }) => !error && setScores(Number(data)));
     void supabase()!
       .rpc("admin_arrangement_logs", { p_limit: 200 })
       .then(({ data, error }) => (error ? setFailed(true) : setData(data as LogStats)));
@@ -225,6 +229,7 @@ function ArrangementLogs() {
   };
   return (
     <section className="mt-6">
+      {scores !== null && <p className="mb-3 text-sm">회원 악보함에 보관 중인 악보: <b className="tabular-nums">{scores}</b>곡</p>}
       <h2 className="mb-1 text-sm font-semibold">편곡 기록</h2>
       <p className="mb-2 text-xs text-muted">
         {Object.entries(KIND).map(([k, label]) => `${label} ${data.counts[k] ?? 0}`).join(" · ")} · 👍 {data.likes} · 👎 {data.dislikes}

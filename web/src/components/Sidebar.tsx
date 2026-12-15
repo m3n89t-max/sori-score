@@ -5,6 +5,7 @@ import { ARRANGEMENTS, site } from "@/lib/site";
 import { history, useHistory, type HistoryItem } from "@/lib/history";
 import { deleteJob } from "@/lib/api";
 import AccountBox from "./AccountBox";
+import { authEnabled, useAuth } from "@/lib/auth";
 
 type Props = {
   activeJobId?: string | null;
@@ -25,6 +26,13 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onDeleted, onClo
   const [confirming, setConfirming] = useState<string | null>(null); // 한 번 더 누르면 삭제
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<{ jobId: string; title: string } | null>(null);
+  const { session } = useAuth();
+
+  function saveRename() {
+    if (renaming?.title.trim()) history.rename(renaming.jobId, renaming.title);
+    setRenaming(null);
+  }
 
   async function remove(h: HistoryItem) {
     setBusy(h.jobId);
@@ -64,7 +72,14 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onDeleted, onClo
         </button>
       </div>
 
-      <div className="px-4 pt-3 pb-1 text-xs font-medium text-muted">변환 기록</div>
+      <div className="flex items-baseline justify-between px-4 pt-3 pb-1 text-xs">
+        <span className="font-medium text-muted">{session ? "내 악보함" : "변환 기록"}</span>
+        {session ? (
+          <span className="text-muted">계정에 보관 · 어느 기기에서나</span>
+        ) : authEnabled ? (
+          <span className="text-muted">이 브라우저에만 저장</span>
+        ) : null}
+      </div>
       <nav className="flex-1 overflow-y-auto px-2">
         {error && <p className="px-2 py-1 text-xs text-red-600">{error}</p>}
         {items.length === 0 ? (
@@ -77,9 +92,34 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onDeleted, onClo
           <ul className="space-y-0.5">
             {items.map((h) => (
               <li key={h.jobId} className="group relative">
+                {renaming?.jobId === h.jobId ? (
+                  <form
+                    className="flex items-center gap-1 py-1 pl-1"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      saveRename();
+                    }}
+                  >
+                    <input
+                      autoFocus
+                      value={renaming.title}
+                      maxLength={120}
+                      onChange={(e) => setRenaming({ jobId: h.jobId, title: e.target.value })}
+                      onKeyDown={(e) => e.key === "Escape" && setRenaming(null)}
+                      aria-label="악보 이름"
+                      className="min-w-0 flex-1 rounded border border-accent bg-white px-2 py-1 text-sm"
+                    />
+                    <button type="submit" className="rounded px-2 py-1 text-xs font-medium text-accent-ink hover:bg-line">
+                      저장
+                    </button>
+                    <button type="button" onClick={() => setRenaming(null)} className="rounded px-1.5 py-1 text-xs text-muted hover:bg-line">
+                      취소
+                    </button>
+                  </form>
+                ) : (
                 <button
                   onClick={() => onSelect(h.jobId)}
-                  className={`w-full rounded-md py-2 pr-9 pl-2 text-left transition hover:bg-line/60 ${
+                  className={`w-full rounded-md py-2 pr-16 pl-2 text-left transition hover:bg-line/60 ${
                     h.jobId === activeJobId ? "bg-line/80" : ""
                   }`}
                 >
@@ -93,7 +133,8 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onDeleted, onClo
                     {h.status === "error" && <span className="shrink-0 text-red-600">실패</span>}
                   </div>
                 </button>
-                {confirming === h.jobId ? (
+                )}
+                {renaming?.jobId === h.jobId ? null : confirming === h.jobId ? (
                   <div className="absolute inset-y-1 right-1 flex items-center gap-1 rounded-md bg-white px-1 shadow-sm">
                     <button
                       onClick={() => void remove(h)}
@@ -107,14 +148,24 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onDeleted, onClo
                     </button>
                   </div>
                 ) : (
-                  <button
-                    onClick={() => setConfirming(h.jobId)}
-                    aria-label={`${h.title} 기록 삭제`}
-                    title="기록과 파일 삭제"
-                    className="absolute top-1/2 right-1 -translate-y-1/2 rounded p-1.5 text-muted opacity-60 transition hover:bg-line hover:text-red-600 group-hover:opacity-100 md:opacity-0"
-                  >
-                    🗑
-                  </button>
+                  <div className="absolute top-1/2 right-1 flex -translate-y-1/2 opacity-60 transition group-hover:opacity-100 md:opacity-0">
+                    <button
+                      onClick={() => setRenaming({ jobId: h.jobId, title: h.title })}
+                      aria-label={`${h.title} 이름 바꾸기`}
+                      title="이름 바꾸기"
+                      className="rounded p-1.5 text-muted hover:bg-line hover:text-accent-ink"
+                    >
+                      ✎
+                    </button>
+                    <button
+                      onClick={() => setConfirming(h.jobId)}
+                      aria-label={`${h.title} 기록 삭제`}
+                      title="기록과 파일 삭제"
+                      className="rounded p-1.5 text-muted hover:bg-line hover:text-red-600"
+                    >
+                      🗑
+                    </button>
+                  </div>
                 )}
               </li>
             ))}
