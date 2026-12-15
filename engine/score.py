@@ -253,7 +253,9 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     roles = E.apply_parts({"melody": voc, "accomp": gtr, "piano": pno, "bass": bas, "drums": drm}, edits, measure)   # 3-3
     voc, gtr, pno, bas, drm = roles["melody"], roles["accomp"], roles["piano"], roles["bass"], roles["drums"]
     import lyrics as L
-    lyr = L.attach(voc, an.get("lyrics") or [], off, keep_all=bool(an.get("lyrics_sheet"))) if present["vocals"] else {}
+    # 가사는 가사 악보(사진·PDF)를 받았을 때만 싣는다. 음원에서 받아 적은 글자는 틀린 게 많아(흘려 부름) 싣지 않고,
+    # 부른 위치(시각)만 가사 악보를 맞추는 데 쓴다 (lyrics.apply_sheet).
+    lyr = L.attach(voc, an.get("lyrics") or [], off, keep_all=True) if present["vocals"] and an.get("lyrics_sheet") else {}
     allev = gtr + voc + bas + drm + pno
     if not allev:
         raise ValueError("만들 음표가 없습니다")

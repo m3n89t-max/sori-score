@@ -19,7 +19,7 @@
   - `playability.py` 연주 난이도 점검, `compare_models.py` 채보 모델 비교, `run_yourmt3.py`
   - `pipeline.py` 한 곡 처리 전체(ffmpeg→Demucs→Guitab→운지→악보→PDF; `--sources guitar`면 분리 생략), `modal_app.py` Modal 배포 정의
   - 악기 자동 감지: sources 를 비우면 Demucs 뒤 `stem_levels`(0.5초 칸별 에너지 비율) → `detect_sources`(ACTIVE_SHARE·PRESENT_FRACTION)로 들리는 악기(보컬·기타·베이스·드럼·피아노)만 채보. 기타가 없으면 Guitab 을 건너뛰고 박자는 원음 전체에서(`make_grid(..., guitar=False)`). 피아노는 Basic Pitch 다성(`score.poly_events`) → 총보 큰보표, 편집 역할 이름 `piano`. 결과 summary 의 `stem_levels` 로 판정 근거 확인
-  - `lyrics.py` 가사 자동 인입: 보컬 줄기 → Whisper turbo(이미지에 가중치) 단어 시각 → 음절(한글은 글자마다) → analysis.json `lyrics` [[틱, 음절]] → 총보 보컬 음표에 `attach`. 실패해도 악보는 만든다
+  - `lyrics.py` 가사: 가사 악보(사진·PDF → AI 가 읽은 글, `lyrics_sheet`)가 있을 때만 총보 보컬 음표에 싣는다. 음원에서 받아 적은 글자(Whisper turbo, analysis.json `lyrics`/`lyrics_heard`)는 틀려서 싣지 않고 부른 위치 맞추기(`apply_sheet`)에만 쓴다 (사용자 결정 2026-12-15)
   - 링크 채보(2-4): `POST /jobs/link`(url 폼) → 변환 컨테이너가 yt-dlp 로 소리만 받아 같은 파이프라인. 받은 소리는 변환 뒤 지움. 유튜브는 Modal IP 를 "로봇 확인"으로 막아 실패함(우회하지 않기로 함, 사용자에게 이유 표시). `yt_probe.py` 는 그 실측 스크립트. 유튜브 대안은 화면의 🎙 탭 소리 녹음(Chat.tsx, PC 크롬·엣지 화면 공유 + MediaRecorder) — `web/scripts/diag-record.mjs` 로 시험
   - `requirements.txt` 엔진 의존성 (Python 3.11, Linux)
 - `web/` — Next.js 화면 (Vercel 프로젝트 `sori-score`, 팀 saerons-projects-5494f259). 메인(`app/page.tsx`)은 왼쪽 대화(`Chat.tsx`) + 오른쪽 악보 패널(1024px 미만은 "대화 | 악보" 탭). 대화 도구는 `api/chat/route.ts`(ask_choices·start_transcription·rearrange·read_score·edit_score), 수정은 `POST /jobs/{id}/edit`(Modal)로 제자리 재생성 → `status.version` 이 오르면 `ResultPanel` 이 악보를 다시 받음. 배포 주소 https://soriscore.com (Vercel에서 구입, www→대표 주소 308), 예비 주소 https://sori-score-sooty.vercel.app
