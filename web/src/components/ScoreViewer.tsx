@@ -82,6 +82,25 @@ export default function ScoreViewer({ xml, playable = true }: Props) {
     };
   }, []);
 
+  // 악보가 화면에서 사라지면(휴대폰에서 "대화" 탭으로 바꾸거나 패널을 닫음) 소리도 멈춘다 — 멈출 버튼이 안 보이는데 계속 울리지 않게
+  const playRef = useRef<PlayState>("idle");
+  playRef.current = play;
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const io = new IntersectionObserver(([e]) => {
+      if (!e.isIntersecting && playRef.current === "playing") stopPlayback();
+    });
+    io.observe(el);
+    const onHide = () => document.hidden && playRef.current === "playing" && stopPlayback();
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      io.disconnect();
+      document.removeEventListener("visibilitychange", onHide);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // 악보가 바뀌면(파트 탭) 재생을 멈추고 처음으로
   useEffect(() => {
     stopPlayback(0);
@@ -234,7 +253,8 @@ export default function ScoreViewer({ xml, playable = true }: Props) {
   return (
     <div ref={box} className="w-full">
       {playable && current && !current.error && (
-        <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-paper px-2 py-1.5 text-xs">
+        // 듣기 막대는 악보를 따라 내려가도 위에 붙어 있다 (재생 중 일시정지·정지를 늘 누를 수 있게)
+        <div className="sticky top-0 z-20 mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-paper px-2 py-1.5 text-xs shadow-sm">
           <button
             type="button"
             onClick={() => (play === "playing" ? stopPlayback() : void startAt(play === "paused" ? pos : 0))}
