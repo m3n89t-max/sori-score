@@ -854,9 +854,6 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
       <div className={empty ? "" : "sticky bottom-0 bg-background/90 pb-2 pt-2 backdrop-blur"}>
         {error && <p className="mb-2 px-2 text-sm text-red-600">{error}</p>}
         {composer}
-        <p className="mt-2 break-keep text-center text-[11px] text-muted">
-          본인에게 권리가 있거나 허락받은 음원만 올려 주세요. 올린 원본은 변환 뒤 지우고, 완성된 악보는 계속 보관됩니다.
-        </p>
       </div>
     </div>
   );
