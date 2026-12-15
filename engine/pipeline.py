@@ -198,7 +198,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
 
     stage("transcribing", "채보 (" + "·".join(STEM_KO[x] for x in srcs) + ") · 코드 추출")
     raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device)
-    transcribe_guitar_gaps(stems / "guitar.wav", tab / "guitar_gaps.mid", device)
+    # (GAPS 두 번째 기타 모델은 결과를 쓰는 곳이 없어 뺐다 — 변환 시간 단축. 비교용은 compare_models.py)
     an = A.build(stems, raw_gp5, tab, srcs)      # fingering for both levels, melody, bass, drums, chords
     if chord_sheet:                              # 코드 악보를 같이 올렸으면 그 코드로 (소리와 순서 맞춤)
         A.apply_sheet(an, chord_sheet)
