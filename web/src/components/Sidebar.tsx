@@ -74,9 +74,7 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onDeleted, onClo
 
       <div className="flex items-baseline justify-between px-4 pt-3 pb-1 text-xs">
         <span className="font-medium text-muted">{session ? "내 악보함" : "변환 기록"}</span>
-        {session ? (
-          <span className="text-muted">계정에 보관 · 어느 기기에서나</span>
-        ) : authEnabled ? (
+        {session ? null : authEnabled ? (
           <span className="text-muted">이 브라우저에만 저장</span>
         ) : null}
       </div>
