@@ -1,0 +1,103 @@
+"""멜로디 또렷하게 (3-7): 멜로디가 반주에 묻히지 않게 한다.
+
+  keep_under  코드로 새로 쓴 반주가 멜로디와 같거나 더 높은 음을 치지 않게 한다
+  set_levels  MIDI 파일의 파트별 세기: 멜로디는 크게, 반주·드럼은 작게 (MP3 도 이 MIDI 로 만든다)
+
+화면 재생은 브라우저가 MusicXML 로 따로 소리를 내므로 같은 규칙이 web/src/lib/playback.ts 에도 있다. 같이 고칠 것.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+LEVELS = {"melody": 112, "harmony": 78, "bass": 80, "drums": 66, "accomp": 68}
+MIN_GAP = 2          # 반주의 맨 위 음은 멜로디보다 적어도 이만큼(반음) 아래
+
+
+def keep_under(accomp, line, lo: int = 40):
+    """멜로디가 울리는 동안의 반주: 멜로디에 닿는 위쪽 음을 뺀다(화음은 2음 이상 남김, 한 음은 옥타브 아래로).
+    멜로디 자체가 낮아(첼로 등) 반주 절반 이상이 아래로 들어갈 수 없으면 원래대로 둔다."""
+    if not accomp or not line:
+        return accomp
+    line = sorted(line)
+    out, checked, stuck, first = [], 0, 0, 0
+    for t, length, ps in sorted(accomp):
+        while first < len(line) and line[first][0] + line[first][1] <= t:
+            first += 1
+        tops, i = [], first
+        while i < len(line) and line[i][0] < t + length:
+            tops.append(line[i][2][0])
+            i += 1
+        if not tops:
+            out.append((t, length, ps))
+            continue
+        checked += 1
+        ceiling = min(tops) - MIN_GAP
+        keep = [p for p in ps if p <= ceiling]
+        if len(ps) == 1 and not keep:
+            p = ps[0]
+            while p > ceiling and p - 12 >= lo:
+                p -= 12
+            keep = [p]
+        elif len(keep) < min(2, len(ps)):
+            keep = sorted(ps)[:2]
+        stuck += max(keep) > ceiling
+        out.append((t, length, keep))
+    return accomp if checked and stuck > checked / 2 else out
+
+
+def role_of(name: str) -> str | None:
+    """보표 이름 → 역할. 피아노 한 대가 여러 역할이면("멜로디·반주") 오른손의 맨 위 음이 멜로디."""
+    if "멜로디" in name or name == "보컬":
+        return "melody"
+    if "화음 선율" in name:
+        return "harmony"
+    if "베이스" in name:
+        return "bass"
+    if "드럼" in name or name == "Percussion":      # music21 이 드럼 트랙에 붙이는 이름
+        return "drums"
+    return "accomp"
+
+
+def write_midi(score, path: str | Path) -> None:
+    """MIDI 저장 + 파트별 세기. 코드 이름(chords.add_symbols)을 넣기 전의 악보를 줄 것:
+    music21 은 코드 이름도 화음으로 소리 내서 멜로디 트랙에 섞는다."""
+    score.write("midi", fp=str(path))
+    set_levels(path)
+
+
+def set_levels(path: str | Path) -> bool:
+    """MIDI 를 제자리에서 고친다. 멜로디 파트가 없는 악보(기타 솔로 등)는 그대로 둔다."""
+    from music21 import midi
+    mf = midi.MidiFile()
+    mf.open(str(path))
+    try:
+        mf.read()
+    finally:
+        mf.close()
+    meta, voice = midi.MetaEvents.SEQUENCE_TRACK_NAME, midi.ChannelVoiceMessages.NOTE_ON
+    tracks = []
+    for tr in mf.tracks:
+        name = next((e.data for e in tr.events if e.type == meta), b"")
+        tracks.append((tr, role_of(name.decode("utf-8", "ignore") if isinstance(name, bytes) else str(name))))
+    melody = next((i for i, (_, r) in enumerate(tracks) if r == "melody"), None)
+    if melody is None:
+        return False
+    for i, (tr, role) in enumerate(tracks):
+        if role == "melody" and i != melody:
+            role = "accomp"                    # 피아노 큰보표의 왼손 (이름이 같다)
+        now, starts = 0, {}
+        for e in tr.events:
+            if e.isDeltaTime():
+                now += e.time
+            elif e.type == voice and e.velocity:
+                starts.setdefault(now, []).append(e)
+        for evs in starts.values():
+            top = max(e.pitch for e in evs)
+            for e in evs:
+                e.velocity = LEVELS["accomp" if role == "melody" and e.pitch != top else role]
+    mf.open(str(path), "wb")
+    try:
+        mf.write()
+    finally:
+        mf.close()
+    return True

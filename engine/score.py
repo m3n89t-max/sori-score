@@ -326,10 +326,13 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
 
     gtr = R.guitar_events(an, level, segs) if present["guitar"] else []
     import accomp as AC
+    import balance
+    rewritten = False
     style_at = AC.style_lookup(edits, ("accomp",), measure, off)     # 반주법 수정(set_style)
     if gtr and (style_at or (level == "easy" and present["vocals"])):  # 쉬운 버전 반주: 곡에 맞는 주법으로 새로 씀
         tr = A.events(an, "guitar", "faithful")
         gtr = AC.write(segs, an, "guitar", level, "auto", style_at, R.strum_density(tr, bpb) if tr else None)
+        rewritten = True
     voc = R.melody_line(an, level) if present["vocals"] else []
     bas = R.bass_line(an, level, segs) if present["bass"] else []
     drm = R.drum_events(an, level) if present["drums"] else []
@@ -345,6 +348,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     voc, moved_v = ch.snap_line(voc, segs, scale, max_len=2 * GRID)
     bas, moved_b = ch.snap_line(bas, segs, scale, max_len=2 * GRID)
     gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
+    if rewritten:                                           # 3-7: 새로 쓴 반주는 멜로디 아래로 (채보한 연주는 그대로)
+        gtr = balance.keep_under(gtr, voc)
 
     gtr, voc, bas, drm, pno = ([(t + off, l, p) for t, l, p in ev if t + off >= 0] for ev in (gtr, voc, bas, drm, pno))
     roles = E.apply_parts({"melody": voc, "accomp": gtr, "piano": pno, "bass": bas, "drums": drm}, edits, measure)   # 3-3
@@ -393,6 +398,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     if len(parts) > 1 and not groups:
         score.insert(0, layout.StaffGroup(parts, symbol="bracket"))
     score = score.makeNotation()
+    drop_empty_voices(score)
+    balance.write_midi(score, out.with_suffix(".mid"))      # 3-7: 코드 이름을 넣기 전에 (넣은 뒤면 화음으로 울린다)
     n_symbols = ch.add_symbols(score.parts[0], segs, ckey, TPB, end)   # after bars exist: into each bar
     for p in score.parts:
         for n in p.recurse().notes:
@@ -402,7 +409,6 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         p.makeAccidentals(inPlace=True, overrideStatus=True, cautionaryNotImmediateRepeat=False)
     drop_empty_voices(score)
     score.write("musicxml", fp=str(out.with_suffix(".musicxml")))
-    score.write("midi", fp=str(out.with_suffix(".mid")))
     tab_path = None
     if gtr:   # TAB that matches the staff (the Guitab tab is at the raw rhythm / old tempo)
         tab_path = out.with_name(out.name + "_tab.gp5")

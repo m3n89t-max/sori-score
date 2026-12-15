@@ -43,6 +43,40 @@ function drumHint(n: number): string[] {
   return ["perc", "rim", "cowbell", "snare"];
 }
 
+/**
+ * 멜로디 또렷하게(3-7): 멜로디는 크게, 반주는 작게. 엔진 engine/balance.py 의 LEVELS·role_of 와 같은 규칙.
+ * 멜로디 파트가 없는 악보(기타 솔로 등)는 그대로 둔다.
+ */
+const LEVELS = { melody: 112, harmony: 78, bass: 80, drums: 66, accomp: 68 };
+type Role = keyof typeof LEVELS;
+
+/** MIDI 트랙 이름은 UTF-8 바이트가 한 글자씩 들어 있으므로 한글로 되돌린 뒤 역할을 정한다 */
+function roleOf(raw: string): Role {
+  let name = raw;
+  try {
+    name = new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(raw, (c) => c.charCodeAt(0)));
+  } catch {
+    // 이미 제대로 된 글자
+  }
+  if (name.includes("멜로디") || name === "보컬") return "melody";
+  if (name.includes("화음 선율")) return "harmony";
+  if (name.includes("베이스")) return "bass";
+  if (name.includes("드럼")) return "drums";
+  return "accomp";
+}
+
+function balance(tracks: (Track & { role: Role })[]) {
+  const melody = tracks.findIndex((t) => t.role === "melody");
+  if (melody < 0) return;
+  tracks.forEach((t, i) => {
+    // 이름이 같은 두 번째 트랙은 피아노 큰보표의 왼손
+    const role = t.role === "melody" && i !== melody ? "accomp" : t.role;
+    const top = new Map<number, number>();
+    for (const n of t.notes) top.set(n.time, Math.max(top.get(n.time) ?? 0, n.midi));
+    for (const n of t.notes) n.velocity = LEVELS[role === "melody" && n.midi !== top.get(n.time) ? "accomp" : role];
+  });
+}
+
 export function parseMidi(base64: string): { tracks: Track[]; duration: number } {
   const bin = atob(base64);
   const bytes = new Uint8Array(bin.length);
@@ -51,10 +85,12 @@ export function parseMidi(base64: string): { tracks: Track[]; duration: number }
   const tracks = midi.tracks
     .filter((t) => t.notes.length)
     .map((t) => ({
+      role: roleOf(t.name),
       program: t.instrument.number,
       drums: t.instrument.percussion || t.channel === 9,
       notes: t.notes.map((n) => ({ midi: n.midi, time: n.time, duration: n.duration, velocity: Math.round(n.velocity * 127) })),
     }));
+  balance(tracks);
   return { tracks, duration: midi.duration };
 }
 

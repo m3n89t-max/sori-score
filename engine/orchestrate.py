@@ -28,6 +28,7 @@ from music21 import clef, instrument as m21i, layout, metadata, stream, tempo as
 
 import accomp as AC
 import analysis as A
+import balance
 import chords as ch
 import ensemble
 import fretted
@@ -86,19 +87,40 @@ def fold(p: int, lo: int, hi: int) -> int:
     return p
 
 
-def fit_line(events, lo: int, hi: int, target: float = 0.5):
-    """Move a whole line by octaves so most notes fit (centred at `target` of the range), then fold the rest."""
+def fit_line(events, lo: int, hi: int, target: float = 0.5, full_hi: int | None = None, stay: bool = False):
+    """Move a whole line by octaves so most notes fit (centred at `target` of the range).
+
+    Notes still outside are not folded one by one (that breaks the tune, 3-7): the line may first use the whole
+    range (`full_hi`), then a phrase (between rests) moves as one; single notes are folded only as a last resort.
+    stay: the line is already where it belongs (a harmony under the melody): move it only if it does not fit, and
+    down rather than up."""
     if not events:
         return events, 0
     mid = lo + target * (hi - lo)
+    full = max(hi, full_hi or hi)
     best = None
     for k in range(-48, 49, 12):
-        inside = sum(lo <= ps[0] + k <= hi for _, _, ps in events)
+        inside = sum(lo <= ps[0] + k <= full for _, _, ps in events)
         center = abs(sum(ps[0] + k for _, _, ps in events) / len(events) - mid)
-        cand = (inside, -center, k)
+        if stay:
+            fits = inside >= 0.8 * len(events)
+            cand = (fits, k <= 0, -abs(k), k) if fits else (fits, False, inside, k)
+        else:
+            cand = (inside, -center, k)
         best = cand if best is None or cand > best else best
-    k = best[2]
-    return [(t, length, [fold(ps[0] + k, lo, hi)]) for t, length, ps in events], k
+    k = best[-1]
+    phrases: list[list] = []
+    for e in events:
+        if phrases and e[0] - (phrases[-1][-1][0] + phrases[-1][-1][1]) < TPB:
+            phrases[-1].append(e)
+        else:
+            phrases.append([e])
+    out = []
+    for ph in phrases:
+        # the fewest notes outside; on a tie stay with the rest of the line
+        j = min((k, k - 12, k + 12), key=lambda o: (sum(not lo <= ps[0] + o <= full for _, _, ps in ph), abs(o - k)))
+        out += [(t, length, [fold(ps[0] + j, lo, full)]) for t, length, ps in ph]
+    return out, k
 
 
 def _strong_ticks(seg: ch.Segment, beats_per_bar: int, step_beats: int):
@@ -123,12 +145,12 @@ def _split(seg: ch.Segment, step_beats: int, beats_per_bar: int):
 # ---------- role content (sounding pitch) --------------------------------------------------------------------
 def _upper(inst: Inst) -> tuple[int, int]:
     """Range for a melody / harmony voice (piano: the right hand)."""
-    return (60, 88) if inst.family == "piano" else (inst.lo, inst.hi)
+    return (55, 88) if inst.family == "piano" else (inst.lo, inst.hi)
 
 
 def melody_part(line, inst: Inst, level: str):
     lo, hi = _upper(inst)
-    return fit_line(line, lo, hi - (EASY_TRIM if level == "easy" else 0), target=0.6)[0]
+    return fit_line(line, lo, hi - (EASY_TRIM if level == "easy" else 0), target=0.6, full_hi=hi)[0]
 
 
 def harmony_part(line, segs, scale, inst: Inst, level: str):
@@ -141,7 +163,7 @@ def harmony_part(line, segs, scale, inst: Inst, level: str):
             tones = [top - d for d in (3, 4) if (top - d) % 12 in scale] or [top - 4]
         out.append((t, length, [max(tones)]))
     lo, hi = _upper(inst)
-    return fit_line(out, lo, hi - (EASY_TRIM if level == "easy" else 0), target=0.5)[0]
+    return fit_line(out, lo, hi, stay=True)[0]
 
 
 def bass_part(an, segs, scale, inst: Inst, level: str, beats_per_bar: int):
@@ -173,7 +195,7 @@ def accomp_part(an, segs, line, inst: Inst, level: str, beats_per_bar: int, has_
     if not mono_block and (style != "auto" or style_at or not transcribed):
         gtr_tr = A.events(an, "guitar", "faithful") if R.parts_present(an).get("guitar") else []
         density = R.strum_density(gtr_tr, beats_per_bar) if gtr_tr and level != "easy" else None
-        return AC.write(segs, an, family, level, style, style_at, density, lo, hi)
+        return balance.keep_under(AC.write(segs, an, family, level, style, style_at, density, lo, hi), line, lo)   # 3-7
     if inst.family == "guitar":
         gtr = R.guitar_events(an, level, segs)   # easy: chord-pattern strums, faithful: cleaned transcription
         gtr, _ = ch.clean_chords(gtr, segs, ch.Key(*an["key"]).scale)
@@ -258,7 +280,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
             ev = melody_part(melody, inst, level)
             mel_ref = ev
         elif p["role"] == "harmony":
-            ev = harmony_part(melody, segs, scale, inst, level)
+            ev = None  # 3-7: built under the melody's final octave, below
         elif p["role"] == "bass":
             ev = bass_part(an, segs, scale, inst, level, bpb)
         else:
@@ -267,6 +289,9 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     for i, (p, ev) in enumerate(content):
         if ev is None:
             inst = CATALOG[p["instrument"]]
+            if p["role"] == "harmony":
+                content[i] = (p, harmony_part(mel_ref, segs, scale, inst, level))
+                continue
             content[i] = (p, accomp_part(an, segs, mel_ref, inst, level, bpb, has_bass, style=p.get("style", "auto"),
                                          style_at=AC.style_lookup(edits, ("accomp",), measure, off)))
 
@@ -346,10 +371,11 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
         if not any(isinstance(c, clef.PercussionClef) for c in p.getElementsByClass(clef.Clef)):
             p.insert(0, m21key.KeySignature(ks.sharps))
     score = score.makeNotation()
-    n_symbols = ch.add_symbols(score.parts[0], segs, key, TPB, end)   # after bars exist: into each bar
     out = Path(out)
     drop_empty_voices(score)
-    score.write("midi", fp=str(out.with_suffix(".mid")))         # MIDI at sounding pitch
+    balance.write_midi(score, out.with_suffix(".mid"))      # 3-7: sounding pitch, before the chord names (they would sound)
+    n_symbols = ch.add_symbols(score.parts[0], segs, key, TPB, end)   # after bars exist: into each bar
+    drop_empty_voices(score)
     score.atSoundingPitch = True                                   # everything above was built at sounding pitch
     for p in score.parts:
         p.atSoundingPitch = True

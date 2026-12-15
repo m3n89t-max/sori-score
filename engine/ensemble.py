@@ -164,6 +164,10 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
         score.insert(0, p)
     score.insert(0, layout.StaffGroup(m21parts, symbol="bracket"))
     score = score.makeNotation()
+    import balance
+    out = Path(out)
+    drop_empty_voices(score)
+    balance.write_midi(score, out.with_suffix(".mid"))      # 3-7: 코드 이름을 넣기 전에 (넣은 뒤면 화음으로 울린다)
     n_symbols = ch.add_symbols(score.parts[0], segs, ckey, TPB, end)   # after bars exist: into each bar
     for p in score.parts:
         for n in p.recurse().notes:
@@ -171,10 +175,8 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
                 if pt.accidental is not None and pt.accidental.name == "natural":
                     pt.accidental = None
         p.makeAccidentals(inPlace=True, overrideStatus=True, cautionaryNotImmediateRepeat=False)
-    out = Path(out)
     drop_empty_voices(score)
     score.write("musicxml", fp=str(out.with_suffix(".musicxml")))
-    score.write("midi", fp=str(out.with_suffix(".mid")))
     parts_path = out.with_name(out.name + "_parts.json")
     E.write_parts(parts_path, {r: ev for r, ev in roles.items() if r in {q for q, _ in roles_named}}, segs, ckey, measure, bpm)
     return {"key": str(ks), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
