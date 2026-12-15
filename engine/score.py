@@ -109,22 +109,114 @@ def monophonic_events(wav: str, grid: Grid, lo: int, hi: int, keep: str, min_amp
     return ev
 
 
-def poly_events(wav: str, grid: Grid, lo: int = 21, hi: int = 108, min_amp: float = 0.4, max_notes: int = 6):
-    """피아노(다성): Basic Pitch 음표를 같은 16분 칸에서 시작하는 것끼리 화음으로. 칸마다 가장 센 음 max_notes 개."""
+def bass_events(wav: str, grid: Grid, lo: int = 24, hi: int = 60, min_amp: float = 0.3, min_len: int = 2 * GRID):
+    """Bass line with the low end taken seriously (3-6).
+
+    Basic Pitch alone under-reports low notes: their amplitudes come out weak (so a fixed amplitude cut drops
+    them) and the fundamental of E1-A1 is often missed, leaving the note an octave up. So:
+      1. Basic Pitch with softer thresholds (lower onset/frame thresholds, shorter minimum note);
+      2. pYIN f0 track of the stem (27-400 Hz): a note whose f0 says "an octave lower" is moved down;
+      3. stretches where pYIN is confidently voiced but Basic Pitch found nothing are added as notes.
+    """
     from basic_pitch.inference import predict
-    _, _, notes = predict(wav)
+    # (minimum_frequency/maximum_frequency 는 주지 않는다: 이 Basic Pitch 판에서는 음표가 하나도 안 나온다)
+    _, _, notes = predict(wav, onset_threshold=0.4, frame_threshold=0.25, minimum_note_length=90)
+    y, sr = librosa.load(wav, sr=11025, mono=True)      # bass only needs <400 Hz: half the rate, half the pYIN time
+    hop, frame = 256, 2048
+    f0, voiced, vprob = librosa.pyin(y, fmin=27.0, fmax=400.0, sr=sr, frame_length=frame, hop_length=hop)
+    rms = librosa.feature.rms(y=y, frame_length=frame, hop_length=hop)[0]
+    loud = rms >= 0.12 * (np.percentile(rms, 95) + 1e-9)
+    midi = np.where(np.isfinite(f0), librosa.hz_to_midi(np.nan_to_num(f0, nan=1.0)), np.nan)
+    n_fr = len(midi)
+    fr = lambda t: int(np.clip(t * sr / hop, 0, n_fr - 1))  # noqa: E731
+
+    def f0_median(a: float, b: float) -> tuple[float, float] | None:
+        """(median f0 in midi, mean voicing probability) over the span, or None when pYIN heard nothing."""
+        sl = slice(fr(a), max(fr(b), fr(a) + 1))
+        seg, pv = midi[sl], vprob[sl]
+        keep = np.isfinite(seg)
+        if keep.sum() < 2:
+            return None
+        return float(np.median(seg[keep])), float(np.mean(pv[keep]))
+
+    cells: dict[int, tuple[int, float, bool]] = {}
+    covered = np.zeros(n_fr, bool)
+    for start, end, pitch, amp, _ in notes:
+        if amp < min_amp:
+            continue
+        p = int(pitch)
+        heard = f0_median(start, end)
+        if heard is not None and heard[1] >= 0.6:   # pYIN hears a fundamental exactly an octave away: move
+            med = heard[0]
+            if abs(med - (p - 12)) <= 1.5 and p - 12 >= lo:
+                p -= 12
+            elif abs(med - (p + 12)) <= 1.5 and p + 12 <= hi:
+                p += 12
+        if not (lo <= p <= hi):
+            continue
+        covered[fr(start):max(fr(end), fr(start) + 1)] = True
+        t0, t1 = grid.ticks(start), grid.ticks(end)
+        if t1 - t0 < min_len:
+            t1 = t0 + min_len
+        for t in range(t0, t1, GRID):
+            cur = cells.get(t)
+            if cur is None or p < cur[0] or (p == cur[0] and amp > cur[1]):
+                cells[t] = (p, float(amp), t == t0)
+
+    # 3. voiced, loud, uncovered stretches -> notes (split where the pitch jumps)
+    ok = voiced & loud & ~covered & np.isfinite(midi) & (vprob >= 0.7)
+    i = 0
+    while i < n_fr:
+        if not ok[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n_fr and ok[j + 1] and abs(midi[j + 1] - midi[i]) < 1.5:
+            j += 1
+        if (j - i + 1) * hop / sr >= 0.12:
+            p = int(round(float(np.median(midi[i:j + 1]))))
+            if lo <= p <= hi:
+                t0, t1 = grid.ticks(i * hop / sr), grid.ticks((j + 1) * hop / sr)
+                for t in range(t0, max(t1, t0 + min_len), GRID):
+                    cells.setdefault(t, (p, 0.3, t == t0))
+        i = j + 1
+
+    ev, run = [], None
+    for t in sorted(cells):
+        p, _, onset = cells[t]
+        if run and run[2] == p and run[0] + run[1] == t and not onset:
+            run[1] += GRID
+        else:
+            if run:
+                ev.append((run[0], run[1], [run[2]]))
+            run = [t, GRID, p]
+    if run:
+        ev.append((run[0], run[1], [run[2]]))
+    return ev
+
+
+def poly_events(wav: str, grid: Grid, lo: int = 21, hi: int = 108, min_amp: float = 0.4, max_notes: int = 6):
+    """피아노(다성): Basic Pitch 음표를 같은 16분 칸에서 시작하는 것끼리 화음으로. 칸마다 가장 센 음 max_notes 개.
+    저음(3-6): 낮은 음은 Basic Pitch 세기가 약하게 나오므로 가중치를 주고, 화음의 가장 낮은 음은 늘 남긴다."""
+    from basic_pitch.inference import predict
+    _, _, notes = predict(wav, frame_threshold=0.25)
     by: dict[int, dict[int, tuple[float, int]]] = {}
     for start, end, pitch, amp, _ in notes:
-        if not (lo <= pitch <= hi) or amp < min_amp:
+        w = amp * (1.0 + max(0.0, (60 - pitch) / 60.0))        # C1 x2 ... C4 x1
+        if not (lo <= pitch <= hi) or w < min_amp:
             continue
         t0 = grid.ticks(start)
         length = max(GRID, grid.ticks(end) - t0)
         cur = by.setdefault(t0, {})
-        if pitch not in cur or amp > cur[pitch][0]:
-            cur[int(pitch)] = (float(amp), int(length))
+        if pitch not in cur or w > cur[pitch][0]:
+            cur[int(pitch)] = (float(w), int(length))
     ev = []
     for t in sorted(by):
-        top = sorted(by[t].items(), key=lambda kv: -kv[1][0])[:max_notes]
+        ranked = sorted(by[t].items(), key=lambda kv: -kv[1][0])
+        top = ranked[:max_notes]
+        lowest = min(by[t])
+        if lowest not in {p for p, _ in top}:
+            top = top[:-1] + [(lowest, by[t][lowest])]
         ev.append((t, min(l for _, (_, l) in top), sorted(p for p, _ in top)))
     return ev
 

@@ -41,7 +41,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
     import fingering
     import melody as mel
     import rhythm
-    from score import TPB, GRID, drum_events, guitar_events, make_grid, monophonic_events, poly_events
+    from score import TPB, GRID, bass_events, drum_events, guitar_events, make_grid, poly_events
 
     stems, tab_dir = Path(stems), Path(tab_dir)
     want = {s for s in (sources or SOURCES) if s in SOURCES}
@@ -70,8 +70,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         raw, quiet = mel.vocal_notes(str(stem("vocals")))
         fixed_notes, moved, dropped = mel.fix_octaves(raw)
         melody = mel.to_line(fixed_notes, grid)
-    bass = monophonic_events(str(stem("bass")), grid, 28, 55, "bottom", min_amp=0.45, min_len=2 * GRID) \
-        if stem("bass") else []
+    bass = bass_events(str(stem("bass")), grid) if stem("bass") else []   # 저음 보강 (3-6): pYIN 옥타브 확인·빈 곳 채움
     drums = drum_events(str(stem("drums")), grid) if stem("drums") else []
     piano = poly_events(str(stem("piano")), grid) if stem("piano") else []
     lyr = []

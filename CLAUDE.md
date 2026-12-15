@@ -7,6 +7,7 @@
 - `engine/` — Python 채보 엔진 (이미 동작함, 샘플 곡으로 검증)
   - `fingering.py` 운지 보정 (faithful / easy)
   - `melody.py` 보컬 잡음 정리·옥타브 보정·멜로디 옥타브 자동 올림
+  - 저음 보강 (3-6, `score.bass_events`): 베이스 스템은 Basic Pitch(문턱 낮춤, 25Hz 바닥) + pYIN f0 로 옥타브 확인(기본음을 못 잡아 한 옥타브 위로 적힌 음을 내림), pYIN 이 확실히 듣는데 Basic Pitch 가 놓친 구간은 음표로 채움. 범위 C1~C4. 피아노(`poly_events`)는 낮은 음에 가중치를 주고 화음의 가장 낮은 음은 늘 남김. 비교 스크립트 `engine/bass_compare.py --bass stems/bass.wav --analysis analysis.json`
   - `chords.py` 코드 추출(박마다 크로마 → 장·단3화음 + Viterbi) → 악보 위 코드 이름, 코드·조에 안 맞는 짧은 음 정리 (2-2)
   - `analysis.py` 채보 결과(박자·멜로디·기타 두 난이도·베이스·드럼·코드)를 `analysis.json` 하나로 저장 → 편곡은 이 파일만으로 다시 만듦. `sources`(곡에 있는 파트)로 없는 파트는 비움
   - `rhythm.py` 박자 정리 (3-1): 템포 절반·두 배 검사(`fix_tempo`, 저장·불러올 때 한 번), 틈 메우기·같은 음 합치기·난이도별 격자 양자화, 쉬운 버전 반주·베이스를 코드 진행으로 새로 씀(`strum_pattern`·`root_bass`), 음표 거의 없는 파트 제외(`parts_present`). 총보·중주·자유 편성은 모두 `melody_line`·`guitar_events`·`bass_line`·`drum_events`로 재료를 받는다
