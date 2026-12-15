@@ -29,30 +29,38 @@ class GridInfo:
         self.tempo = d["tempo"]
 
 
-SOURCES = ("vocals", "guitar", "bass", "drums")   # what a song can contain (the user picks; guitar is always there)
+SOURCES = ("vocals", "guitar", "bass", "drums", "piano")   # what a song can contain (pipeline 이 자동 감지)
 
 
-def build(stems: str | Path, raw_gp5: str | Path, tab_dir: str | Path, sources=None) -> dict:
-    """sources: the parts the user said the song has (subset of SOURCES). A stem that is not wanted, or whose
-    file is missing (guitar solo: no separation), is simply empty. The guitar is always transcribed: its beat
-    grid is what every other part is written on."""
+def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, sources=None,
+          mix: str | Path | None = None, device: str = "cpu") -> dict:
+    """sources: the parts the song has (subset of SOURCES). A stem that is not wanted, or whose file is missing
+    (guitar solo: no separation), is simply empty. raw_gp5 None = no guitar: the beat grid then comes from the
+    whole mix (mix). Vocals also get their lyrics (lyrics.py, Whisper) as "lyrics": [[tick, syllable], ...]."""
     import chords as ch
     import fingering
     import melody as mel
     import rhythm
-    from score import TPB, GRID, drum_events, guitar_events, make_grid, monophonic_events
+    from score import TPB, GRID, drum_events, guitar_events, make_grid, monophonic_events, poly_events
 
     stems, tab_dir = Path(stems), Path(tab_dir)
-    want = {s for s in (sources or SOURCES) if s in SOURCES} | {"guitar"}
+    want = {s for s in (sources or SOURCES) if s in SOURCES}
+    if raw_gp5:
+        want.add("guitar")
+    else:
+        want.discard("guitar")
 
     def stem(name: str) -> Path | None:
         f = stems / f"{name}.wav"
         return f if name in want and f.exists() else None
 
-    grid = make_grid(str(stems / "guitar.wav"), stems / "beat_grid.json")
+    if raw_gp5:
+        grid = make_grid(str(stems / "guitar.wav"), stems / "beat_grid.json", device)
+    else:
+        grid = make_grid(str(mix or stems / "input.wav"), stems / "beat_grid.json", device, guitar=False)
 
-    guitar, fing = {}, {}
-    for level in ("easy", "faithful"):
+    guitar, fing = {"easy": [], "faithful": []}, {"easy": {}, "faithful": {}}
+    for level in ("easy", "faithful") if raw_gp5 else ():
         fixed = tab_dir / f"guitar_{level}.gp5"
         fing[level] = fingering.correct(str(raw_gp5), str(fixed), level)
         guitar[level] = guitar_events(str(fixed), grid.tab_shift)
@@ -65,6 +73,15 @@ def build(stems: str | Path, raw_gp5: str | Path, tab_dir: str | Path, sources=N
     bass = monophonic_events(str(stem("bass")), grid, 28, 55, "bottom", min_amp=0.45, min_len=2 * GRID) \
         if stem("bass") else []
     drums = drum_events(str(stem("drums")), grid) if stem("drums") else []
+    piano = poly_events(str(stem("piano")), grid) if stem("piano") else []
+    lyr = []
+    if melody:
+        try:
+            import lyrics as L
+            lyr = L.to_ticks(L.syllables(L.transcribe(str(stem("vocals")), device)), grid)
+        except Exception as e:  # noqa: BLE001 — 가사는 덤: 실패해도 악보는 만든다
+            import sys
+            print(f"[analysis] lyrics skipped: {e!r}", file=sys.stderr)
     segs, key = ch.for_grid(stems, grid, TPB)
 
     an = {
@@ -79,6 +96,8 @@ def build(stems: str | Path, raw_gp5: str | Path, tab_dir: str | Path, sources=N
         "fingering": fing,
         "bass": bass,
         "drums": drums,
+        "piano": piano,
+        "lyrics": lyr,
         "chords": [[s.tick, s.length, s.root, s.quality] + ([s.name] if s.name else []) for s in segs],
         "key": [key.tonic, key.mode],
     }

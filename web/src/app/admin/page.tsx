@@ -55,6 +55,15 @@ export default function AdminPage() {
     else void load();
   }
 
+  async function setCredits(id: string, n: number) {
+    const { error } = await supabase()!.rpc("admin_set_credits", { p_user: id, p_n: n });
+    if (error) setErr("곡 수를 바꾸지 못했습니다 (0~10000).");
+    else {
+      setErr(null);
+      void load();
+    }
+  }
+
   if (!authEnabled) return <Shell>회원 기능이 아직 설정되지 않았습니다 (Supabase 환경 변수).</Shell>;
   if (!ready) return <Shell>불러오는 중…</Shell>;
   if (!session)
@@ -172,18 +181,25 @@ export default function AdminPage() {
                   <td className="px-3 py-1.5 text-xs tabular-nums">{fmt(m.created_at)}</td>
                   <td className="px-3 py-1.5 text-xs tabular-nums">{fmt(m.last_seen_at)}</td>
                   <td className="px-3 py-1.5 text-right tabular-nums">{m.used}</td>
-                  <td className="px-3 py-1.5 text-right font-medium tabular-nums">{m.credits}</td>
+                  <td className="px-3 py-1.5 text-right font-medium tabular-nums">{m.is_admin ? "무제한" : m.credits}</td>
                   <td className="px-3 py-1.5 whitespace-nowrap">
-                    <button onClick={() => void addCredits(m.id, 1)} className="rounded border border-line px-2 py-0.5 text-xs hover:border-accent">
-                      +1곡
-                    </button>{" "}
-                    <button
-                      onClick={() => void addCredits(m.id, -1)}
-                      disabled={m.credits === 0}
-                      className="rounded border border-line px-2 py-0.5 text-xs hover:border-accent disabled:opacity-40"
-                    >
-                      −1
-                    </button>
+                    {m.is_admin ? (
+                      <span className="text-xs text-muted">관리자</span>
+                    ) : (
+                      <>
+                        <button onClick={() => void addCredits(m.id, 1)} className="rounded border border-line px-2 py-0.5 text-xs hover:border-accent">
+                          +1곡
+                        </button>{" "}
+                        <button
+                          onClick={() => void addCredits(m.id, -1)}
+                          disabled={m.credits === 0}
+                          className="rounded border border-line px-2 py-0.5 text-xs hover:border-accent disabled:opacity-40"
+                        >
+                          −1
+                        </button>{" "}
+                        <CreditInput key={`${m.id}:${m.credits}`} value={m.credits} onSet={(n) => void setCredits(m.id, n)} />
+                      </>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -294,5 +310,34 @@ function Shell({ children, wide = false }: { children: React.ReactNode; wide?: b
         <div className="text-sm">{children}</div>
       </div>
     </div>
+  );
+}
+
+/** 남은 곡 수를 숫자로 정하기 (Enter 또는 "설정") */
+function CreditInput({ value, onSet }: { value: number; onSet: (n: number) => void }) {
+  const [v, setV] = useState(String(value));
+  const n = Number(v);
+  const ok = v !== "" && Number.isInteger(n) && n >= 0 && n <= 10000 && n !== value;
+  return (
+    <form
+      className="inline-flex items-center gap-1"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ok) onSet(n);
+      }}
+    >
+      <input
+        type="number"
+        min={0}
+        max={10000}
+        value={v}
+        onChange={(e) => setV(e.target.value)}
+        aria-label="남은 곡 수"
+        className="w-16 rounded border border-line px-1.5 py-0.5 text-right text-xs tabular-nums"
+      />
+      <button type="submit" disabled={!ok} className="rounded border border-line px-2 py-0.5 text-xs hover:border-accent disabled:opacity-40">
+        설정
+      </button>
+    </form>
   );
 }

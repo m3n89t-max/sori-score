@@ -60,7 +60,7 @@ LINK_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com", "vimeo.com", "s
               "drive.google.com", "dropbox.com", "dl.dropboxusercontent.com")
 LINK_TIMEOUT = 240                          # 링크에서 소리 받기 제한 시간(초)
 ARRANGEMENTS = ("score", "duet", "trio", "quartet", "custom")
-SOURCES = ("vocals", "guitar", "bass", "drums")   # 곡에 있는 파트 (3-2)
+SOURCES = ("vocals", "guitar", "bass", "drums", "piano")   # 곡에 있는 파트. 보통은 비워 두고 엔진이 자동 감지
 MAX_REARRANGE = 30                          # 한 곡에서 다시 편곡할 수 있는 횟수 (남용 방지)
 STAGE_PROGRESS_ARRANGING = 80               # pipeline.STAGE_PROGRESS["arranging"]
 INSTRUMENTS = ("guitar", "classical")
@@ -122,6 +122,9 @@ image = (
     .run_function(_download_weights, gpu=None)
     # 유튜브 링크 채보(2-4): 소리만 받는 yt-dlp. 유튜브가 자주 바뀌므로 따로 얇은 층에 두어 갱신이 싸다
     .pip_install("yt-dlp>=2025.10.22")
+    # 가사 자동 인입: Whisper (OpenAI, MIT) large-v3-turbo. 가중치(약 1.5GB)는 빌드 때 받아 둔다 (lyrics.py)
+    .pip_install("openai-whisper==20250625")
+    .run_commands("python -c \"import whisper; whisper.load_model('turbo', device='cpu')\"")
     # 악보 인식 (3-4): Audiveris (JRE 포함 .deb, /opt/audiveris/bin/Audiveris) + 테서랙트 영어 데이터. 사진 → PDF 합치기용 Pillow
     .apt_install("wget", "fontconfig", "libfreetype6", "libasound2", "libxi6", "libxtst6", "libxrender1", "libxext6", "libx11-6")
     .run_commands(
@@ -386,8 +389,10 @@ def process_job(job_id: str) -> dict:
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         msg = str(e)
-        if "No notes were transcribed" in msg:   # Guitab 이 기타 음표를 하나도 못 찾음 (말소리·효과음·기타 없는 곡)
-            msg = "기타 소리를 찾지 못해 악보를 만들지 못했습니다. 기타(또는 비슷한 현악기)가 들어 있는 음원인지 확인해 주세요"
+        if "No notes were transcribed" in msg:   # Guitab 이 기타 음표를 하나도 못 찾음 (기타 솔로로 고른 곡에 기타가 없음)
+            msg = "기타 소리를 찾지 못해 악보를 만들지 못했습니다. 기타 솔로가 아니면 악기를 고르지 말고 다시 올려 주세요(들리는 악기를 자동으로 찾습니다)"
+        elif "만들 음표가 없습니다" in msg:
+            msg = "악보로 옮길 음을 찾지 못했습니다. 노래나 악기 소리가 또렷한 음원인지 확인해 주세요"
         return _set_status(job_id, status="error", error=msg[-1500:], seconds=round(_now() - started, 1))
 
 
@@ -536,7 +541,8 @@ def api():
         return names or None
 
     def check_sources(value) -> list | None:
-        """곡에 있는 파트(3-2): ["vocals","guitar","bass","drums"] 의 부분집합 (문자열 JSON 또는 목록). 없으면 전부."""
+        """곡에 있는 파트: SOURCES 의 부분집합 (문자열 JSON 또는 목록). 없으면 엔진이 들리는 악기를 자동 감지.
+        ["guitar"] 는 기타 솔로(악기 분리 생략)."""
         if value in (None, "", []):
             return None
         import json
@@ -546,7 +552,7 @@ def api():
             raise HTTPException(400, "sources 는 파트 이름 목록(JSON)이어야 합니다") from e
         if not isinstance(names, list) or not all(n in SOURCES for n in names):
             raise HTTPException(400, f"sources 는 {SOURCES} 중에서 고릅니다")
-        return sorted(set(names) | {"guitar"}) or None
+        return sorted(set(names)) or None
 
     def probe_duration(path: Path) -> float:
         p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],

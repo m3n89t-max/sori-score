@@ -33,7 +33,7 @@ export type JobStatus = {
 /** 악보 부분 수정 한 건 (3-3). 쓰지 않는 값은 비워 둔다. engine/edits.py 와 같은 뜻 */
 export type ScoreEdit = {
   op: "set_pitch" | "delete_note" | "transpose" | "clear" | "simplify" | "set_chord" | "remove_part" | "set_tempo";
-  part?: "melody" | "accomp" | "bass" | "harmony" | "drums";
+  part?: "melody" | "accomp" | "piano" | "bass" | "harmony" | "drums";
   bar?: number;
   bar_end?: number;
   index?: number;
@@ -54,12 +54,12 @@ export type UploadOptions = {
   request?: string; // 요청 문장 — 지금은 저장만 (3단계에서 Claude API 로 해석)
   parts?: PartSpec[]; // arrangement === "custom" 일 때 역할별 악기
   chordSheet?: string[]; // 코드 악보에서 읽은 코드 (연주 순서)
-  sources?: Source[]; // 곡에 있는 파트 (3-2). 비우면 전부
+  sources?: Source[]; // 비우면 엔진이 들리는 악기를 자동 감지, ["guitar"] = 기타 솔로
   pages?: File[]; // 악보 사진이 여러 장일 때 2장째부터 (3-4)
 };
 
 /** 곡에 들어 있는 파트. 기타는 항상 채보한다(박자 격자의 기준) */
-export type Source = "vocals" | "guitar" | "bass" | "drums";
+export type Source = "vocals" | "guitar" | "bass" | "drums" | "piano";
 
 export class ApiError extends Error {
   constructor(

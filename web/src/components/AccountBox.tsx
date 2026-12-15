@@ -34,8 +34,8 @@ export default function AccountBox() {
       </div>
       <div className="flex items-center justify-between">
         <span className="text-muted">남은 변환</span>
-        <span className={`font-medium ${profile?.credits === 0 ? "text-red-600" : "text-foreground"}`}>
-          {profile ? `${profile.credits}곡` : "…"}
+        <span className={`font-medium ${profile?.credits === 0 && !profile.is_admin ? "text-red-600" : "text-foreground"}`}>
+          {profile ? (profile.is_admin ? "무제한 (관리자)" : `${profile.credits}곡`) : "…"}
         </span>
       </div>
       {profile?.is_admin && (

@@ -26,7 +26,7 @@ export type StartInput = {
   parts: PartSpec[]; // custom 일 때만 쓰임
   chord_sheet: string[]; // 코드 악보에서 읽은 코드 (연주 순서). 없으면 빈 목록
   source_url: string; // 링크 채보(2-4): 사용자가 붙인 링크. 파일 첨부면 빈 문자열
-  sources: ("vocals" | "guitar" | "bass" | "drums")[]; // 곡에 있는 파트 (3-2). 빈 목록이면 전부
+  sources: "guitar"[]; // 빈 목록이면 자동 감지, ["guitar"] = 기타 솔로
   from_sheet: boolean; // 음원 없이 [악보] 사진·PDF 만으로 편곡 (3-4): 첨부한 악보 파일을 올린다
 };
 
@@ -35,7 +35,7 @@ export type EditInput = {
   job_id: string;
   edits: {
     op: "set_pitch" | "delete_note" | "transpose" | "clear" | "simplify" | "set_chord" | "remove_part" | "set_tempo";
-    part: "melody" | "accomp" | "bass" | "harmony" | "drums" | "";
+    part: "melody" | "accomp" | "piano" | "bass" | "harmony" | "drums" | "";
     bar: number;
     bar_end: number;
     index: number;
@@ -48,7 +48,7 @@ export type EditInput = {
 };
 
 /** 악보 읽기 (read_score 도구, 3-3): 한 파트의 마디 범위를 글로 받는다 */
-export type ReadInput = { job_id: string; part: "melody" | "accomp" | "bass" | "harmony" | "drums"; bar: number; bar_end: number };
+export type ReadInput = { job_id: string; part: "melody" | "accomp" | "piano" | "bass" | "harmony" | "drums"; bar: number; bar_end: number };
 
 /** 오른쪽 패널에 보이는 곡 — 대화 요청마다 같이 보내 "이 곡"이 무엇인지 알린다 */
 export type Viewing = { jobId: string; title: string; description: string; level: string; status: string };

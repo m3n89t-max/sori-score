@@ -168,13 +168,13 @@ function UnlockBox({ jobId, title, measures, onUnlocked }: { jobId: string; titl
             <LoginButtons compact />
           </div>
         </>
-      ) : profile && profile.credits > 0 ? (
+      ) : profile && (profile.credits > 0 || profile.is_admin) ? (
         <button
           onClick={() => void unlock()}
           disabled={busy}
           className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white transition hover:opacity-90 disabled:opacity-60"
         >
-          {busy ? "여는 중…" : `전체 악보 열기 (1곡 사용 · 남은 ${profile.credits}곡)`}
+          {busy ? "여는 중…" : profile.is_admin ? "전체 악보 열기 (관리자)" : `전체 악보 열기 (1곡 사용 · 남은 ${profile.credits}곡)`}
         </button>
       ) : (
         <p className="text-xs text-muted">남은 변환 곡이 없습니다. 더 필요하시면 소개 페이지의 문의처로 연락해 주세요.</p>

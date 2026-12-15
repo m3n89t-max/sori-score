@@ -30,7 +30,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: e.error, code: error.message.includes("no_credits") ? "no_credits" : undefined }, { status: e.status });
     }
     plan = "member";
-    credits = data as number;
+    const { data: admin } = await who.db.rpc("is_admin");
+    credits = admin ? null : (data as number);   // 관리자는 곡 수를 쓰지 않는다 (무제한)
   } else if (who) {
     plan = "preview";
   }

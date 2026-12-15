@@ -21,7 +21,7 @@ from pathlib import Path
 
 TPB = 960
 OPS = ("set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "remove_part", "set_tempo")
-PARTS = ("melody", "accomp", "bass", "harmony", "drums")
+PARTS = ("melody", "accomp", "piano", "bass", "harmony", "drums")
 MAX_EDITS = 200
 
 _KO = {"도": 0, "레": 2, "미": 4, "파": 5, "솔": 7, "라": 9, "시": 11}

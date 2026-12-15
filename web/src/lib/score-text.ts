@@ -14,6 +14,7 @@ export type PartsJson = {
 export const ROLE_KO: Record<string, string> = {
   melody: "멜로디",
   accomp: "반주",
+  piano: "피아노",
   bass: "베이스",
   harmony: "화음 선율",
   drums: "드럼",

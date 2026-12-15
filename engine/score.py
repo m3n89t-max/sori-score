@@ -39,19 +39,26 @@ class Grid:
         return int(round((idx - self.origin) * TPB / GRID)) * GRID
 
 
-def make_grid(guitar_wav: str, cache: Path) -> Grid:
+def make_grid(audio: str, cache: Path, device: str = "cpu", guitar: bool = True) -> Grid:
+    """Beat This! 박자. guitar=True: 기타 소리 — Guitab 과 같은 방법(기타 onset 도 박 추적에 씀, tab_shift 계산).
+    guitar=False: 기타 없는 곡 — 원음 전체에서 박자만 (tab_shift 0)."""
     if cache.exists():
         d = json.loads(cache.read_text())
         return Grid(d["beats"], d["origin"], d["num_beats"], d.get("tab_shift", 0))
-    from guitab.inference import transcribe_file
-    from guitab.paths import DEFAULT_CHECKPOINT
     from guitab.tab import BeatGrid, detect_beats
-    notes, onset = transcribe_file(str(DEFAULT_CHECKPOINT), guitar_wav, "cpu", {}, None, with_onset=True)
-    beats, downs = detect_beats(guitar_wav, "cpu", onset)
+    shift = 0
+    if guitar:
+        from guitab.inference import transcribe_file
+        from guitab.paths import DEFAULT_CHECKPOINT
+        notes, onset = transcribe_file(str(DEFAULT_CHECKPOINT), audio, device, {}, None, with_onset=True)
+        beats, downs = detect_beats(audio, device, onset)
+    else:
+        notes, (beats, downs) = [], detect_beats(audio, device, None)
     g = BeatGrid(beats, downs)
     measure = g.num_beats * TPB
-    first = min(g.ticks(n["onset"], GRID) for n in notes)
-    shift = (first // measure) * measure  # same rule as guitab.tab.notes_to_tokens
+    if notes:
+        first = min(g.ticks(n["onset"], GRID) for n in notes)
+        shift = (first // measure) * measure  # same rule as guitab.tab.notes_to_tokens
     cache.write_text(json.dumps({"beats": list(map(float, g.beats)), "origin": int(g.origin),
                                  "num_beats": int(g.num_beats), "tab_shift": int(shift)}))
     return Grid(g.beats, g.origin, g.num_beats, int(shift))
@@ -102,6 +109,26 @@ def monophonic_events(wav: str, grid: Grid, lo: int, hi: int, keep: str, min_amp
     return ev
 
 
+def poly_events(wav: str, grid: Grid, lo: int = 21, hi: int = 108, min_amp: float = 0.4, max_notes: int = 6):
+    """피아노(다성): Basic Pitch 음표를 같은 16분 칸에서 시작하는 것끼리 화음으로. 칸마다 가장 센 음 max_notes 개."""
+    from basic_pitch.inference import predict
+    _, _, notes = predict(wav)
+    by: dict[int, dict[int, tuple[float, int]]] = {}
+    for start, end, pitch, amp, _ in notes:
+        if not (lo <= pitch <= hi) or amp < min_amp:
+            continue
+        t0 = grid.ticks(start)
+        length = max(GRID, grid.ticks(end) - t0)
+        cur = by.setdefault(t0, {})
+        if pitch not in cur or amp > cur[pitch][0]:
+            cur[int(pitch)] = (float(amp), int(length))
+    ev = []
+    for t in sorted(by):
+        top = sorted(by[t].items(), key=lambda kv: -kv[1][0])[:max_notes]
+        ev.append((t, min(l for _, (_, l) in top), sorted(p for p, _ in top)))
+    return ev
+
+
 def drum_events(wav: str, grid: Grid):
     """Kick / snare / hi-hat from band-limited onsets of the drum stem (GM drum pitches 36 / 38 / 42)."""
     y, sr = librosa.load(wav, sr=22050, mono=True)
@@ -147,7 +174,8 @@ def drop_empty_voices(score) -> int:
     return removed
 
 
-def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None, part_cls=stream.Part):
+def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None, part_cls=stream.Part, lyrics=None):
+    """lyrics: {음표 시작 틱: 가사} (보컬 줄)."""
     part = part_cls(id=name)
     inst.partName = name
     inst.partAbbreviation = name
@@ -166,6 +194,8 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
                 if len(ps) > 1 else note.Unpitched(displayName={36: "F4", 38: "C5", 42: "G5"}[ps[0]])
         elif len(ps) == 1:
             obj = note.Note(ps[0])
+            if lyrics and t in lyrics:
+                obj.lyric = lyrics[t]
         else:
             obj = chord.Chord(ps)
         obj.duration = duration.Duration(q)
@@ -206,9 +236,12 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     voc = R.melody_line(an, level) if present["vocals"] else []
     bas = R.bass_line(an, level, segs) if present["bass"] else []
     drm = R.drum_events(an, level) if present["drums"] else []
+    pno = R.piano_events(an, level) if present.get("piano") else []
+    if pno:
+        pno, _ = ch.clean_chords(pno, segs, scale)
     k = 0
     if voc:
-        k = mel.melody_shift(voc, gtr, 84)
+        k = mel.melody_shift(voc, gtr or pno, 84)
         voc = mel.apply_shift(voc, k, 84, 55)
 
     # 2-2: chord progression first, then snap stray notes to it
@@ -216,10 +249,12 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     bas, moved_b = ch.snap_line(bas, segs, scale, max_len=2 * GRID)
     gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
 
-    gtr, voc, bas, drm = ([(t + off, l, p) for t, l, p in ev if t + off >= 0] for ev in (gtr, voc, bas, drm))
-    roles = E.apply_parts({"melody": voc, "accomp": gtr, "bass": bas, "drums": drm}, edits, measure)   # 3-3
-    voc, gtr, bas, drm = roles["melody"], roles["accomp"], roles["bass"], roles["drums"]
-    allev = gtr + voc + bas + drm
+    gtr, voc, bas, drm, pno = ([(t + off, l, p) for t, l, p in ev if t + off >= 0] for ev in (gtr, voc, bas, drm, pno))
+    roles = E.apply_parts({"melody": voc, "accomp": gtr, "piano": pno, "bass": bas, "drums": drm}, edits, measure)   # 3-3
+    voc, gtr, pno, bas, drm = roles["melody"], roles["accomp"], roles["piano"], roles["bass"], roles["drums"]
+    import lyrics as L
+    lyr = L.attach(voc, an.get("lyrics") or [], off) if present["vocals"] else {}
+    allev = gtr + voc + bas + drm + pno
     if not allev:
         raise ValueError("만들 음표가 없습니다")
     end = max(e[0] + e[1] for e in allev)
@@ -233,7 +268,17 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     score.insert(0, md)
     parts = []
     if voc:
-        parts.append(build_part("보컬", instrument.Vocalist(), voc, clef.TrebleClef(), ts, end, ks=ks))
+        parts.append(build_part("보컬", instrument.Vocalist(), voc, clef.TrebleClef(), ts, end, ks=ks, lyrics=lyr))
+    groups = []
+    if pno:   # 큰보표: 가운데 도(60)부터 오른손
+        rh = [(t, l, [p for p in ps if p >= 60]) for t, l, ps in pno]
+        lh = [(t, l, [p for p in ps if p < 60]) for t, l, ps in pno]
+        ps_r = build_part("피아노", instrument.Piano(), [e for e in rh if e[2]], clef.TrebleClef(), ts, end, ks=ks,
+                          part_cls=stream.PartStaff)
+        ps_l = build_part("피아노", instrument.Piano(), [e for e in lh if e[2]], clef.BassClef(), ts, end, ks=ks,
+                          part_cls=stream.PartStaff)
+        parts += [ps_r, ps_l]
+        groups.append(layout.StaffGroup([ps_r, ps_l], name="피아노", abbreviation="Pno.", symbol="brace", barTogether=True))
     if gtr:
         parts.append(build_part("기타", instrument.AcousticGuitar(), gtr, clef.Treble8vbClef(), ts, end, ks=ks))
     if bas:
@@ -244,7 +289,9 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     segs = ch.shifted(segs, off)
     for p in parts:
         score.insert(0, p)
-    if len(parts) > 1:
+    for g in groups:
+        score.insert(0, g)
+    if len(parts) > 1 and not groups:
         score.insert(0, layout.StaffGroup(parts, symbol="bracket"))
     score = score.makeNotation()
     n_symbols = ch.add_symbols(score.parts[0], segs, ckey, TPB, end)   # after bars exist: into each bar
@@ -265,7 +312,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     parts_path = out.with_name(out.name + "_parts.json")
     E.write_parts(parts_path, roles, segs, ckey, measure, bpm)
     return {"key": str(ks), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
-            "parts": [p for p, ev in (("vocals", voc), ("guitar", gtr), ("bass", bas), ("drums", drm)) if ev],
+            "parts": [p for p, ev in (("vocals", voc), ("piano", pno), ("guitar", gtr), ("bass", bas), ("drums", drm)) if ev],
+            "lyrics": len(lyr),
             "tab_gp5": str(tab_path) if tab_path else None, "parts_json": str(parts_path),
             "edits": E.describe(edits),
             "tempo_fix": an.get("tempo_fix", 1.0),
@@ -274,6 +322,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
             "vocal_octave_shift": k, "tempo": bpm, "time_signature": ts,
             "measures": end // measure,
             "notes": {"vocal": len(voc), "guitar": sum(len(e[2]) for e in gtr), "bass": len(bas),
+                      "piano": sum(len(e[2]) for e in pno),
                       "drums": sum(len(e[2]) for e in drm)}}
 
 

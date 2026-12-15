@@ -27,6 +27,8 @@ def tempo_scale(an: dict) -> float:
     """2.0 = 두 배로(느리게 잡혀 16분음표투성이), 0.5 = 절반으로, 1.0 = 그대로."""
     tempo = an["grid"]["tempo"]
     onsets = [t for t, _, _ in an["melody"]] + [t for t, _, _ in an["guitar"]["easy"]]
+    if not an["guitar"]["easy"]:                 # 기타 없는 곡: 피아노가 리듬을 보여 준다
+        onsets += [t for t, _, _ in an.get("piano", [])]
     if len(onsets) < 40:
         return 1.0
     off16 = sum(1 for t in onsets if t % 480) / len(onsets)      # 16분 위치(1·3)에서 시작하는 비율
@@ -53,6 +55,10 @@ def fix_tempo(an: dict) -> float:
     an["melody"] = ev(an["melody"])
     an["bass"] = ev(an["bass"])
     an["drums"] = ev(an["drums"])
+    if "piano" in an:
+        an["piano"] = ev(an["piano"])
+    if an.get("lyrics"):
+        an["lyrics"] = [[int(t * s), text] for t, text in an["lyrics"]]
     an["guitar"] = {lvl: ev(lst) for lvl, lst in an["guitar"].items()}
     segs = []
     for c in an["chords"]:
@@ -330,7 +336,8 @@ def bar_offset(an: dict) -> int:
     편성이 달라도 마디 번호가 같다 — 대화로 "12마디"를 고칠 때 그 번호가 모든 악보에서 같은 자리다."""
     import analysis as A
     measure = an["grid"]["num_beats"] * TPB
-    firsts = [t for t, _, _ in an["melody"] + an["guitar"]["easy"] + an["guitar"]["faithful"] + an["bass"] + an["drums"]]
+    firsts = [t for t, _, _ in an["melody"] + an["guitar"]["easy"] + an["guitar"]["faithful"] + an["bass"] + an["drums"]
+              + an.get("piano", [])]
     firsts += [s.tick for s in A.chord_data(an)[0] if s.root >= 0]
     if not firsts:
         return 0
@@ -340,7 +347,7 @@ def bar_offset(an: dict) -> int:
 def parts_present(an: dict) -> dict[str, bool]:
     """곡에 실제로 있는 파트. 요청한 구성(an["sources"])과 채보 결과(음표 수)를 함께 본다."""
     bar = an["grid"]["num_beats"] * TPB
-    allev = an["melody"] + an["guitar"]["easy"] + an["bass"] + an["drums"]
+    allev = an["melody"] + an["guitar"]["easy"] + an["bass"] + an["drums"] + an.get("piano", [])
     bars = max(1, (max((t + l for t, l, _ in allev), default=bar)) // bar)
     want = set(an.get("sources") or ("vocals", "guitar", "bass", "drums"))
     return {
@@ -348,6 +355,7 @@ def parts_present(an: dict) -> dict[str, bool]:
         "guitar": "guitar" in want and (len(an["guitar"]["easy"]) >= 1 or an.get("origin") == "sheet"),
         "bass": "bass" in want and len(an["bass"]) >= bars * 0.25,
         "drums": "drums" in want and len(an["drums"]) >= bars * 2,       # a real drum part hits every beat or two
+        "piano": "piano" in want and len(an.get("piano", [])) >= bars * 0.5,
     }
 
 
@@ -356,14 +364,25 @@ def melody_line(an: dict, level: str) -> list[Event]:
     import analysis as A
     if parts_present(an)["vocals"]:
         return clean_line(A.events(an, "melody"), level)
-    return top_line(A.events(an, "guitar", level), level)
+    if an["guitar"][level] or not an.get("piano"):
+        return top_line(A.events(an, "guitar", level), level)
+    return top_line(A.events(an, "piano"), level)              # 기타도 보컬도 없는 곡: 피아노 윗성부
+
+
+def piano_events(an: dict, level: str) -> list[Event]:
+    """피아노 파트(채보한 화음). 기타 스트럼과 같은 방법으로 박자를 정리하고, 쉬운 버전은 한 번에 4음까지."""
+    import analysis as A
+    ev = clean_strums(A.events(an, "piano"), level)
+    if level == "easy":
+        ev = [(t, l, ps if len(ps) <= 4 else [ps[0], *ps[-3:]]) for t, l, ps in ev]
+    return ev
 
 
 def guitar_events(an: dict, level: str, segs) -> list[Event]:
     """기타 파트. 쉬운 버전이고 보컬이 있으면 코드 진행으로 새로 쓴 반주, 아니면 정리한 채보."""
     import analysis as A
     gtr = A.events(an, "guitar", level)
-    if not gtr:                       # 악보에서 온 곡(3-4)에 반주 보표가 없으면 (리드시트) 코드로 반주를 쓴다
+    if not gtr:                       # 반주 기타가 없으면(리드시트 악보, 기타 없는 곡) 코드로 반주를 쓴다
         return strum_pattern(segs, an["grid"]["num_beats"], 1.0)
     if level == "easy" and parts_present(an)["vocals"]:
         return strum_pattern(segs, an["grid"]["num_beats"], strum_density(gtr, an["grid"]["num_beats"]))

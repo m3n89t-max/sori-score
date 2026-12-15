@@ -29,8 +29,13 @@ VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv"}
 # 악보 입력 (3-4): 파일이면 바로, PDF·사진이면 Audiveris 로 읽어서 analysis.json 을 만든다 (sheet_import.py)
 SHEET_EXT = {".musicxml", ".xml", ".mxl", ".mid", ".midi", ".gp5"}
 IMAGE_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
-STEMS = ("vocals", "guitar", "bass", "drums")
-STEM_KO = {"vocals": "보컬", "guitar": "기타", "bass": "베이스", "drums": "드럼"}
+STEMS = ("vocals", "guitar", "bass", "drums", "piano")     # 채보하는 파트 (Demucs 6개 중 other 는 뺌)
+STEM_KO = {"vocals": "보컬", "guitar": "기타", "bass": "베이스", "drums": "드럼", "piano": "피아노"}
+# 자동 감지: 소리가 나는 구간(0.5초 칸) 중 이 악기가 전체 소리의 ACTIVE_SHARE 이상을 차지하는 칸이
+# PRESENT_FRACTION 이상이면 "들어 있다". 어쿠스틱 곡(보컬+기타)에서 기타가 베이스·드럼 칸으로 새는 소리가
+# 평균 4%, 6% 넘는 칸이 21% 였다 (2026-12-15 실측) — 그보다 넉넉히 위로.
+ACTIVE_SHARE = 0.10
+PRESENT_FRACTION = 0.25
 PARTS = {"duet": 2, "trio": 3, "quartet": 4}
 
 STAGES = ("uploaded", "extracting", "separating", "transcribing", "arranging", "rendering", "done")
@@ -78,6 +83,36 @@ def separate(wav: Path, out_dir: Path, device: str) -> Path:
     if missing:
         raise RuntimeError(f"Demucs did not produce stems: {missing}")
     return out_dir
+
+
+def stem_levels(stems: Path) -> dict[str, dict]:
+    """악기마다 {"share": 소리 나는 칸에서 평균 에너지 비율, "active": 이 악기가 뚜렷한 칸의 비율}."""
+    import numpy as np
+    import soundfile as sf
+    names = [n for n in (*STEMS, "other") if (stems / f"{n}.wav").exists()]
+    energy = {}
+    for n in names:
+        y, sr = sf.read(str(stems / f"{n}.wav"), dtype="float32", always_2d=True)
+        y = y.mean(axis=1)
+        hop = sr // 2
+        k = len(y) // hop
+        energy[n] = (y[: k * hop].reshape(k, hop) ** 2).mean(axis=1) if k else np.zeros(1)
+    k = min(len(e) for e in energy.values())
+    total = sum(e[:k] for e in energy.values())
+    loud = total > max(float(total.max()) * 1e-3, 1e-8)
+    out = {}
+    for n in names:
+        frac = energy[n][:k][loud] / total[loud] if loud.any() else np.zeros(1)
+        out[n] = {"share": round(float(frac.mean()), 3), "active": round(float((frac >= ACTIVE_SHARE).mean()), 3)}
+    return out
+
+
+def detect_sources(levels: dict[str, dict]) -> list[str]:
+    """들리는 악기만 (STEMS 안에서). 아무것도 못 찾으면 가장 큰 소리 하나."""
+    found = [n for n in STEMS if n in levels and levels[n]["active"] >= PRESENT_FRACTION]
+    if not found:
+        found = [max((n for n in STEMS if n in levels), key=lambda n: levels[n]["share"])]
+    return sorted(found)
 
 
 def transcribe_guitar(guitar_wav: Path, out_dir: Path, device: str) -> Path:
@@ -165,16 +200,17 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
         sources: list[str] | None = None, pages: list[Path] | None = None) -> dict:
     """Returns {"files": {name: path}, "summary": {...}, "timings": {stage: seconds}}.
 
-    sources: the parts the song has (subset of STEMS, e.g. ["guitar"] for a guitar solo). The guitar is always
-    transcribed (its beat grid carries the score). A guitar-only song skips the separation and is transcribed
-    from the original audio, which is both faster and more accurate than Demucs' guitar stem.
+    sources: None (or all four of the old vocals/guitar/bass/drums) = 자동: 악기를 나눈 뒤 실제로 들리는 악기만
+    채보한다(stem_levels → detect_sources). ["guitar"] = 기타 솔로: 악기 분리 없이 원음을 바로 채보(더 빠르고 정확).
+    그 밖의 목록은 사용자가 고른 그대로. 박자는 기타가 있으면 기타에서, 없으면 원음 전체에서 뽑는다.
     pages: extra photos of the same sheet (3-4), when src is a photo.
     """
     _check(arrangement, level, parts)
     if Path(src).suffix.lower() in SHEET_EXT | IMAGE_EXT:
         return run_sheet(src, workdir, arrangement, instrument, level, title, progress, parts, chord_sheet, sources, pages)
     import analysis as A
-    srcs = sorted({x for x in (sources or STEMS) if x in STEMS} | {"guitar"})
+    asked = sorted({x for x in (sources or []) if x in STEMS})
+    auto = not asked or set(asked) >= {"vocals", "guitar", "bass", "drums"}
     src, work = Path(src), Path(workdir)
     work.mkdir(parents=True, exist_ok=True)
     stems, tab, out = work / "stems", work / "tab", work / "out"
@@ -189,17 +225,22 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     stage("extracting", "소리 추출")
     wav = extract_audio(src, work / "input.wav")
 
-    if srcs == ["guitar"]:
+    levels = None
+    if asked == ["guitar"]:
         stage("separating", "기타 솔로: 악기 분리 건너뜀")
         shutil.copy(wav, stems / "guitar.wav")
+        srcs = ["guitar"]
     else:
         stage("separating", "악기 분리 (Demucs)")
         separate(wav, stems, device)
+        levels = stem_levels(stems)
+        srcs = detect_sources(levels) if auto else asked
 
-    stage("transcribing", "채보 (" + "·".join(STEM_KO[x] for x in srcs) + ") · 코드 추출")
-    raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device)
+    stage("transcribing", "채보 (" + "·".join(STEM_KO[x] for x in srcs) + ") · 코드 추출"
+          + (" · 가사" if "vocals" in srcs else ""))
+    raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device) if "guitar" in srcs else None
     # (GAPS 두 번째 기타 모델은 결과를 쓰는 곳이 없어 뺐다 — 변환 시간 단축. 비교용은 compare_models.py)
-    an = A.build(stems, raw_gp5, tab, srcs)      # fingering for both levels, melody, bass, drums, chords
+    an = A.build(stems, raw_gp5, tab, srcs, mix=wav, device=device)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
     if chord_sheet:                              # 코드 악보를 같이 올렸으면 그 코드로 (소리와 순서 맞춤)
         A.apply_sheet(an, chord_sheet)
     A.save(an, out / "analysis.json")
@@ -211,14 +252,17 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
 
     stage("rendering", "PDF 만들기 (MuseScore)")
     render_pdf(base.with_suffix(".musicxml"), base.with_suffix(".pdf"))
-    tab_src = Path(summary["tab_gp5"]) if summary.get("tab_gp5") else fixed_gp5   # 자유 편성의 기타·우쿨렐레 TAB
-    if tab_src != out / "tab.gp5":
+    tab_src = Path(summary["tab_gp5"]) if summary.get("tab_gp5") else (fixed_gp5 if fixed_gp5.exists() else None)
+    if tab_src and tab_src != out / "tab.gp5":      # 자유 편성의 기타·우쿨렐레 TAB, 총보는 정리된 기타 TAB
         shutil.copy(tab_src, out / "tab.gp5")
-    render_tab_pdf(out / "tab.gp5", out / "tab.pdf")
+    if tab_src:
+        render_tab_pdf(out / "tab.gp5", out / "tab.pdf")
 
     stage("done", "완료")
     files = {"musicxml": base.with_suffix(".musicxml"), "midi": base.with_suffix(".mid"), "pdf": base.with_suffix(".pdf"),
-             "gp5": out / "tab.gp5", "analysis": out / "analysis.json"}
+             "analysis": out / "analysis.json"}
+    if (out / "tab.gp5").exists():
+        files["gp5"] = out / "tab.gp5"
     if (out / "tab.pdf").exists():
         files["tab_pdf"] = out / "tab.pdf"
     if summary.get("parts_json"):
@@ -227,8 +271,10 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     keys = list(timings)
     secs = {k: round(timings[keys[i + 1]] - timings[k], 1) for i, k in enumerate(keys[:-1])}
     return {"files": {k: str(v) for k, v in files.items()},
-            "summary": {**summary, "fingering": an["fingering"][level], "arrangement": arrangement,
-                        "chord_sheet": an.get("chord_sheet"), "sources": srcs, "tempo_fix": an.get("tempo_fix", 1.0),
+            "summary": {**summary, "fingering": an["fingering"].get(level, {}), "arrangement": arrangement,
+                        "chord_sheet": an.get("chord_sheet"), "sources": srcs, "detected": auto and levels is not None,
+                        "stem_levels": levels, "lyrics": len(an.get("lyrics") or []),
+                        "tempo_fix": an.get("tempo_fix", 1.0),
                         "instrument": instrument, "level": level},
             "timings": secs}
 
@@ -332,7 +378,7 @@ if __name__ == "__main__":
     ap.add_argument("src")
     ap.add_argument("--out", default="work")
     ap.add_argument("--arrangement", choices=("score", "duet", "trio", "quartet", "custom"), default="score")
-    ap.add_argument("--sources", default="", help="곡에 있는 파트, 쉼표로 (vocals,guitar,bass,drums). 비우면 전부")
+    ap.add_argument("--sources", default="", help="곡에 있는 파트, 쉼표로 (vocals,guitar,bass,drums,piano). 비우면 자동 감지")
     ap.add_argument("--parts", default=None, help='custom: JSON [{"role":"melody","instrument":"flute"}, ...]')
     ap.add_argument("--instrument", choices=("guitar", "classical"), default="guitar")
     ap.add_argument("--level", choices=("faithful", "easy"), default="easy")
