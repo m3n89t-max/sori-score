@@ -74,12 +74,24 @@ class Key:
         major_tonic = self.tonic if self.mode == "major" else (self.tonic + 3) % 12
         return major_tonic in (5, 10, 3, 8, 1, 6)
 
+    def m21(self):
+        """music21 조. 내림표 조는 내림표 이름으로 (Bb 장조를 A# 장조로 만들면 조표가 올림표 10개가 된다)."""
+        from music21 import key as m21key
+        return m21key.Key((NAMES_FLAT if self.flats else NAMES_SHARP)[self.tonic].replace("b", "-"), self.mode)
+
     def __str__(self) -> str:
         return f"{(NAMES_FLAT if self.flats else NAMES_SHARP)[self.tonic]} {self.mode}"
 
 
+BASS_ONLY_BELOW = 0.05   # the other harmonic stems under this fraction of the bass energy: chroma from the bass too
+
+
 def _load_mix(stems: Path) -> tuple[np.ndarray, np.ndarray | None]:
-    """Harmonic mix (without vocals/drums) and the bass stem alone (for the root hint)."""
+    """Harmonic mix (without vocals/drums) and the bass stem alone (for the root hint).
+
+    The bass is left out of the chroma mix: it plays roots and fifths, rarely the third, and in a bass-heavy mix
+    it drowned the chord's third so every minor chord read as major (MR '그 겨울의 찻집' vs its score: root+quality
+    41% -> 84%). It still counts through the root hint (bass_pc). Only when the rest is almost silent is it used."""
     mix, bass = None, None
     for name in HARMONIC_STEMS:
         f = next((p for p in (stems / f"{name}.wav", stems / f"{name}.mp3") if p.exists()), None)
@@ -88,7 +100,10 @@ def _load_mix(stems: Path) -> tuple[np.ndarray, np.ndarray | None]:
         y, _ = librosa.load(str(f), sr=SR, mono=True)
         if name == "bass":
             bass = y
+            continue
         mix = y if mix is None else (mix[: len(y)] + y[: len(mix)])
+    if bass is not None and (mix is None or float(np.mean(mix ** 2)) < BASS_ONLY_BELOW * float(np.mean(bass ** 2))):
+        mix = bass if mix is None else (mix[: len(bass)] + bass[: len(mix)])
     if mix is None:
         raise FileNotFoundError(f"no harmonic stems in {stems}")
     return mix, bass
@@ -271,6 +286,18 @@ def chord_tone_ratio(events, segs: list[Segment]) -> float:
 def for_grid(stems, grid, tpb: int) -> tuple[list[Segment], Key]:
     """extract() on a score.Grid, so chord ticks match the parts' ticks exactly."""
     return extract(stems, grid.beats, grid.origin, tpb, ticks_of=grid.ticks)
+
+
+def respell(score, key: Key) -> None:
+    """음 이름을 조에 맞춘다: 조 안의 음은 그 조의 이름으로 (내림가장조의 61 은 C# 이 아니라 Db). 높이는 그대로."""
+    names = {p.pitchClass: p.name for p in key.m21().pitches}
+    for n in score.recurse().notes:
+        for p in getattr(n, "pitches", ()):
+            want = names.get(p.pitchClass)
+            if want and want != p.name:
+                midi = p.midi
+                p.name = want
+                p.octave += (midi - p.midi) // 12        # Cb·B# 은 옥타브 숫자가 달라진다
 
 
 def shifted(segs: list[Segment], off: int) -> list[Segment]:

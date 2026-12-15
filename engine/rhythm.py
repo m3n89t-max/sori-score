@@ -26,7 +26,10 @@ Event = tuple[int, int, list[int]]
 def tempo_scale(an: dict) -> float:
     """2.0 = 두 배로(느리게 잡혀 16분음표투성이), 0.5 = 절반으로, 1.0 = 그대로."""
     tempo = an["grid"]["tempo"]
-    onsets = [t for t, _, _ in an["melody"]] + [t for t, _, _ in an["guitar"]["easy"]]
+    # 반주 음원(MR)의 멜로디 악기 줄(lead "melody")은 오블리가토의 16분 장식까지 섞여 있어 템포 판단에 쓰지 않는다
+    # ('그 겨울의 찻집' MR: 악보 멜로디는 16분 자리 9%인데 그 줄은 42% → 72를 144로 잘못 두 배)
+    mel = [] if an.get("lead") == "melody" else an["melody"]
+    onsets = [t for t, _, _ in mel] + [t for t, _, _ in an["guitar"]["easy"]]
     if not an["guitar"]["easy"]:                 # 기타 없는 곡: 피아노가 리듬을 보여 준다
         onsets += [t for t, _, _ in an.get("piano", [])]
     if len(onsets) < 40:
@@ -351,7 +354,8 @@ def parts_present(an: dict) -> dict[str, bool]:
     bars = max(1, (max((t + l for t, l, _ in allev), default=bar)) // bar)
     want = set(an.get("sources") or ("vocals", "guitar", "bass", "drums"))
     return {
-        "vocals": "vocals" in want and len(an["melody"]) >= bars * 0.5,
+        "vocals": bool(want & {"vocals", "lead"}) and     # lead: 합주곡의 맨 위 선율 (3-8)
+                  len(an["melody"]) >= bars * 0.5,
         "guitar": "guitar" in want and (len(an["guitar"]["easy"]) >= 1 or an.get("origin") == "sheet"),
         "bass": "bass" in want and len(an["bass"]) >= bars * 0.25,
         "drums": "drums" in want and len(an["drums"]) >= bars * 2,       # a real drum part hits every beat or two

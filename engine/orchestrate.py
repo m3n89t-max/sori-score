@@ -366,10 +366,11 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     for g in groups:
         score.insert(0, g)
     from music21 import key as m21key
-    ks = m21key.Key(ch.NAMES_SHARP[key.tonic], key.mode)
+    ks = key.m21()
     for p in score.parts:
         if not any(isinstance(c, clef.PercussionClef) for c in p.getElementsByClass(clef.Clef)):
             p.insert(0, m21key.KeySignature(ks.sharps))
+    ch.respell(score, key)
     score = score.makeNotation()
     out = Path(out)
     drop_empty_voices(score)

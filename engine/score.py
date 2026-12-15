@@ -311,6 +311,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     import edits as E
     import fretted
     import melody as mel
+    import multi
     import rhythm as R
     out = Path(out)
 
@@ -341,8 +342,11 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         pno, _ = ch.clean_chords(pno, segs, scale)
     k = 0
     if voc:
-        k = mel.melody_shift(voc, gtr or pno, 84)
-        voc = mel.apply_shift(voc, k, 84, 55)
+        if an.get("lead"):                                  # 악기 선율은 들린 높이 그대로 (남자 노래처럼 올리지 않음)
+            k = 0
+        else:
+            k = mel.melody_shift(voc, gtr or pno, 84)
+            voc = mel.apply_shift(voc, k, 84, 55)
 
     # 2-2: chord progression first, then snap stray notes to it
     voc, moved_v = ch.snap_line(voc, segs, scale, max_len=2 * GRID)
@@ -365,24 +369,34 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     end = (end // measure + 1) * measure
     bpm = E.tempo(edits, grid.tempo)
 
-    ks = key.Key(ch.NAMES_SHARP[ckey.tonic], ckey.mode)   # the key the chords were extracted in (chord names match)
+    ks = ckey.m21()   # the key the chords were extracted in (chord names match)
     md = metadata.Metadata(title=title)
     md.composer = "소리악보 자동 채보" + (" · 쉬운 버전" if level == "easy" else " · 원곡 충실")
     score = stream.Score()
     score.insert(0, md)
     parts = []
     if voc:
-        parts.append(build_part("보컬", instrument.Vocalist(), voc, clef.TrebleClef(), ts, end, ks=ks, lyrics=lyr))
+        lead = {f: (ko, make) for (f, ko, _), make in zip(multi.FAMILIES, (
+            instrument.Piano, instrument.AcousticGuitar, instrument.Violin, instrument.Trumpet, instrument.Clarinet,
+            instrument.Flute))}.get(an.get("lead"))          # 합주곡(3-8): 선율을 맡은 악기 무리
+        v_name, v_inst = (f"멜로디 ({lead[0]})", lead[1]()) if lead else ("보컬", instrument.Vocalist())
+        if an.get("lead") == "melody":                       # 반주 음원(MR)의 멜로디 악기 (악기 이름은 모름)
+            v_name, v_inst = "멜로디", instrument.Flute()
+        if lead and v_inst.transposition is not None:        # 실음으로 적는다
+            v_inst.transposition = None
+        parts.append(build_part(v_name, v_inst, voc, clef.TrebleClef(), ts, end, ks=ks, lyrics=lyr))
     groups = []
     if pno:   # 큰보표: 가운데 도(60)부터 오른손
         rh = [(t, l, [p for p in ps if p >= 60]) for t, l, ps in pno]
         lh = [(t, l, [p for p in ps if p < 60]) for t, l, ps in pno]
-        ps_r = build_part("피아노", instrument.Piano(), [e for e in rh if e[2]], clef.TrebleClef(), ts, end, ks=ks,
+        ensemble = bool(an.get("lead")) and an.get("lead") != "melody"
+        p_name = "합주" if ensemble else "피아노"
+        ps_r = build_part(p_name, instrument.Piano(), [e for e in rh if e[2]], clef.TrebleClef(), ts, end, ks=ks,
                           part_cls=stream.PartStaff)
-        ps_l = build_part("피아노", instrument.Piano(), [e for e in lh if e[2]], clef.BassClef(), ts, end, ks=ks,
+        ps_l = build_part(p_name, instrument.Piano(), [e for e in lh if e[2]], clef.BassClef(), ts, end, ks=ks,
                           part_cls=stream.PartStaff)
         parts += [ps_r, ps_l]
-        groups.append(layout.StaffGroup([ps_r, ps_l], name="피아노", abbreviation="Pno.", symbol="brace", barTogether=True))
+        groups.append(layout.StaffGroup([ps_r, ps_l], name=p_name, abbreviation="합주" if ensemble else "Pno.", symbol="brace", barTogether=True))
     if gtr:
         parts.append(build_part("기타", instrument.AcousticGuitar(), gtr, clef.Treble8vbClef(), ts, end, ks=ks))
     if bas:
@@ -397,6 +411,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         score.insert(0, g)
     if len(parts) > 1 and not groups:
         score.insert(0, layout.StaffGroup(parts, symbol="bracket"))
+    ch.respell(score, ckey)
     score = score.makeNotation()
     drop_empty_voices(score)
     balance.write_midi(score, out.with_suffix(".mid"))      # 3-7: 코드 이름을 넣기 전에 (넣은 뒤면 화음으로 울린다)
@@ -416,7 +431,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
                           segs, ckey, bpm, bpb, TPB, end, title, tab_path)
     parts_path = out.with_name(out.name + "_parts.json")
     E.write_parts(parts_path, roles, segs, ckey, measure, bpm)
-    return {"key": str(ks), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
+    return {"key": str(ckey), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
             "parts": [p for p, ev in (("vocals", voc), ("piano", pno), ("guitar", gtr), ("bass", bas), ("drums", drm)) if ev],
             "lyrics": len(lyr),
             "tab_gp5": str(tab_path) if tab_path else None, "parts_json": str(parts_path),

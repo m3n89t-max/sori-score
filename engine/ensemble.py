@@ -142,7 +142,7 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     end = (max(e[0] + e[1] for e in allev) // measure + 1) * measure
     bpm = E.tempo(edits, grid.tempo)
 
-    ks = key.Key(ch.NAMES_SHARP[ckey.tonic], ckey.mode)   # the key the chords were extracted in (chord names match)
+    ks = ckey.m21()   # the key the chords were extracted in (chord names match)
 
     name, inst_cls, clef_cls = INSTRUMENTS[instrument]
     ts = f"{grid.num_beats}/4"
@@ -163,6 +163,7 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     for p in m21parts:
         score.insert(0, p)
     score.insert(0, layout.StaffGroup(m21parts, symbol="bracket"))
+    ch.respell(score, ckey)
     score = score.makeNotation()
     import balance
     out = Path(out)
@@ -179,7 +180,7 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     score.write("musicxml", fp=str(out.with_suffix(".musicxml")))
     parts_path = out.with_name(out.name + "_parts.json")
     E.write_parts(parts_path, {r: ev for r, ev in roles.items() if r in {q for q, _ in roles_named}}, segs, ckey, measure, bpm)
-    return {"key": str(ks), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
+    return {"key": str(ckey), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
             "snapped": {"melody": moved_v, "guitar_dropped": dropped_g}, "parts_json": str(parts_path),
             "edits": E.describe(edits),
             "tempo": bpm, "time_signature": ts, "melody_octave_shift": k,

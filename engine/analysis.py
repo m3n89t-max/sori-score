@@ -33,7 +33,8 @@ SOURCES = ("vocals", "guitar", "bass", "drums", "piano")   # what a song can con
 
 
 def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, sources=None,
-          mix: str | Path | None = None, device: str = "cpu") -> dict:
+          mix: str | Path | None = None, device: str = "cpu", multi_notes: list | None = None,
+          lead_notes: list | None = None) -> dict:
     """sources: the parts the song has (subset of SOURCES). A stem that is not wanted, or whose file is missing
     (guitar solo: no separation), is simply empty. raw_gp5 None = no guitar: the beat grid then comes from the
     whole mix (mix). Vocals also get their lyrics (lyrics.py, Whisper) as "lyrics": [[tick, syllable], ...]."""
@@ -45,6 +46,9 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
 
     stems, tab_dir = Path(stems), Path(tab_dir)
     want = {s for s in (sources or SOURCES) if s in SOURCES}
+    lead_stem = "lead" in (sources or ())   # 반주 음원(MR)의 멜로디 악기: other 스템을 멜로디로 (multi.lead_in_other)
+    if multi_notes is not None:      # 합주곡(3-8): 원음 전체를 다악기 모델로 채보한 음표 → 멜로디 + 합주(piano 자리)
+        want, raw_gp5 = set(), None
     if raw_gp5:
         want.add("guitar")
     else:
@@ -73,8 +77,24 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
     bass = bass_events(str(stem("bass")), grid) if stem("bass") else []   # 저음 보강 (3-6): pYIN 옥타브 확인·빈 곳 채움
     drums = drum_events(str(stem("drums")), grid) if stem("drums") else []
     piano = poly_events(str(stem("piano")), grid) if stem("piano") else []
+    lead = None
+    if lead_stem and not melody:
+        import multi
+        if lead_notes:                 # 다악기 모델 음표에서 기타·베이스·드럼을 뺀 맨 위 선율 (multi.lead_line)
+            melody = multi.lead_line(lead_notes, grid)
+        elif (stems / "other.wav").exists():   # 모델을 못 쓰면 other 스템을 Basic Pitch 로
+            raw, quiet = mel.vocal_notes(str(stems / "other.wav"))
+            fixed_notes, moved, dropped = mel.fix_octaves(raw)
+            melody = mel.to_line(fixed_notes, grid)
+        if melody:
+            lead = "melody"
+            want.add("lead")
+    if multi_notes is not None:
+        import multi
+        melody, piano, lead = multi.build(multi_notes, grid)
+        want = {"lead", "piano"}
     lyr = []
-    if melody:
+    if melody and stem("vocals"):
         try:
             import lyrics as L
             lyr = L.to_ticks(L.syllables(L.transcribe(str(stem("vocals")), device)), grid)
@@ -87,6 +107,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         "version": VERSION,
         "tpb": TPB,
         "sources": sorted(want),
+        "lead": lead,                 # 합주곡: 멜로디를 맡은 악기 무리 (multi.FAMILIES), MR 멜로디 악기: "melody"
         "grid": {"beats": [float(b) for b in grid.beats], "origin": int(grid.origin), "num_beats": int(grid.num_beats),
                  "tab_shift": int(grid.tab_shift), "tempo": int(grid.tempo)},
         "melody": melody,

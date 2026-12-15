@@ -30,7 +30,7 @@ VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv"}
 SHEET_EXT = {".musicxml", ".xml", ".mxl", ".mid", ".midi", ".gp5"}
 IMAGE_EXT = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
 STEMS = ("vocals", "guitar", "bass", "drums", "piano")     # 채보하는 파트 (Demucs 6개 중 other 는 뺌)
-STEM_KO = {"vocals": "보컬", "guitar": "기타", "bass": "베이스", "drums": "드럼", "piano": "피아노"}
+STEM_KO = {"vocals": "보컬", "guitar": "기타", "bass": "베이스", "drums": "드럼", "piano": "피아노", "lead": "멜로디 악기"}
 # 자동 감지: 소리가 나는 구간(0.5초 칸) 중 이 악기가 전체 소리의 ACTIVE_SHARE 이상을 차지하는 칸이
 # PRESENT_FRACTION 이상이면 "들어 있다". 어쿠스틱 곡(보컬+기타)에서 기타가 베이스·드럼 칸으로 새는 소리가
 # 평균 4%, 6% 넘는 칸이 21% 였다 (2026-12-15 실측) — 그보다 넉넉히 위로.
@@ -112,10 +112,17 @@ def stem_levels(stems: Path) -> dict[str, dict]:
     return out
 
 
+def heard(levels: dict[str, dict] | None, n: str) -> bool:
+    """이 악기가 정말 들리는지 (detect_sources 의 "하나도 없으면 가장 큰 것" 은 빼고)."""
+    if not levels or n not in levels:
+        return False
+    return (levels[n]["active"] >= PRESENT_BY_STEM.get(n, PRESENT_FRACTION)
+            or (n != "bass" and levels[n]["share"] >= PRESENT_SHARE))
+
+
 def detect_sources(levels: dict[str, dict]) -> list[str]:
     """들리는 악기만 (STEMS 안에서). 아무것도 못 찾으면 가장 큰 소리 하나."""
-    found = [n for n in STEMS if n in levels and (levels[n]["active"] >= PRESENT_BY_STEM.get(n, PRESENT_FRACTION)
-                                                  or (n != "bass" and levels[n]["share"] >= PRESENT_SHARE))]
+    found = [n for n in STEMS if heard(levels, n)]
     if not found:
         found = [max((n for n in STEMS if n in levels), key=lambda n: levels[n]["share"])]
     return sorted(found)
@@ -203,13 +210,15 @@ def render_tab_pdf(gp5: Path, pdf: Path) -> Path | None:
 def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instrument: str = "guitar",
         level: str = "easy", title: str = "소리악보", device: str = "cuda", progress: Progress = _noop,
         parts: list[dict] | None = None, chord_sheet: list[str] | None = None,
-        sources: list[str] | None = None, pages: list[Path] | None = None, lyrics_sheet: str | None = None) -> dict:
+        sources: list[str] | None = None, pages: list[Path] | None = None, lyrics_sheet: str | None = None,
+        multi_model: Callable[[Path], list] | None = None) -> dict:
     """Returns {"files": {name: path}, "summary": {...}, "timings": {stage: seconds}}.
 
     sources: None (or all four of the old vocals/guitar/bass/drums) = 자동: 악기를 나눈 뒤 실제로 들리는 악기만
     채보한다(stem_levels → detect_sources). ["guitar"] = 기타 솔로: 악기 분리 없이 원음을 바로 채보(더 빠르고 정확).
     그 밖의 목록은 사용자가 고른 그대로. 박자는 기타가 있으면 기타에서, 없으면 원음 전체에서 뽑는다.
     pages: extra photos of the same sheet (3-4), when src is a photo.
+    multi_model: wav -> 음표 목록, 합주곡(3-8)용 다악기 모델 (Modal 이 넘겨준다). 없거나 실패하면 Basic Pitch.
     """
     _check(arrangement, level, parts)
     if Path(src).suffix.lower() in SHEET_EXT | IMAGE_EXT:
@@ -243,11 +252,36 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
         levels = stem_levels(stems)
         srcs = detect_sources(levels) if auto else asked
 
-    stage("transcribing", "채보 (" + "·".join(STEM_KO[x] for x in srcs) + ") · 코드 추출"
-          + (" · 가사" if "vocals" in srcs else ""))
+    import multi
+    notes, multi_by = None, None
+    if auto and multi.wanted(levels, heard(levels, "vocals")):      # 노래 없이 현·관악기가 주된 곡: 나누지 않은 원음을 통째로 (3-8)
+        srcs = ["lead", "piano"]
+        stage("transcribing", "채보 (합주곡: 멜로디·화음) · 코드 추출")
+        try:
+            if multi_model is None:
+                raise RuntimeError("no multi-instrument model here")
+            notes, multi_by = multi_model(wav), "yourmt3"
+        except Exception as e:  # noqa: BLE001 — 모델 서버가 안 되면 대신할 것이 있다
+            print(f"[pipeline] multi-instrument model skipped: {e!r}", file=sys.stderr)
+        if not notes:
+            notes, multi_by = multi.basic_pitch_notes(wav), "basic_pitch"
+    else:
+        if auto and multi.lead_in_other(levels, heard(levels, "vocals")):   # 반주 음원(MR): 멜로디 악기는 other 에
+            srcs = sorted(set(srcs) | {"lead"})
+        stage("transcribing", "채보 (" + "·".join(STEM_KO[x] for x in srcs) + ") · 코드 추출"
+              + (" · 가사" if "vocals" in srcs else ""))
+        if "lead" in srcs:
+            try:                                 # 멜로디는 다악기 모델로 (베이스·드럼은 분리한 스템 그대로)
+                if multi_model is None:
+                    raise RuntimeError("no multi-instrument model here")
+                notes, multi_by = multi_model(wav), "yourmt3-lead"
+            except Exception as e:  # noqa: BLE001 — 안 되면 other 스템을 Basic Pitch 로
+                print(f"[pipeline] multi-instrument model skipped (lead): {e!r}", file=sys.stderr)
     raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device) if "guitar" in srcs else None
     # (GAPS 두 번째 기타 모델은 결과를 쓰는 곳이 없어 뺐다 — 변환 시간 단축. 비교용은 compare_models.py)
-    an = A.build(stems, raw_gp5, tab, srcs, mix=wav, device=device)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
+    lead_notes = notes if multi_by == "yourmt3-lead" else None
+    an = A.build(stems, raw_gp5, tab, srcs, mix=wav, device=device,
+                 multi_notes=None if lead_notes else notes, lead_notes=lead_notes)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
     if chord_sheet:                              # 코드 악보를 같이 올렸으면 그 코드로 (소리와 순서 맞춤)
         A.apply_sheet(an, chord_sheet)
     if lyrics_sheet:                             # 가사 악보를 같이 올렸으면 그 글자로 (받아 적은 가사 시각에 맞춤)
@@ -283,7 +317,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     return {"files": {k: str(v) for k, v in files.items()},
             "summary": {**summary, "fingering": an["fingering"].get(level, {}), "arrangement": arrangement,
                         "chord_sheet": an.get("chord_sheet"), "sources": srcs, "detected": auto and levels is not None,
-                        "stem_levels": levels, "lyrics": len(an.get("lyrics") or []), "lyrics_sheet": an.get("lyrics_sheet"),
+                        "stem_levels": levels, "multi": multi_by, "lead": an.get("lead"), "lyrics": len(an.get("lyrics") or []), "lyrics_sheet": an.get("lyrics_sheet"),
                         "tempo_fix": an.get("tempo_fix", 1.0),
                         "instrument": instrument, "level": level},
             "timings": secs}

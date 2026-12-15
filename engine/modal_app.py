@@ -144,6 +144,29 @@ image = (
                    ignore=["__pycache__", "*.pyc", "weights", "*.wav", "*.mp3"])
 )
 
+# 합주곡 채보(3-8): 다악기 모델 YourMT3+ (Apache-2.0, 허깅페이스 스페이스). 의존성이 달라 이미지를 따로 둔다.
+# 남의 코드·가중치를 그대로 실행하므로 판(revision)을 고정하고, 이 함수에는 Volume·Secret 을 주지 않는다.
+YMT3_REV = "5e66c1ea173a8186e0d20432b841d3180cc015b5"
+YMT3_CK = "mc13_256_g4_all_v7_mt3f_sqr_rms_moe_wf4_n8k2_silu_rope_rp_b36_nops"
+YMT3_ROOT = "/opt/yourmt3"
+
+
+def _download_ymt3() -> None:
+    from huggingface_hub import snapshot_download
+    snapshot_download("mimbres/YourMT3", repo_type="space", revision=YMT3_REV, local_dir=YMT3_ROOT,
+                      allow_patterns=["model_helper.py", "html_helper.py", "amt/src/**", f"amt/logs/2024/{YMT3_CK}/**"])
+
+
+multi_image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .apt_install("ffmpeg", "libsndfile1", "git")
+    .pip_install("torch==2.5.1", "torchaudio==2.5.1", "numpy==1.26.4", "transformers==4.45.1", "lightning==2.4.0",
+                 "einops", "deprecated", "librosa==0.10.2", "soundfile", "mido", "mir_eval", "pretty_midi",
+                 "python-dotenv", "wandb", "smart-open", "huggingface_hub<1", "matplotlib", "setuptools<80")
+    .run_function(_download_ymt3)
+    .env({"SORI_GPU": _gpu_env})
+)
+
 # 작업 파일(입력·결과)은 Volume, 작업 상태는 Dict(빠른 조회) + Volume 의 jobs/<id>/status.json(영구 보관).
 # Modal Dict 항목은 7일 동안 읽기·쓰기가 없으면 사라지므로, Dict 에 없으면 status.json 에서 되살린다.
 jobs_volume = modal.Volume.from_name("sori-score-jobs", create_if_missing=True)
@@ -324,6 +347,50 @@ def fetch_link_audio(url: str, dst_dir: Path) -> dict:
     return {"path": path, "title": title, "duration": duration}
 
 
+# ---------- 합주곡 다악기 채보 (3-8) ----------------------------------------------------------------------------
+@app.function(image=multi_image, gpu=GPU, cpu=2.0, memory=12288, timeout=900)
+def transcribe_multi(flac: bytes) -> list:
+    """16 kHz 모노 소리(FLAC) → [[시작 초, 끝 초, 음, GM program(드럼 128)], ...]."""
+    import os
+    import sys
+    import tempfile
+
+    import pretty_midi
+    import soundfile as sf
+    import torch
+    import torchaudio
+
+    sys.path[:0] = [f"{YMT3_ROOT}/amt/src", YMT3_ROOT]
+    os.chdir(YMT3_ROOT)
+
+    def load(uri, **_):                       # torchaudio 에 디코더가 없어 soundfile 로 읽는다
+        data, sr = sf.read(uri, dtype="float32", always_2d=True)
+        return torch.from_numpy(data.T.copy()), sr
+
+    torchaudio.load = load
+    from model_helper import load_model_checkpoint, transcribe as ymt3
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model = load_model_checkpoint(args=[
+        f"{YMT3_CK}@last.ckpt", "-p", "2024", "-tk", "mc13_full_plus_256", "-dec", "multi-t5", "-nl", "26",
+        "-enc", "perceiver-tf", "-sqr", "1", "-ff", "moe", "-wf", "4", "-nmoe", "8", "-kmoe", "2", "-act", "silu",
+        "-epe", "rope", "-rp", "1", "-ac", "spec", "-hop", "300", "-atc", "1",
+        "-pr", "16" if device == "cuda" else "32"], device=device).to(device)
+    src = Path(tempfile.mkdtemp()) / "in.flac"
+    src.write_bytes(flac)
+    pm = pretty_midi.PrettyMIDI(str(ymt3(model, {"filepath": str(src), "track_name": src.parent.name})))
+    return sorted([float(n.start), float(n.end), int(n.pitch), 128 if i.is_drum else int(i.program)]
+                  for i in pm.instruments for n in i.notes)
+
+
+def _multi_model(wav) -> list:
+    """pipeline.run 에 넘기는 다악기 모델: 원음을 작게 줄여 위 함수로 보낸다."""
+    import subprocess
+    flac = Path(wav).with_name("multi.flac")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav), "-ac", "1", "-ar", "16000", str(flac)],
+                   check=True, timeout=300)
+    return transcribe_multi.remote(flac.read_bytes())
+
+
 # ---------- 변환 작업 (GPU) -------------------------------------------------------------------------------------
 @app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=TIMEOUT, volumes={"/data": jobs_volume})
 def process_job(job_id: str) -> dict:
@@ -372,7 +439,7 @@ def process_job(job_id: str) -> dict:
         res = pipeline.run(src, work, st.get("arrangement", "score"), st.get("instrument", "guitar"),
                            st.get("level", "easy"), st.get("title", "소리악보"), device=device, progress=progress,
                            parts=st.get("parts"), chord_sheet=st.get("chord_sheet"), sources=st.get("sources"),
-                           lyrics_sheet=st.get("lyrics_sheet"),
+                           lyrics_sheet=st.get("lyrics_sheet"), multi_model=_multi_model,
                            pages=sorted(job_dir.glob("page_*")))
         out = job_dir / "out"
         out.mkdir(exist_ok=True)
@@ -1049,7 +1116,8 @@ def transcribe(audio: bytes, filename: str, arrangement: str = "score", instrume
     src = work / filename
     src.write_bytes(audio)
     res = pipeline.run(src, work, arrangement, instrument, level, title or Path(filename).stem, device=_device(),
-                       progress=lambda s, p, m: print(f"[{p:3d}%] {s}: {m}", flush=True), parts=parts)
+                       progress=lambda s, p, m: print(f"[{p:3d}%] {s}: {m}", flush=True), parts=parts,
+                       multi_model=_multi_model)
     return {"summary": res["summary"], "timings": res["timings"],
             "files": {name: Path(p).read_bytes() for name, p in res["files"].items()}}
 
@@ -1068,7 +1136,7 @@ def transcribe_local(audio: str, arrangement: str = "score", instrument: str = "
     dst = Path(out) / src.stem
     dst.mkdir(parents=True, exist_ok=True)
     ext = {"musicxml": ".musicxml", "midi": ".mid", "pdf": ".pdf", "tab_pdf": "_tab.pdf", "gp5": ".gp5",
-           "analysis": "_analysis.json"}
+           "analysis": "_analysis.json", "parts": "_parts.json"}
     for name, data in res["files"].items():
         (dst / f"{arrangement}_{level}{ext[name]}").write_bytes(data)
     print(json.dumps({"summary": res["summary"], "timings": res["timings"]}, ensure_ascii=False, indent=1))

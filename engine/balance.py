@@ -61,8 +61,27 @@ def role_of(name: str) -> str | None:
 def write_midi(score, path: str | Path) -> None:
     """MIDI 저장 + 파트별 세기. 코드 이름(chords.add_symbols)을 넣기 전의 악보를 줄 것:
     music21 은 코드 이름도 화음으로 소리 내서 멜로디 트랙에 섞는다."""
+    from music21 import note, percussion
+    drums = []
+    for n in score.recurse().notes:
+        if isinstance(n, percussion.PercussionChord):
+            drums += [x for x in n.notes if isinstance(x, note.Unpitched)]
+        elif isinstance(n, note.Unpitched):
+            drums.append(n)
+    for n in drums:              # 안 정해 주면 music21 이 모든 타악기를 60(봉고)으로 쓴다
+        n.storedInstrument = _drum(n.displayName)
     score.write("midi", fp=str(path))
+    for n in drums:              # 악보(MusicXML)에는 남기지 않는다
+        n.storedInstrument = None
     set_levels(path)
+
+
+def _drum(display: str):
+    """보표 자리(score.build_part) → GM 타악기: F4 킥 36, C5 스네어 38, G5 하이햇 42."""
+    from music21 import instrument
+    inst = {"F4": instrument.BassDrum, "C5": instrument.SnareDrum}.get(display, instrument.HiHatCymbal)()
+    inst.percMapPitch = {"F4": 36, "C5": 38}.get(display, 42)
+    return inst
 
 
 def set_levels(path: str | Path) -> bool:
