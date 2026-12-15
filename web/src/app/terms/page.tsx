@@ -53,7 +53,7 @@ export default function TermsPage() {
               </li>
               <li>권리자가 요청하면 운영자는 해당 결과를 즉시 지울 수 있습니다.</li>
               <li>
-                올린 파일과 결과는 30일 뒤 자동으로 지워집니다. 자세한 내용은{" "}
+                올린 원본은 변환 뒤 지우고, 완성된 악보는 이용자가 지울 때까지 보관합니다(비회원 맛보기는 30일). 자세한 내용은{" "}
                 <Link href="/privacy" className="text-accent-ink underline">
                   개인정보처리방침
                 </Link>

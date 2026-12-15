@@ -24,6 +24,7 @@
   - `src/app/api/tickets`(회원이면 곡 1개 차감 후 plan=member, 비회원 plan=preview)·`api/account`(되돌리기)·`api/jobs/[id]/unlock` 서버 토큰은 여기서만 사용. `scripts/e2e.mjs` 배포 사이트 끝-끝 시험
   - 회원: `src/lib/auth.ts`(브라우저, 구글·카카오) · `server-auth.ts`(사용자 토큰으로 DB 함수 호출, 비밀 키 안 씀) · `app/admin` 관리 화면
 - `supabase/migrations/` — 회원 DB(profiles·conversions·DB 함수). 운영 설정 절차는 `docs/SUPABASE_SETUP.md`. 로컬은 Docker + `npx supabase start`
+- 보관: 완성 악보는 사용자가 지울 때까지 보관, 원본(input.*·page_*)은 변환 직후 + 매일 cleanup 에서 삭제, 비회원 맛보기만 30일. 작업 상태는 Modal Dict(7일 미사용 시 만료) + Volume `jobs/<id>/status.json`(영구) — `_job_status()` 로 읽을 것
 - `docs/PRD.md` — 기획 문서
 
 ## 엔진 파이프라인

@@ -114,7 +114,7 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
             </a>
           ))}
         </div>
-        <p className="mt-1.5 text-xs text-muted">Guitar Pro 는 MusicXML 또는 GP5 로 열 수 있습니다. 파일은 30일 뒤 삭제됩니다.</p>
+        <p className="mt-1.5 text-xs text-muted">Guitar Pro 는 MusicXML 또는 GP5 로 열 수 있습니다. 악보는 직접 지울 때까지 보관됩니다.</p>
       </div>}
 
       {!preview && <FeedbackBox key={`${jobId}:${version}`} jobId={jobId} status={status} />}

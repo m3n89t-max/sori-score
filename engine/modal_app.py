@@ -4,7 +4,8 @@
 - image            : Python 3.11 + ffmpeg + MuseScore 3 + 엔진 의존성 + 모델 가중치(빌드 때 미리 받음)
 - process_job      : GPU 함수. Volume의 입력 파일을 끝까지 처리해 결과 파일을 Volume에 쓴다
 - api              : FastAPI 웹 엔드포인트(CPU). 업로드 → 작업 생성 → 상태 조회 → 결과 내려받기
-- cleanup          : 매일 새벽, 30일 지난 작업 폴더 삭제
+- cleanup          : 매일 새벽, 30일 지난 맛보기(비회원) 작업 삭제 + 끝난 작업의 원본(올린 음원·사진) 삭제.
+                     회원 악보는 사용자가 지울 때까지 계속 보관한다
 - transcribe_local : `modal run` 으로 로컬 파일 하나를 돌려보는 진입점 (개발용)
 
 명령
@@ -64,7 +65,8 @@ MAX_REARRANGE = 30                          # 한 곡에서 다시 편곡할 수
 STAGE_PROGRESS_ARRANGING = 80               # pipeline.STAGE_PROGRESS["arranging"]
 INSTRUMENTS = ("guitar", "classical")
 LEVELS = ("faithful", "easy")
-RETENTION_DAYS = 30
+RETENTION_DAYS = 30                         # 맛보기(비회원) 작업만 이 기간 뒤 삭제. 회원 악보는 계속 보관
+ORIGINAL_GRACE = 86400                      # 끝난(또는 실패한) 작업의 원본은 하루 뒤 정리에서 지운다
 TICKET_SECONDS = 15 * 60                    # 업로드 티켓 유효 시간
 DAILY_LIMIT_DEFAULT = 3                     # (예전 화면용) 로그인 없는 하루 변환 횟수 (secret 의 DAILY_LIMIT)
 PREVIEW_DAILY = 1                           # 비회원 맛보기: 기기·IP 당 하루 1곡
@@ -137,7 +139,8 @@ image = (
                    ignore=["__pycache__", "*.pyc", "weights", "*.wav", "*.mp3"])
 )
 
-# 작업 파일(입력·결과)은 Volume, 작업 상태는 Dict
+# 작업 파일(입력·결과)은 Volume, 작업 상태는 Dict(빠른 조회) + Volume 의 jobs/<id>/status.json(영구 보관).
+# Modal Dict 항목은 7일 동안 읽기·쓰기가 없으면 사라지므로, Dict 에 없으면 status.json 에서 되살린다.
 jobs_volume = modal.Volume.from_name("sori-score-jobs", create_if_missing=True)
 status_dict = modal.Dict.from_name("sori-score-status", create_if_missing=True)
 api_secret = modal.Secret.from_name("sori-score")   # TRANSCRIBE_API_TOKEN
@@ -155,10 +158,56 @@ def _now() -> float:
     return time.time()
 
 
+_PROGRESS_ONLY = {"status", "progress", "message", "eta_seconds", "device", "queue_position"}
+
+
+def _status_file(job_id: str) -> Path:
+    return JOBS_ROOT / job_id / "status.json"
+
+
+def _job_status(job_id: str) -> dict | None:
+    """작업 상태: Dict 에 없으면(7일 만료) Volume 의 status.json 에서 읽어 Dict 에 다시 넣는다."""
+    import json
+    st = status_dict.get(job_id)
+    if st is not None or not JOBS_ROOT.exists():
+        return st
+    f = _status_file(job_id)
+    if not f.exists():
+        try:
+            jobs_volume.reload()
+        except Exception:  # noqa: BLE001 — 열린 파일이 있으면 reload 가 실패할 수 있다
+            pass
+    if not f.exists():
+        return None
+    try:
+        st = json.loads(f.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    status_dict[job_id] = st
+    return st
+
+
+def _persist_status(job_id: str, st: dict) -> None:
+    """상태를 Volume 에 남긴다 (진행률만 바뀐 중간 상태는 생략). Volume 이 없는 함수에서는 건너뛴다."""
+    import json
+    job_dir = JOBS_ROOT / job_id
+    if not job_dir.is_dir():
+        return
+    try:
+        tmp = job_dir / "status.json.tmp"
+        tmp.write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(_status_file(job_id))
+        jobs_volume.commit()
+    except Exception as e:  # noqa: BLE001
+        print(f"[status] {job_id} 저장 실패: {e}")
+
+
 def _set_status(job_id: str, **fields) -> dict:
-    cur = status_dict.get(job_id) or {}
+    cur = _job_status(job_id) or {}
     cur.update(fields, updated_at=_now())
     status_dict[job_id] = cur
+    if not set(fields) <= _PROGRESS_ONLY or fields.get("status") in ("done", "error", "queued"):
+        _persist_status(job_id, cur)
     return cur
 
 
@@ -283,7 +332,7 @@ def process_job(job_id: str) -> dict:
 
     jobs_volume.reload()
     job_dir = JOBS_ROOT / job_id
-    st = status_dict.get(job_id) or {}
+    st = _job_status(job_id) or {}
     device = _device()
     started = _now()
     src = next(job_dir.glob("input.*"), None)
@@ -326,8 +375,10 @@ def process_job(job_id: str) -> dict:
             dst = out / FILE_NAMES[key]
             shutil.copy(path, dst)
             files[key] = dst.name
-        if link:   # 링크로 받은 소리는 보관하지 않는다 (안내 문구대로). 다시 시도하면 다시 받는다
-            src.unlink(missing_ok=True)
+        # 원본(올린 음원·동영상·악보 사진, 링크로 받은 소리)은 보관하지 않는다. 다시 편곡·수정은 analysis.json 으로 한다
+        src.unlink(missing_ok=True)
+        for page in job_dir.glob("page_*"):
+            page.unlink(missing_ok=True)
         jobs_volume.commit()
         shutil.rmtree(work, ignore_errors=True)
         return _set_status(job_id, status="done", progress=100, message="완료", eta_seconds=0, files=files,
@@ -351,8 +402,10 @@ def process_arrange(job_id: str) -> dict:
     import pipeline
 
     jobs_volume.reload()
-    st = status_dict.get(job_id) or {}
+    st = _job_status(job_id) or {}
     src_dir = JOBS_ROOT / (st.get("source_job") or job_id)   # 부분 수정(3-3)은 원본 작업 자신을 제자리에서 다시 만든다
+    if not (src_dir / "out" / FILE_NAMES["analysis"]).exists():   # 원본 곡을 사용자가 지웠으면 이 곡에 복사된 분석 파일로
+        src_dir = JOBS_ROOT / job_id
     started = _now()
     old_files = dict(st.get("files") or {})
 
@@ -445,7 +498,7 @@ def api():
 
     def job_auth(job_id: str, authorization: str | None, x_access_key: str | None, key: str | None) -> dict:
         """서버 토큰이거나, 그 작업의 access_key 를 가진 요청만 상태·파일을 읽는다."""
-        st = status_dict.get(job_id)
+        st = _job_status(job_id)
         if st is None:
             raise HTTPException(404, "작업을 찾을 수 없습니다")
         if authorization and is_server(authorization):
@@ -746,8 +799,8 @@ def api():
         st = job_auth(job_id, authorization, x_access_key, key)
         if st.get("plan") == "preview":
             raise HTTPException(403, "맛보기 악보는 다시 편곡할 수 없습니다. 회원가입 후 전체 악보로 열어 주세요")
-        if st.get("source_job"):                       # 다시 편곡한 작업에서 또 편곡하면 원본을 기준으로
-            job_id, st = st["source_job"], status_dict.get(st["source_job"]) or {}
+        if st.get("source_job") and _job_status(st["source_job"]):   # 다시 편곡한 작업에서 또 편곡하면 원본을 기준으로 (원본을 지웠으면 이 곡으로)
+            job_id, st = st["source_job"], _job_status(st["source_job"]) or {}
         if st.get("status") != "done":
             raise HTTPException(409, "원본 변환이 아직 끝나지 않았습니다")
         jobs_volume.reload()
@@ -816,7 +869,7 @@ def api():
     @web.post("/jobs/{job_id}/unlock", dependencies=[Depends(auth)])
     def unlock_job(job_id: str, user: str | None = Query(default=None)):
         """맛보기 → 전체 악보 (Next.js 서버가 회원의 곡 1개를 차감한 뒤 부른다)."""
-        st = status_dict.get(job_id)
+        st = _job_status(job_id)
         if st is None:
             raise HTTPException(404, "작업을 찾을 수 없습니다")
         _set_status(job_id, plan="member", user=user or st.get("user"), unlocked_at=_now())
@@ -851,7 +904,7 @@ def api():
         jobs_volume.reload()
         path = JOBS_ROOT / job_id / "out" / FILE_NAMES[name]
         if not path.exists():
-            raise HTTPException(410, "결과 파일이 삭제되었습니다 (30일 보관)")
+            raise HTTPException(410, "결과 파일이 없습니다 (삭제된 곡이거나 맛보기 보관 기간 30일이 지났습니다)")
         if st.get("plan") == "preview":                # 앞 PREVIEW_MEASURES 마디만
             from fastapi.responses import Response
             return Response(preview_xml(path.read_text(encoding="utf-8"), PREVIEW_MEASURES),
@@ -863,22 +916,42 @@ def api():
     return web
 
 
-# ---------- 30일 지난 작업 정리 --------------------------------------------------------------------------------
-@app.function(image=image, volumes={"/data": jobs_volume}, schedule=modal.Cron("0 18 * * *"), timeout=600)  # 매일 03:00 KST
+# ---------- 정리: 맛보기 30일, 원본 파일 -------------------------------------------------------------------------
+@app.function(image=image, volumes={"/data": jobs_volume}, schedule=modal.Cron("0 18 * * *"), timeout=900)  # 매일 03:00 KST
 def cleanup():
+    """회원 악보는 지우지 않는다(사용자가 휴지통으로 지울 때까지 보관).
+    - 맛보기(비회원) 작업: 30일 뒤 폴더째 삭제
+    - 끝났거나 실패한 작업의 원본(input.*, page_*): 하루 뒤 삭제 (결과 악보·analysis.json 은 남김)
+    - 상태가 Volume 에 아직 없는 작업은 status.json 으로 남긴다 (Dict 7일 만료 대비)"""
     import shutil
     import time
 
     jobs_volume.reload()
-    cutoff = time.time() - RETENTION_DAYS * 86400
-    removed = 0
+    now = time.time()
+    cutoff = now - RETENTION_DAYS * 86400
+    removed = originals = saved = 0
     for job_dir in JOBS_ROOT.glob("*"):
-        st = status_dict.get(job_dir.name) or {}
+        if not job_dir.is_dir():
+            continue
+        st = _job_status(job_dir.name)
+        if st is None:      # 상태를 잃은 폴더(열쇠가 없어 아무도 열 수 없음) — 오래됐으면 정리
+            if job_dir.stat().st_mtime < cutoff:
+                shutil.rmtree(job_dir, ignore_errors=True)
+                removed += 1
+            continue
         created = st.get("created_at") or job_dir.stat().st_mtime
-        if created < cutoff:
+        if st.get("plan") == "preview" and created < cutoff:
             shutil.rmtree(job_dir, ignore_errors=True)
             status_dict.pop(job_dir.name, None)
             removed += 1
+            continue
+        if not _status_file(job_dir.name).exists():
+            _persist_status(job_dir.name, st)
+            saved += 1
+        if st.get("status") in ("done", "error") and (st.get("updated_at") or created) < now - ORIGINAL_GRACE:
+            for f in [*job_dir.glob("input.*"), *job_dir.glob("page_*")]:
+                f.unlink(missing_ok=True)
+                originals += 1
     jobs_volume.commit()
     # 안 쓰고 만료된 업로드 티켓, 지난 날짜의 사용량 카운터도 정리
     today = _kst_day()
@@ -887,8 +960,9 @@ def cleanup():
              or (k.startswith("quota:") and not k.endswith(today))]
     for k in stale:
         status_dict.pop(k, None)
-    print(f"[cleanup] removed {removed} jobs older than {RETENTION_DAYS} days, {len(stale)} stale tickets/quotas")
-    return removed
+    print(f"[cleanup] removed {removed} jobs (preview > {RETENTION_DAYS}d / orphan), {originals} original files, "
+          f"saved {saved} statuses, {len(stale)} stale tickets/quotas")
+    return {"removed": removed, "originals": originals, "saved": saved}
 
 
 # ---------- 개발용: 로컬 파일 하나 돌려보기 ----------------------------------------------------------------------

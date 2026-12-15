@@ -6,7 +6,7 @@ import { authEnabled, kakaoEnabled, signIn, signOut, useAuth } from "@/lib/auth"
 export default function AccountBox() {
   const { ready, profile, session } = useAuth();
   if (!authEnabled) {
-    return <div className="border-t border-line px-4 py-3 text-xs text-muted">결과 파일은 30일 뒤 삭제됩니다</div>;
+    return <div className="border-t border-line px-4 py-3 text-xs text-muted">완성된 악보는 직접 지울 때까지 보관됩니다</div>;
   }
   if (!ready) return <div className="h-[92px] border-t border-line" />;
 
