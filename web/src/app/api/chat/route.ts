@@ -57,6 +57,7 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보·편곡 도우
 - "이 부분 너무 어려워", "못 치겠어"는 그 마디 범위(말 안 했으면 곡 전체)에 simplify 를 적용하고, 그래도 어려우면 transpose 로 음역을 내리거나 clear 로 비우는 걸 제안합니다. "뭔가 이상해", "틀린 것 같아"는 read_score 로 읽어 코드와 안 맞는 음을 찾아 "4마디 셋째 음(파#)이 코드(G)와 안 맞는데 솔로 바꿀까요?"처럼 구체적으로 제안합니다.
 - 마디 번호는 악보에 보이는 번호(1부터)를 그대로 씁니다. 음 번호(index)는 그 마디 안에서 1부터 셉니다.
 - 특정 음을 고치거나 지울 때(set_pitch·delete_note)는 먼저 read_score 로 그 마디를 읽어 몇 번째 음이 어떤 음인지 확인한 뒤 edit_score 를 부릅니다. "한 옥타브 올려"(transpose semitones 12)·"코드 바꿔"(set_chord)·"비워"(clear)·"단순하게"(simplify)·"파트 빼"(remove_part)·"템포"(set_tempo)처럼 음을 가리키지 않는 수정은 바로 합니다. 마디 범위가 없으면 bar 1, bar_end 9999 (곡 전체).
+- 반주법(3-5): 반주(accomp)는 strum(스트로크), arpeggio(아르페지오·분산화음, 핑거스타일), block(길게 누르는 코드), boomchick(쿵짝, 3/4 는 쿵짝짝 왈츠) 중 하나로 칠 수 있고, 따로 말하지 않으면 곡에 맞춰 자동으로 고릅니다(원곡 기타를 뜯었는지 긁었는지, 박자, 빠르기). "아르페지오로", "스트로크로 바꿔", "후렴(17~32마디)만 스트로크", "왈츠 느낌으로"는 edit_score 의 set_style(part accomp, 마디 범위 없으면 bar 1·bar_end 9999)로 바로 합니다. 총보는 기타 반주에, 자유 편성은 모든 반주 파트에 적용됩니다. 기타 2·3·4중주에는 반주법이 적용되지 않으니, 그때는 같은 악기로 자유 편성(custom: 멜로디·반주[·베이스], 반주에 style)을 rearrange 로 만들자고 제안합니다. 새로 편곡할 때 사용자가 주법을 말하면 parts 의 반주 style 에 넣습니다. 반주법을 묻는 사용자에게는 이 곡에 어울릴 주법을 한 줄로 추천해도 좋습니다(느린 발라드는 아르페지오, 빠른 곡은 스트로크, 3박자는 쿵짝짝).
 - set_pitch 의 pitch 는 "A4"·"Bb3" 또는 "라"·"시♭" 같은 계이름(옥타브 없으면 원래 음에 가장 가까운 옥타브). set_chord 는 코드 이름(C, Am7, G/B). 쓰지 않는 값은 빈 문자열·0 으로 둡니다.
 - edit_score 는 한 번에 여러 수정을 넣을 수 있고, 적용에 몇 초 걸린 뒤 오른쪽 악보가 저절로 새로 그려집니다. 결과는 "적용 중"이라고 한 문장으로 알립니다. "되돌려"·"수정 전으로"는 edits 를 빈 목록으로 하고 reset true.
 - 사용자가 소리로 틀렸다고 하는 부분(예: "3마디가 이상해")은 read_score 로 읽고 어떤 음이 코드와 안 맞는지 짐작해 고칠 방법을 제안합니다. 당신은 음악을 듣지 못하므로, 들리는 것과 다르다는 말에는 "어느 음으로 바꿀까요?"처럼 묻습니다.
@@ -139,7 +140,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
             type: "object",
             additionalProperties: false,
             properties: {
-              op: { type: "string", enum: ["set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "remove_part", "set_tempo"] },
+              op: { type: "string", enum: ["set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "remove_part", "set_tempo", "set_style"] },
               part: { type: "string", enum: [...PART_ENUM, ""], description: "set_chord·set_tempo 는 빈 문자열" },
               bar: { type: "integer", description: "시작 마디(1부터). set_tempo·remove_part 는 0" },
               bar_end: { type: "integer", description: "끝 마디(포함). 한 마디면 bar 와 같게, 곡 끝까지면 9999" },
@@ -149,8 +150,13 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
               chord: { type: "string", description: "set_chord: 코드 이름 (C, Am7, G/B). 그 밖에 빈 문자열" },
               beat: { type: "number", description: "set_chord: 마디 안 시작 박(1부터, 보통 1). 그 밖에 0" },
               tempo: { type: "integer", description: "set_tempo: 분당 박 수 (40~240). 그 밖에 0" },
+              style: {
+                type: "string",
+                enum: ["auto", "strum", "arpeggio", "block", "boomchick", ""],
+                description: "set_style: 반주법 (part 는 accomp). 그 밖에 빈 문자열",
+              },
             },
-            required: ["op", "part", "bar", "bar_end", "index", "pitch", "semitones", "chord", "beat", "tempo"],
+            required: ["op", "part", "bar", "bar_end", "index", "pitch", "semitones", "chord", "beat", "tempo", "style"],
           },
         },
       },
@@ -221,8 +227,13 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
             properties: {
               role: { type: "string", enum: ["melody", "harmony", "accomp", "bass"] },
               instrument: { type: "string", enum: ["piano","guitar","classical","ukulele","violin","viola","cello","contrabass","bass_guitar","flute","oboe","clarinet","alto_sax","tenor_sax","trumpet","horn","trombone","bassoon"] },
+              style: {
+                type: "string",
+                enum: ["auto", "strum", "arpeggio", "block", "boomchick"],
+                description: "반주(accomp)의 반주법: strum 스트로크, arpeggio 아르페지오(분산화음), block 길게 누르는 코드, boomchick 쿵짝(3/4 는 쿵짝짝). 말하지 않았으면 auto(곡에 맞춰 고름). 반주가 아닌 파트는 auto",
+              },
             },
-            required: ["role", "instrument"],
+            required: ["role", "instrument", "style"],
           },
         },
       },
@@ -260,8 +271,13 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
             properties: {
               role: { type: "string", enum: ["melody", "harmony", "accomp", "bass"] },
               instrument: { type: "string", enum: ["piano","guitar","classical","ukulele","violin","viola","cello","contrabass","bass_guitar","flute","oboe","clarinet","alto_sax","tenor_sax","trumpet","horn","trombone","bassoon"] },
+              style: {
+                type: "string",
+                enum: ["auto", "strum", "arpeggio", "block", "boomchick"],
+                description: "반주(accomp)의 반주법: strum 스트로크, arpeggio 아르페지오(분산화음), block 길게 누르는 코드, boomchick 쿵짝(3/4 는 쿵짝짝). 말하지 않았으면 auto(곡에 맞춰 고름). 반주가 아닌 파트는 auto",
+              },
             },
-            required: ["role", "instrument"],
+            required: ["role", "instrument", "style"],
           },
         },
       },

@@ -32,7 +32,7 @@ export type JobStatus = {
 
 /** 악보 부분 수정 한 건 (3-3). 쓰지 않는 값은 비워 둔다. engine/edits.py 와 같은 뜻 */
 export type ScoreEdit = {
-  op: "set_pitch" | "delete_note" | "transpose" | "clear" | "simplify" | "set_chord" | "remove_part" | "set_tempo";
+  op: "set_pitch" | "delete_note" | "transpose" | "clear" | "simplify" | "set_chord" | "remove_part" | "set_tempo" | "set_style";
   part?: "melody" | "accomp" | "piano" | "bass" | "harmony" | "drums";
   bar?: number;
   bar_end?: number;
@@ -42,6 +42,7 @@ export type ScoreEdit = {
   chord?: string;
   beat?: number;
   tempo?: number;
+  style?: "auto" | "strum" | "arpeggio" | "block" | "boomchick";
 };
 
 export type FileKind = "musicxml" | "midi" | "pdf" | "tab_pdf" | "gp5" | "analysis" | "parts" | "mp3";

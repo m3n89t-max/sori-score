@@ -308,6 +308,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
         if (e.chord) out.chord = e.chord;
         if (e.beat) out.beat = e.beat;
         if (e.tempo) out.tempo = e.tempo;
+        if (e.style) out.style = e.style;
         return out;
       });
       try {

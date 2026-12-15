@@ -7,9 +7,9 @@ A request is a list of roles, each with an instrument, e.g.
 roles
     melody   the vocal melody, moved by octaves into the instrument's range
     harmony  a second voice a third to a sixth under the melody, on chord tones
-    accomp   the accompaniment, rewritten from the chord progression in the instrument's idiom
-             (piano: voice-led chords, guitar/ukulele: the transcribed strums made playable,
-              single-line instruments: a sustained chord tone that moves as little as possible)
+    accomp   the accompaniment, rewritten from the chord progression in the instrument's idiom.
+             Optional "style" (accomp.py): strum / arpeggio / block / boomchick / auto (default: picked for the song;
+             guitar at the faithful level keeps the transcribed playing). edits set_style changes it per bar range.
     bass     easy: chord roots on strong beats / faithful: the transcribed bass line, snapped to the chords
 
 Every part is written at sounding pitch and converted to written pitch at the end, so transposing instruments
@@ -26,6 +26,7 @@ from pathlib import Path
 
 from music21 import clef, instrument as m21i, layout, metadata, stream, tempo as m21tempo
 
+import accomp as AC
 import analysis as A
 import chords as ch
 import ensemble
@@ -117,27 +118,6 @@ def _split(seg: ch.Segment, step_beats: int, beats_per_bar: int):
     return list(zip(ts, (b - a for a, b in zip(ts, ends))))
 
 
-def _voicing(pcs: set[int], root: int, lo: int, hi: int, prev: list[int] | None, size: int = 3) -> list[int]:
-    """Closed chord voicing in [lo, hi] nearest to the previous one (smooth voice leading)."""
-    cands = []
-    for base in range(lo, hi + 1):
-        if base % 12 not in pcs:
-            continue
-        v = [base]
-        p = base
-        while len(v) < size:
-            p += 1
-            while p % 12 not in pcs:
-                p += 1
-            v.append(p)
-        if v[-1] <= hi:
-            cands.append(v)
-    if not cands:
-        return [fold(root + 48, lo, hi)]
-    if not prev:
-        mid = (lo + hi) / 2
-        return min(cands, key=lambda v: abs(sum(v) / len(v) - mid))
-    return min(cands, key=lambda v: sum(abs(a - b) for a, b in zip(v, prev)))
 
 
 # ---------- role content (sounding pitch) --------------------------------------------------------------------
@@ -181,28 +161,25 @@ def bass_part(an, segs, scale, inst: Inst, level: str, beats_per_bar: int):
     return out
 
 
-def accomp_part(an, segs, line, inst: Inst, level: str, beats_per_bar: int, has_bass: bool, lo=None, hi=None):
+def accomp_part(an, segs, line, inst: Inst, level: str, beats_per_bar: int, has_bass: bool, lo=None, hi=None,
+                style: str = "auto", style_at=None):
     lo = inst.lo if lo is None else lo
     hi = inst.hi if hi is None else hi
+    family = inst.family
+    # 반주법(3-5): 정했거나 구간별로 바꿨으면 코드 진행으로 그 주법을 쓴다. auto 면 곡에 맞춰 고르되,
+    # 기타 원곡 충실은 채보한 연주 그대로, 한 음 악기의 "길게"는 아래의 움직임 적은 긴 음.
+    transcribed = family == "guitar" and level == "faithful" and R.parts_present(an).get("guitar")
+    mono_block = family == "mono" and (style if style != "auto" else AC.choose(an, "mono")) == "block" and not style_at
+    if not mono_block and (style != "auto" or style_at or not transcribed):
+        gtr_tr = A.events(an, "guitar", "faithful") if R.parts_present(an).get("guitar") else []
+        density = R.strum_density(gtr_tr, beats_per_bar) if gtr_tr and level != "easy" else None
+        return AC.write(segs, an, family, level, style, style_at, density, lo, hi)
     if inst.family == "guitar":
         gtr = R.guitar_events(an, level, segs)   # easy: chord-pattern strums, faithful: cleaned transcription
         gtr, _ = ch.clean_chords(gtr, segs, ch.Key(*an["key"]).scale)
         accomp, _, _ = ensemble.arrange(gtr, line, 3 if has_bass else 2, level, None)
         return accomp
     out, prev = [], None
-    if inst.family in ("piano", "ukulele"):
-        step = (2 if level == "easy" else 1) if beats_per_bar == 4 else (beats_per_bar if level == "easy" else 1)
-        vlo, vhi = (max(lo, 53), min(hi, 76)) if inst.family == "piano" else (lo, min(hi, 76))
-        size = 3 if inst.family == "piano" else 4
-        for seg in segs:
-            if seg.root < 0:
-                continue
-            for t, length in _split(seg, step, beats_per_bar):
-                shape = fretted.shape_pitches(seg.root, seg.quality) if inst.family == "ukulele" else None
-                v = shape or _voicing(seg.pcs, seg.root, vlo, vhi, prev, size)
-                prev = v
-                out.append((t, length, v))
-        return out
     # single-line instrument: one sustained chord tone per chord, moving as little as possible
     span_lo, span_hi = lo + (hi - lo) // 4, lo + 3 * (hi - lo) // 4
     for seg in segs:
@@ -238,14 +215,21 @@ def validate(parts: list[dict]) -> list[dict]:
             raise ValueError(f"role 은 {ROLES} 중 하나 (받은 값: {role})")
         if inst not in CATALOG:
             raise ValueError(f"instrument 는 {tuple(CATALOG)} 중 하나 (받은 값: {inst})")
-        out.append({"role": role, "instrument": inst})
+        q = {"role": role, "instrument": inst}
+        style = p.get("style") or "auto"
+        if style not in AC.STYLES:
+            raise ValueError(f"style 은 {AC.STYLES} 중 하나 (받은 값: {style})")
+        if role == "accomp" and style != "auto":
+            q["style"] = style
+        out.append(q)
     if not any(p["role"] in ("melody", "accomp") for p in out):
         raise ValueError("멜로디나 반주 중 하나는 있어야 합니다")
     return out
 
 
 def describe(parts: list[dict]) -> str:
-    return ", ".join(f"{ROLE_KO[p['role']]} {CATALOG[p['instrument']].ko}" for p in parts)
+    return ", ".join(f"{ROLE_KO[p['role']]} {CATALOG[p['instrument']].ko}"
+                     + (f"({AC.STYLE_KO[p['style']]})" if p.get("style") else "") for p in parts)
 
 
 def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악보", edits: list[dict] | None = None) -> dict:
@@ -283,7 +267,8 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     for i, (p, ev) in enumerate(content):
         if ev is None:
             inst = CATALOG[p["instrument"]]
-            content[i] = (p, accomp_part(an, segs, mel_ref, inst, level, bpb, has_bass))
+            content[i] = (p, accomp_part(an, segs, mel_ref, inst, level, bpb, has_bass, style=p.get("style", "auto"),
+                                         style_at=AC.style_lookup(edits, ("accomp",), measure, off)))
 
     # 2) whole-bar offset so the music starts in bar 1 (rhythm.bar_offset: the same bar numbers in every arrangement)
     content = [(p, [(t + off, length, ps) for t, length, ps in ev if t + off >= 0]) for p, ev in content]
@@ -323,14 +308,15 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
             if upper:
                 rh = _merge(*upper)
                 if accs and not lows:   # melody + accompaniment: chords move to the left hand
-                    lows = [[(t, length, [fold(x, 43, 60) for x in ps]) for t, length, ps in a] for a in accs]
+                    lows = accs          # accomp.py 피아노 반주는 이미 왼손 음역
                 elif accs:              # melody + accompaniment + bass: thin chords under the melody
                     rh = _merge(rh, *[[(t, length, [x for x in ps if x < 67][-2:]) for t, length, ps in a] for a in accs])
-            else:
-                rh = _merge(*accs) if accs else []
-                if accs and not lows:   # accompaniment only: chord roots in the left hand
-                    lows = [[(seg.tick + off, seg.length, [fold(seg.root + 36, 36, 52)])
-                             for seg in A.chord_data(an)[0] if seg.root >= 0]]
+            else:   # 반주만: 가운데 도(60)를 기준으로 오른손·왼손에 나눈다 (accomp.py 반주는 왼손 음역에서 시작)
+                acc = _merge(*accs) if accs else []
+                rh = [(t, length, [x for x in ps if x >= 60]) for t, length, ps in acc]
+                rh = [e for e in rh if e[2]]
+                low = [(t, length, [x for x in ps if x < 60]) for t, length, ps in acc]
+                lows = lows + [[e for e in low if e[2]]]
             lh = _merge(*lows) if lows else []
             label = "피아노 (" + "·".join(ROLE_KO[q["role"]] for q, _ in piano_roles) + ")"
             ps_r = build_part(label, inst.make(), rh, clef.TrebleClef(), ts, end, part_cls=stream.PartStaff)

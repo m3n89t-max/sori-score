@@ -52,10 +52,21 @@ export const ORCH_INSTRUMENTS = {
 } as const;
 export type Role = keyof typeof ROLES;
 export type OrchInstrument = keyof typeof ORCH_INSTRUMENTS;
-export type PartSpec = { role: Role; instrument: OrchInstrument };
+/** 반주법 (engine/accomp.py). auto = 곡에 맞춰 고름 */
+export type AccompStyle = "auto" | "strum" | "arpeggio" | "block" | "boomchick";
+export const ACCOMP_STYLES: Record<AccompStyle, string> = {
+  auto: "곡에 맞춰 자동",
+  strum: "스트로크",
+  arpeggio: "아르페지오",
+  block: "길게 누르는 코드",
+  boomchick: "쿵짝",
+};
+export type PartSpec = { role: Role; instrument: OrchInstrument; style?: AccompStyle };
 
 export function describeParts(parts: PartSpec[]): string {
-  return parts.map((p) => `${ROLES[p.role]} ${ORCH_INSTRUMENTS[p.instrument]}`).join(" · ");
+  return parts
+    .map((p) => `${ROLES[p.role]} ${ORCH_INSTRUMENTS[p.instrument]}${p.style && p.style !== "auto" ? `(${ACCOMP_STYLES[p.style]})` : ""}`)
+    .join(" · ");
 }
 export const INSTRUMENTS = [
   { value: "guitar", label: "기타" },

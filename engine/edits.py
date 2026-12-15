@@ -12,6 +12,7 @@ op            필요한 값
   set_chord   bar, beat(1부터), chord("Am", "G7"…)  → 코드 진행을 바꿈 (코드 이름, 쉬운 버전 반주·베이스에 반영)
   remove_part part
   set_tempo   tempo
+  set_style   part(accomp), style(strum·arpeggio·block·boomchick·auto), bar·bar_end(없으면 곡 전체)  → 반주법 (accomp.py)
 """
 from __future__ import annotations
 
@@ -20,7 +21,8 @@ import re
 from pathlib import Path
 
 TPB = 960
-OPS = ("set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "remove_part", "set_tempo")
+OPS = ("set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "remove_part", "set_tempo", "set_style")
+STYLES = ("auto", "strum", "arpeggio", "block", "boomchick")   # accomp.STYLES
 PARTS = ("melody", "accomp", "piano", "bass", "harmony", "drums")
 MAX_EDITS = 200
 
@@ -56,6 +58,16 @@ def validate(edits) -> list[dict]:
             raise ValueError(f"op 는 {OPS} 중 하나")
         op = e["op"]
         c: dict = {"op": op}
+        if op == "set_style":
+            if e.get("style") not in STYLES:
+                raise ValueError(f"style 은 {STYLES} 중 하나 (받은 값: {e.get('style')})")
+            c["part"] = "accomp"
+            c["style"] = e["style"]
+            if e.get("bar"):
+                c["bar"] = max(1, int(e["bar"]))
+                c["bar_end"] = max(c["bar"], int(e.get("bar_end") or c["bar"]))
+            out.append(c)
+            continue
         if op not in ("set_chord", "set_tempo"):
             if e.get("part") not in PARTS:
                 raise ValueError(f"part 는 {PARTS} 중 하나 (받은 값: {e.get('part')})")
@@ -136,7 +148,7 @@ def apply_parts(parts: dict[str, list], edits: list[dict], measure: int) -> dict
     out = {k: [tuple(x) for x in v] for k, v in parts.items()}
     for e in edits or []:
         op = e["op"]
-        if op in ("set_chord", "set_tempo"):
+        if op in ("set_chord", "set_tempo", "set_style"):   # set_style 은 반주를 만들 때 (accomp.style_lookup)
             continue
         for role, ev in out.items():
             if role != e["part"] and not role.startswith(e["part"] + " "):
@@ -220,6 +232,11 @@ def describe(edits: list[dict]) -> list[str]:
             out.append(f"{e['part']} 파트 뺌")
         elif op == "set_tempo":
             out.append(f"♩= {e['tempo']}")
+        elif op == "set_style":
+            ko = {"auto": "곡에 맞춰 자동", "strum": "스트로크", "arpeggio": "아르페지오", "block": "길게 누르는 코드",
+                  "boomchick": "쿵짝"}[e["style"]]
+            where = f"{e['bar']}~{e['bar_end']}마디 " if e.get("bar") else ""
+            out.append(f"{where}반주법 → {ko}")
     return out
 
 

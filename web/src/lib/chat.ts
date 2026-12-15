@@ -35,7 +35,7 @@ export type StartInput = {
 export type EditInput = {
   job_id: string;
   edits: {
-    op: "set_pitch" | "delete_note" | "transpose" | "clear" | "simplify" | "set_chord" | "remove_part" | "set_tempo";
+    op: "set_pitch" | "delete_note" | "transpose" | "clear" | "simplify" | "set_chord" | "remove_part" | "set_tempo" | "set_style";
     part: "melody" | "accomp" | "piano" | "bass" | "harmony" | "drums" | "";
     bar: number;
     bar_end: number;
@@ -45,6 +45,7 @@ export type EditInput = {
     chord: string;
     beat: number;
     tempo: number;
+    style: "auto" | "strum" | "arpeggio" | "block" | "boomchick" | "";
   }[];
 };
 

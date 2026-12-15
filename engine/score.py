@@ -233,6 +233,11 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     segs = E.apply_chords(segs, edits, measure, off)        # 3-3: 코드 수정은 반주를 만들기 전에
 
     gtr = R.guitar_events(an, level, segs) if present["guitar"] else []
+    import accomp as AC
+    style_at = AC.style_lookup(edits, ("accomp",), measure, off)     # 반주법 수정(set_style)
+    if gtr and (style_at or (level == "easy" and present["vocals"])):  # 쉬운 버전 반주: 곡에 맞는 주법으로 새로 씀
+        tr = A.events(an, "guitar", "faithful")
+        gtr = AC.write(segs, an, "guitar", level, "auto", style_at, R.strum_density(tr, bpb) if tr else None)
     voc = R.melody_line(an, level) if present["vocals"] else []
     bas = R.bass_line(an, level, segs) if present["bass"] else []
     drm = R.drum_events(an, level) if present["drums"] else []
