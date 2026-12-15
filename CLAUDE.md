@@ -46,7 +46,7 @@ modal run engine/modal_app.py --audio 곡.mp3 --arrangement score --level easy  
 ```
 
 이 PC(Windows)의 Python 3.11은 PATH에 없다(`%LOCALAPPDATA%\Programs\Python\Python311\python.exe`, `modal`은 같은 곳의 `Scripts`). 엔진은 Linux(Modal)에서 돌리고, 로컬에서는 `modal` CLI만 쓴다. 다만 편곡 단계(analysis.json → 악보)는 로컬 Python 3.11에 music21·pyguitarpro·librosa가 있어 돌릴 수 있고, PDF·PNG는 `C:/Program Files/MuseScore 4/bin/MuseScore4.exe -o out.pdf in.musicxml`로 만든다. 시험용 analysis.json은 `modal volume get sori-score-jobs jobs/<id>/out/analysis.json`으로 받는다(`sample/analysis/`).
-Modal은 결제수단 등록 전이라 `SORI_GPU=cpu`로 배포 중(4분 곡 ≈ 5분). 카드 등록 후 `modal deploy engine/modal_app.py`로 T4 전환.
+Modal은 2026-12-15 카드 등록 후 T4 GPU로 배포 중(`modal deploy engine/modal_app.py`, 100초 곡: CPU 121초 → GPU 51초, 컨테이너 첫 실행은 약 94초). `SORI_GPU=cpu`는 시험용.
 `modal deploy` 뒤에도 요청을 계속 받는 기존 API 컨테이너는 새 코드로 바뀌지 않는다. 확인 전에 2~3분 요청을 멈춰 컨테이너가 내려가게 둘 것(`/health`의 origins 로 새 버전 판별). Windows 셸에서는 `PYTHONIOENCODING=utf-8` 없이 `modal` 출력이 cp949 오류로 끊길 수 있다.
 
 ## 규칙
