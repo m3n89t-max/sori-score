@@ -191,7 +191,70 @@ export default function AdminPage() {
           </table>
         </div>
       </section>
+
+      <ArrangementLogs />
     </Shell>
+  );
+}
+
+type LogRow = {
+  created_at: string; kind: string; job: string | null; member: boolean; origin: string | null; request: string | null;
+  arrangement: string | null; instrument: string | null; level: string | null; parts: { role: string; instrument: string }[] | null;
+  edits: { op: string; part?: string; bar?: number; bar_end?: number }[] | null; detail: string | null; rating: number | null;
+};
+type LogStats = { counts: Record<string, number>; likes: number; dislikes: number; recent: LogRow[] };
+const KIND: Record<string, string> = { start: "새 변환", rearrange: "다시 편곡", edit: "부분 수정", download: "내려받기", feedback: "평가" };
+
+/** 편곡 기록 (생태계 1단계): 사람들이 무엇을 요청했고 어떻게 고쳤고 좋았는지. DB 함수 admin_arrangement_logs */
+function ArrangementLogs() {
+  const [data, setData] = useState<LogStats | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    void supabase()!
+      .rpc("admin_arrangement_logs", { p_limit: 200 })
+      .then(({ data, error }) => (error ? setFailed(true) : setData(data as LogStats)));
+  }, []);
+  if (failed) return <p className="mt-6 text-sm text-muted">편곡 기록을 읽지 못했습니다 (DB 에 편곡 기록 표가 아직 없을 수 있습니다).</p>;
+  if (!data) return null;
+  const what = (r: LogRow) => {
+    if (r.kind === "edit") return (r.edits ?? []).map((e) => `${e.op}${e.part ? " " + e.part : ""}${e.bar ? ` ${e.bar}${e.bar_end && e.bar_end !== e.bar ? "~" + (e.bar_end >= 9999 ? "끝" : e.bar_end) : ""}마디` : ""}`).join(", ") || r.detail || "되돌리기";
+    if (r.kind === "download") return r.detail ?? "";
+    if (r.kind === "feedback") return `${r.rating === 1 ? "👍" : "👎"} ${r.detail ?? ""}`;
+    const parts = r.parts?.length ? " · " + r.parts.map((p) => `${p.role}:${p.instrument}`).join(" ") : "";
+    return [r.arrangement, r.instrument, r.level, r.origin].filter(Boolean).join(" ") + parts;
+  };
+  return (
+    <section className="mt-6">
+      <h2 className="mb-1 text-sm font-semibold">편곡 기록</h2>
+      <p className="mb-2 text-xs text-muted">
+        {Object.entries(KIND).map(([k, label]) => `${label} ${data.counts[k] ?? 0}`).join(" · ")} · 👍 {data.likes} · 👎 {data.dislikes}
+      </p>
+      <div className="max-h-[28rem] overflow-auto rounded-lg border border-line bg-white">
+        <table className="w-full text-sm">
+          <thead className="sticky top-0 bg-paper text-left text-xs text-muted">
+            <tr>
+              <th className="px-3 py-2 font-medium">시각</th>
+              <th className="px-3 py-2 font-medium">종류</th>
+              <th className="px-3 py-2 font-medium">사용자의 말</th>
+              <th className="px-3 py-2 font-medium">결정·수정</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.recent.map((r, i) => (
+              <tr key={i} className="border-t border-line align-top">
+                <td className="px-3 py-1.5 text-xs whitespace-nowrap tabular-nums">{fmt(r.created_at)}</td>
+                <td className="px-3 py-1.5 text-xs whitespace-nowrap">{KIND[r.kind] ?? r.kind}{r.member ? "" : " (비회원)"}</td>
+                <td className="max-w-[22rem] px-3 py-1.5 text-xs">{r.request ?? ""}</td>
+                <td className="max-w-[22rem] px-3 py-1.5 text-xs">{what(r)}</td>
+              </tr>
+            ))}
+            {!data.recent.length && (
+              <tr><td colSpan={4} className="px-3 py-4 text-center text-xs text-muted">아직 기록이 없습니다.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }
 

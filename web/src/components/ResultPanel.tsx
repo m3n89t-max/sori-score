@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import ScoreViewer from "./ScoreViewer";
-import { fileUrl, unlockJob, type FileKind, type JobStatus } from "@/lib/api";
+import { fileUrl, logArrangement, unlockJob, type FileKind, type JobStatus } from "@/lib/api";
 import { refreshProfile, useAuth } from "@/lib/auth";
 import { history } from "@/lib/history";
 import { LoginButtons } from "./AccountBox";
@@ -106,6 +106,7 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
               key={d.kind}
               href={fileUrl(apiUrl, jobId, accessKey, d.kind, version)}
               download
+              onClick={() => logArrangement({ kind: "download", job: jobId, arrangement: status.arrangement, level: status.level, detail: d.kind })}
               title={d.hint}
               className="rounded-lg border border-line bg-white px-3 py-1.5 text-sm transition hover:border-accent hover:text-accent-ink"
             >
@@ -115,6 +116,8 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
         </div>
         <p className="mt-1.5 text-xs text-muted">Guitar Pro 는 MusicXML 또는 GP5 로 열 수 있습니다. 파일은 30일 뒤 삭제됩니다.</p>
       </div>}
+
+      {!preview && <FeedbackBox key={`${jobId}:${version}`} jobId={jobId} status={status} />}
     </div>
   );
 }
@@ -177,6 +180,70 @@ function UnlockBox({ jobId, title, measures, onUnlocked }: { jobId: string; titl
         <p className="text-xs text-muted">남은 변환 곡이 없습니다. 더 필요하시면 소개 페이지의 문의처로 연락해 주세요.</p>
       )}
       {err && <p className="text-xs text-red-600">{err}</p>}
+    </div>
+  );
+}
+
+/**
+ * 이 악보가 마음에 드는지 (생태계 1단계). 좋았던 편곡·고친 방법이 다음 사용자에게 쓰일 수 있도록 모은다.
+ * 수정할 때마다(version) 다시 물을 수 있게 key 로 새로 그린다. 같은 판에 두 번 보내지 않도록 브라우저에 기억한다.
+ */
+function FeedbackBox({ jobId, status }: { jobId: string; status: JobStatus }) {
+  const storeKey = `sori.fb.${jobId}.${status.version ?? 0}`;
+  // 이미 보낸 판이면 처음부터 고맙다는 말만
+  const [done, setDone] = useState(() => typeof window !== "undefined" && !!window.localStorage.getItem(storeKey));
+  const [rating, setRating] = useState<1 | -1 | null>(null);
+  const [note, setNote] = useState("");
+
+  function send(r: 1 | -1, detail?: string) {
+    logArrangement({
+      kind: "feedback", job: jobId, rating: r, detail, arrangement: status.arrangement, instrument: status.instrument,
+      level: status.level, parts: status.parts ?? undefined, edits: status.edits ?? undefined,
+    });
+    window.localStorage.setItem(storeKey, String(r));
+    setDone(true);
+  }
+
+  if (done) return <p className="text-xs text-muted">의견 고맙습니다. 더 좋은 편곡을 만드는 데 쓰겠습니다.</p>;
+
+  return (
+    <div className="rounded-lg border border-line bg-white/60 px-3 py-2.5 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-muted">이 악보, 연주하기 괜찮나요?</span>
+        <button
+          type="button"
+          onClick={() => send(1)}
+          className={`rounded-md border px-2.5 py-1 transition hover:border-accent border-line`}
+        >
+          👍 좋아요
+        </button>
+        <button
+          type="button"
+          onClick={() => setRating(-1)}
+          className={`rounded-md border px-2.5 py-1 transition hover:border-accent ${rating === -1 ? "border-accent bg-accent/10" : "border-line"}`}
+        >
+          👎 아쉬워요
+        </button>
+      </div>
+      {rating === -1 && (
+        <form
+          className="mt-2 flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            send(-1, note.trim() || undefined);
+          }}
+        >
+          <input
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            maxLength={300}
+            placeholder="어디가 아쉬웠나요? (예: 박자가 너무 어려워요, 베이스가 안 맞아요)"
+            className="min-w-0 flex-1 rounded-md border border-line px-2 py-1 text-sm"
+          />
+          <button type="submit" className="shrink-0 rounded-md bg-accent px-3 py-1 text-white">의견 보내기</button>
+        </form>
+      )}
+      <p className="mt-1.5 text-xs text-muted">편곡 방식(편성·수정한 곳·평가)만 모아 더 나은 편곡에 씁니다. 악보·음원·개인정보는 모으지 않습니다.</p>
     </div>
   );
 }

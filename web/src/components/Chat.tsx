@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import JobCard from "./JobCard";
-import { arrangeJob, attachJob, createTicket, editJob, fetchParts, readMediaDuration, refundTicket, uploadJob, uploadJobFromLink, type ScoreEdit } from "@/lib/api";
+import { arrangeJob, attachJob, createTicket, editJob, fetchParts, logArrangement, readMediaDuration, refundTicket, uploadJob, uploadJobFromLink, type ScoreEdit } from "@/lib/api";
 import { providersLabel, refreshProfile } from "@/lib/auth";
 import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, EditInput, ReadInput, RearrangeInput, StartInput, Viewing } from "@/lib/chat";
 import { describeBars, type PartsJson } from "@/lib/score-text";
@@ -41,6 +41,21 @@ const SCORE_PREFIX = "[악보 파일] ";   // MusicXML·MIDI·GP5 (3-4)
 const SOURCE_PREFIX = "[편곡할 곡] ";
 const SHEET_PREFIX = "[악보] ";        // 사진·PDF·글: 음원과 같이 오면 코드 악보, 혼자 오면 편곡할 악보 (3-4)
 const LINK_PREFIX = "[링크] ";
+/** 편곡 기록용: 이 결정 직전 사용자가 한 말 (최근 3개, 첨부 표시는 뺌, 600자까지) */
+function recentUserWords(messages: ApiMessage[]): string {
+  const said: string[] = [];
+  for (let i = messages.length - 1; i >= 0 && said.length < 3; i--) {
+    const m = messages[i];
+    if (m.role !== "user") continue;
+    const text = m.content
+      .filter((b): b is Extract<ApiBlock, { type: "text" }> => b.type === "text")
+      .map((b) => b.text.split("\n").filter((l) => !/^\[(첨부 파일|악보 파일|악보|링크|편곡할 곡)\]/.test(l)).join(" ").trim())
+      .filter(Boolean)
+      .join(" ");
+    if (text) said.unshift(text);
+  }
+  return said.join(" / ").slice(-600);
+}
 const LINK_NOTICE_KEY = "sori.link.notice.v1"; // 링크 채보 안내 문구를 확인한 브라우저
 const TOOL_NAMES = new Set(["start_transcription", "rearrange", "edit_score", "read_score"]);
 const READ_MAX_BARS = 16;
@@ -166,6 +181,12 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
           : await uploadJobFromLink(apiUrl, ticket, link!, opts);
         pending = null;
         if (plan === "member") void attachJob(job_id);
+        logArrangement({
+          kind: "start", job: job_id, request: recentUserWords(current),
+          origin: sheetMain ? "sheet" : file?.score ? "score" : link ? "link" : "audio",
+          arrangement: input.arrangement, instrument: input.instrument, level: input.level,
+          sources: sources, parts,
+        });
         history.add({
           jobId: job_id,
           accessKey: access_key,
@@ -240,6 +261,10 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
           status: "running",
           plan: src.plan,
         });
+        logArrangement({
+          kind: "rearrange", job: job_id, source_job: src.sourceJob ?? src.jobId, request: recentUserWords(current),
+          arrangement: input.arrangement, instrument: input.instrument, level: input.level, parts,
+        });
         setRuns((r) => ({ ...r, [tool.id]: { state: "started", jobId: job_id } }));
         onOpenJob?.(job_id);
         result = { content: `다시 편곡을 시작했습니다 (작업 ${job_id}, 원본 ${src.sourceJob ?? src.jobId}). 몇 초 뒤 화면 카드에 결과가 나옵니다.` };
@@ -286,6 +311,10 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
       try {
         const res = await editJob(job.apiUrl, job.jobId, job.accessKey, edits, !!input.reset);
         history.touch(job.jobId);
+        logArrangement({
+          kind: "edit", job: job.jobId, request: recentUserWords(current), arrangement: job.arrangement, level: job.level,
+          edits: input.reset ? [] : edits, detail: input.reset ? "reset" : undefined,
+        });
         onOpenJob?.(job.jobId);
         setRuns((r) => ({ ...r, [tool.id]: { state: "edited", summary: res.edits } }));
         result = {

@@ -109,6 +109,34 @@ export async function refundTicket(ticket: string): Promise<void> {
 }
 
 /** 업로드가 끝난 회원 변환에 작업 번호를 남긴다 (관리 화면 기록) */
+/** 편곡 기록 (생태계 1단계): 무엇을 요청했고 어떻게 고쳤고 좋았는지. 실패해도 조용히 넘어간다. */
+export type ArrangementLog = {
+  kind: "start" | "rearrange" | "edit" | "download" | "feedback";
+  job?: string;
+  source_job?: string;
+  origin?: "audio" | "link" | "sheet" | "score";
+  request?: string;
+  arrangement?: string;
+  instrument?: string;
+  level?: string;
+  sources?: string[];
+  parts?: PartSpec[];
+  edits?: ScoreEdit[];
+  detail?: string;
+  rating?: 1 | -1;
+};
+
+export function logArrangement(entry: ArrangementLog): void {
+  void (async () => {
+    await fetch("/api/log", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(await authHeader()) },
+      body: JSON.stringify(entry),
+      keepalive: true,
+    });
+  })().catch(() => {});
+}
+
 export async function attachJob(jobId: string): Promise<void> {
   await fetch("/api/account", {
     method: "POST",
