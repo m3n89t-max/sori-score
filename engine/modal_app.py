@@ -123,7 +123,9 @@ image = (
     # 악보 인식 (3-4): Audiveris (JRE 포함 .deb, /opt/audiveris/bin/Audiveris) + 테서랙트 영어 데이터. 사진 → PDF 합치기용 Pillow
     .apt_install("wget", "fontconfig", "libfreetype6", "libasound2", "libxi6", "libxtst6", "libxrender1", "libxext6", "libx11-6")
     .run_commands(
-        f"wget -qO /tmp/audiveris.deb {AUDIVERIS_DEB} && apt-get install -y /tmp/audiveris.deb && rm /tmp/audiveris.deb",
+        # apt-get install 은 설치 뒤 스크립트가 바탕화면 메뉴(xdg-desktop-menu)를 만들다 실패한다(exit 3) → 파일만 풀어 놓는다
+        f"wget -qO /tmp/audiveris.deb {AUDIVERIS_DEB} && dpkg -x /tmp/audiveris.deb / && rm /tmp/audiveris.deb"
+        " && test -x /opt/audiveris/bin/Audiveris",
         f"mkdir -p /opt/tessdata && wget -qO /opt/tessdata/eng.traineddata {TESSDATA_ENG}",
     )
     .pip_install("pillow>=10")
