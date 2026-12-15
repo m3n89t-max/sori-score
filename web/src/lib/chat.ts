@@ -67,5 +67,5 @@ export type RearrangeInput = {
 
 export type ChatResponse = { content: AssistantBlock[]; stop_reason: string | null } | { error: string };
 
-/** 한 대화에서 보낼 수 있는 최대 메시지 수 (비용 상한) */
-export const MAX_CHAT_MESSAGES = 40;
+/** AI 에 보내는 최대 메시지 수 (비용 상한). 넘으면 서버가 오래된 앞부분을 덜어 내고 대화는 이어진다 */
+export const MAX_CHAT_MESSAGES = 60;

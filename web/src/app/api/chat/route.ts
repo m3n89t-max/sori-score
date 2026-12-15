@@ -319,9 +319,8 @@ export async function POST(req: Request) {
   if (!wellFormed || messages.length === 0 || messages[0].role !== "user") {
     return NextResponse.json({ error: "잘못된 요청입니다." }, { status: 400 });
   }
-  if (messages.length > MAX_CHAT_MESSAGES) {
-    return NextResponse.json({ error: "대화가 길어졌습니다. 새 변환을 눌러 다시 시작해 주세요." }, { status: 413 });
-  }
+  // 긴 대화는 끊지 않고 오래된 앞부분부터 덜어 낸다 (사용자가 글을 쓴 턴에서 시작하도록 — 도구 호출·결과 짝을 깨지 않음)
+  messages = trimHistory(messages);
   // 허용하는 블록: 글·도구 호출/결과, 그리고 사용자가 올린 코드 악보(사진 JPEG/PNG/WebP, PDF — base64 만)
   const blocks = messages.flatMap((m) => m.content as unknown as { type: string; source?: { type?: string; media_type?: string } }[]);
   const mediaOk = blocks.every((b) =>
@@ -334,7 +333,7 @@ export async function POST(req: Request) {
   if (!mediaOk) return NextResponse.json({ error: "잘못된 요청입니다." }, { status: 400 });
   const media = blocks.filter((b) => b.type === "image" || b.type === "document").length;
   const size = JSON.stringify(messages).length;
-  if (media > 8 || size > (media ? 4_000_000 : 60_000)) {
+  if (media > 8 || size > (media ? 4_000_000 : 200_000)) {
     return NextResponse.json({ error: media ? "첨부한 코드 악보가 너무 큽니다. 사진 장수를 줄여 주세요." : "메시지가 너무 깁니다." }, { status: 413 });
   }
 
@@ -345,20 +344,23 @@ export async function POST(req: Request) {
       // 코드 악보를 읽을 때는 꼼꼼히(코드 수백 개가 될 수 있음)
       max_tokens: media ? 8192 : 2048,
       output_config: { effort: media ? "medium" : "low" },
-      betas: ["server-side-fallback-2026-07-01"],
+      // 이전 턴의 생각(thinking) 블록은 그때의 대화 앞부분에 묶여 있다. 안내문을 고쳐 배포했거나 앞부분을 덜어 냈으면
+      // 맞지 않는 블록은 오류 대신 버린다 (대화가 "이어가지 못했습니다"로 끊기던 원인)
+      betas: ["server-side-fallback-2026-07-01", "thinking-binding-controls-2026-08-01"],
       fallbacks: "default",
+      thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } },
       cache_control: { type: "ephemeral" },
-      system: viewing
+      system: SYSTEM,   // 늘 같게 (지금 보이는 곡은 아래 대화 끝의 system 메시지로)
+      tools: TOOLS,
+      messages: viewing
         ? [
-            { type: "text", text: SYSTEM },
+            ...messages,
             {
-              type: "text",
-              text: `지금 오른쪽 패널에 보이는 곡: "${viewing.title}" (작업 번호 ${viewing.jobId}, ${viewing.description}${viewing.level ? ` · ${viewing.level}` : ""}, 상태 ${viewing.status === "done" ? "완료" : viewing.status === "error" ? "실패" : "변환 중"}). 수정·다시 편곡 요청은 이 곡이 대상입니다.`,
+              role: "system",
+              content: `지금 오른쪽 패널에 보이는 곡: "${viewing.title}" (작업 번호 ${viewing.jobId}, ${viewing.description}${viewing.level ? ` · ${viewing.level}` : ""}, 상태 ${viewing.status === "done" ? "완료" : viewing.status === "error" ? "실패" : "변환 중"}). 수정·다시 편곡 요청은 이 곡이 대상입니다.`,
             },
           ]
-        : SYSTEM,
-      tools: TOOLS,
-      messages,
+        : messages,
     });
     if (res.stop_reason === "refusal") {
       return NextResponse.json({
@@ -381,4 +383,22 @@ export async function POST(req: Request) {
     }
     throw e;
   }
+}
+
+/** 대화가 MAX_CHAT_MESSAGES 개 또는 글자 수 한도를 넘으면 앞에서부터 덜어 낸다. 남는 대화는 사용자가 글을 쓴 턴
+ * (도구 결과가 아닌 user 메시지)에서 시작한다. 첨부 사진·PDF 가 많은 앞부분도 이렇게 빠진다. */
+function trimHistory(msgs: ApiMessage[]): ApiMessage[] {
+  const size = (m: ApiMessage[]) => JSON.stringify(m).length;
+  const media = (m: ApiMessage[]) =>
+    m.flatMap((x) => x.content as unknown as { type: string }[]).filter((b) => b.type === "image" || b.type === "document").length;
+  const userTurn = (m: ApiMessage) =>
+    m.role === "user" && !(m.content as unknown as { type: string }[]).some((b) => b.type === "tool_result");
+  let out = msgs;
+  while (out.length > 2 && (out.length > MAX_CHAT_MESSAGES || media(out) > 8 || size(out) > (media(out) ? 4_000_000 : 200_000))) {
+    let i = 1;
+    while (i < out.length && !userTurn(out[i])) i++;
+    if (i >= out.length) break;
+    out = out.slice(i);
+  }
+  return out;
 }
