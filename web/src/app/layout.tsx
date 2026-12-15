@@ -10,7 +10,7 @@ const notoSansKr = Noto_Sans_KR({
   display: "swap",
 });
 
-const title = `${site.name} — 음원 악보 변환, 기타 채보·3중주 편곡`;
+const title = `${site.name} — 음원 악보 변환, 원하는 악기로 편곡`;
 
 export const metadata: Metadata = {
   metadataBase: new URL(site.url),
@@ -48,8 +48,8 @@ const jsonLd = {
   inLanguage: "ko",
   offers: { "@type": "Offer", price: "0", priceCurrency: "KRW" },
   featureList: [
-    "음원·동영상 → 보컬·기타·베이스·드럼 총보 채보",
-    "기타 2·3·4중주 자동 편곡 (원곡 충실 / 쉬운 버전)",
+    "음원·동영상 → 들리는 악기 그대로 총보 채보 (보컬·피아노·기타·베이스·드럼, 가사 포함)",
+    "원하는 악기로 자동 편곡 — 피아노·현악·관악·기타 등 18가지 (원곡 충실 / 쉬운 버전)",
     "MusicXML·MIDI·PDF·TAB 내려받기",
   ],
 };

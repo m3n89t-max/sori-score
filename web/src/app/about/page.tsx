@@ -5,7 +5,7 @@ import { LINK_NOTICE, site } from "@/lib/site";
 export const metadata: Metadata = {
   title: "소개 · 사용법 · 자주 묻는 질문",
   description:
-    "소리악보 사용법 3단계, 지원 악기와 파일 형식, 자주 묻는 질문. 음원을 올리면 총보로 채보하고 기타 2·3·4중주로 편곡합니다.",
+    "소리악보 사용법 3단계, 지원 악기와 파일 형식, 자주 묻는 질문. 음원을 올리면 총보로 채보하고 원하는 악기로 편곡합니다.",
   alternates: { canonical: "/about" },
 };
 
@@ -24,11 +24,11 @@ const FAQ = [
   },
   {
     q: "채보 정확도는 어느 정도인가요?",
-    a: "기타 채보는 두 모델(Guitab·GAPS)의 결과를 비교해 쓰며, 악보가 있는 곡 기준 음 일치율 80% 이상을 목표로 합니다. 화음이 빽빽한 곡이나 왜곡이 심한 음원은 틀린 음이 섞일 수 있어 MuseScore 등에서 다듬어 쓰시길 권합니다.",
+    a: "악기를 나눈 뒤 악기마다 전용 모델로 음표를 받아 적습니다(기타는 Guitab, 보컬·베이스·피아노는 Basic Pitch, 가사는 Whisper). 화음이 빽빽한 곡이나 왜곡이 심한 음원은 틀린 음·틀린 가사가 섞일 수 있어, 오른쪽 악보를 보며 대화로 고치거나 MuseScore 등에서 다듬어 쓰시길 권합니다.",
   },
   {
     q: "총보와 편곡은 무엇이 다른가요?",
-    a: "총보는 보컬·기타·베이스·드럼을 한 악보에 그대로 채보한 것입니다. 편곡(2·3·4중주)은 보컬 멜로디를 기타 1에, 반주를 기타 2에, 베이스를 기타 3에, 4중주는 화음 선율을 추가해 배치합니다. '쉬운 버전'은 7프렛 안에서 연주되도록 운지를 정리합니다.",
+    a: "총보는 곡에서 들리는 악기(보컬·피아노·기타·베이스·드럼)를 자동으로 찾아 한 악보에 그대로 채보한 것이고, 노래면 가사도 붙습니다. 편곡은 그 재료(선율·코드·낮은 음)를 연주할 악기에 맞게 다시 나눠 쓴 것입니다 — 예: 피아노 독주, 바이올린 2중주, 플루트 선율 + 기타 반주, 색소폰 4중주. '쉬운 버전'은 박자를 단순하게 하고 반주를 코드로 다시 씁니다.",
   },
   {
     q: "어떤 형식으로 내려받을 수 있나요?",
@@ -61,8 +61,8 @@ export default function AboutPage() {
 
       <h1 className="text-3xl font-bold tracking-tight">{site.name}는 음원을 악보로 바꿔 주는 무료 웹사이트입니다</h1>
       <p className="mt-4 leading-relaxed text-muted">
-        귀로 따는 채보에 쓰던 시간을 줄이고, 독주곡을 합주용으로 빠르게 편곡하기 위해 만들었습니다. 클래식기타 연주자,
-        기타 앙상블 지도자, 합주곡 악보가 필요한 동호회를 위한 도구입니다.
+        귀로 따는 채보에 쓰던 시간을 줄이고, 좋아하는 곡을 내 악기·우리 합주단 편성으로 빠르게 편곡하기 위해 만들었습니다.
+        악보는 읽지만 편곡은 어려운 연주자, 교회·학교 반주자, 합주단 지도자를 위한 도구입니다.
       </p>
 
       <section className="mt-10">
@@ -70,7 +70,7 @@ export default function AboutPage() {
         <ol className="mt-4 space-y-4">
           {[
             ["음원·동영상 올리기", "mp3·wav·m4a·aac·ogg·flac 음원이나 mp4·mov·webm 동영상을 올립니다. 휴대폰 녹음도 됩니다. 동영상은 소리만 추출합니다."],
-            ["편성과 난이도 고르기", "총보 / 기타 2중주 / 3중주 / 4중주 중 하나, 그리고 원곡 충실 / 쉬운 버전을 고릅니다."],
+            ["연주할 악기 말하기", "\"피아노로\", \"바이올린 둘이서\"처럼 대화로 말하면 그 악기로 편곡합니다. 원곡 그대로 총보만 볼 수도 있고, 원곡 충실 / 쉬운 버전을 고릅니다."],
             ["악보 확인하고 내려받기", "악기 분리 → 음표 변환 → 악보 만들기 과정을 지켜본 뒤, 미리보기에서 파트별로 확인하고 MusicXML·MIDI·PDF·TAB 으로 내려받습니다."],
           ].map(([t, d], i) => (
             <li key={t} className="flex gap-4">
@@ -92,9 +92,9 @@ export default function AboutPage() {
           <div className="rounded-xl border border-line bg-paper p-4">
             <div className="text-sm font-medium">채보하는 악기</div>
             <ul className="mt-2 space-y-1 text-sm text-muted">
-              <li>기타 — 두 모델 합의, TAB·운지 보정</li>
-              <li>보컬(멜로디) — 잡음 제거, 옥타브 보정</li>
-              <li>베이스, 드럼(킥·스네어·하이햇)</li>
+              <li>들리는 악기를 자동으로 찾아 채보</li>
+              <li>보컬(멜로디·가사), 피아노(큰보표)</li>
+              <li>기타(TAB·운지 보정), 베이스, 드럼</li>
             </ul>
           </div>
           <div className="rounded-xl border border-line bg-paper p-4">
@@ -102,7 +102,7 @@ export default function AboutPage() {
             <ul className="mt-2 space-y-1 text-sm text-muted">
               <li>입력: mp3, wav, m4a, mp4, mov (10분·50MB 이하)</li>
               <li>출력: MusicXML, MIDI, PDF, TAB PDF, GP5</li>
-              <li>편곡: 기타 / 클래식기타 2·3·4중주</li>
+              <li>편곡: 피아노·현악·관악·기타 등 18가지 악기, 1~6파트</li>
             </ul>
           </div>
         </div>

@@ -4,8 +4,8 @@ export const site = {
   nameEn: "Sori Score",
   tagline: "음원을 올리면 악보가 됩니다",
   description:
-    "음원·동영상이나 악보 사진을 올리면 보컬·기타·베이스·드럼 총보로 채보하고, 대화로 기타 2·3·4중주·자유 편성으로 편곡해 MusicXML·MIDI·PDF·TAB으로 내려받는 웹사이트.",
-  keywords: ["음원 악보 변환", "기타 채보", "기타 3중주 편곡", "클래식기타 편곡", "자동 채보", "MusicXML", "TAB 악보"],
+    "음원·동영상이나 악보 사진을 올리면 들리는 악기 그대로 총보로 채보하고(노래는 가사 포함), 대화로 원하는 악기 편성(피아노·현악·관악·기타 등 18가지 악기)으로 편곡해 MusicXML·MIDI·PDF로 내려받는 웹사이트.",
+  keywords: ["음원 악보 변환", "자동 채보", "악보 편곡", "피아노 악보", "합주 편곡", "기타 채보", "MusicXML"],
   url: process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000",
   locale: "ko_KR",
 } as const;
