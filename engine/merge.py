@@ -62,6 +62,17 @@ def _prior(sheet: dict, sound: dict, scale: float) -> float | None:
     return float(np.median(ds))
 
 
+def _scales(sheet: dict, sound: dict) -> tuple:
+    """찾아볼 배율. 영상 악보는 마디 길이를 화면에서 재어 빠르기를 알므로(sheet.times) 소리 빠르기와의 비에 가장 가까운
+    하나만 — 되풀이 진행이 많은 곡은 다른 배율 자리가 우연히 더 닮아 보인다('미운사랑' 소리 140 / 악보 76 → 2배)."""
+    if not (sheet.get("sheet") or {}).get("times"):
+        return (1.0, 2.0, 0.5)
+    r = float(sound["grid"].get("tempo") or 0) / max(1.0, float(sheet["grid"].get("tempo") or 0))
+    if r <= 0:
+        return (1.0, 2.0, 0.5)
+    return (min((1.0, 2.0, 0.5), key=lambda k: abs(np.log(r / k))),)
+
+
 def align(sheet: dict, sound: dict) -> dict:
     """악보 틱 t → 소리 틱 t * scale + offset. {"scale", "offset"(틱), "score"(0~1), "overlap"(악보 박 비율)}."""
     se, ae = _pitched(sheet), _pitched(sound)
@@ -71,7 +82,7 @@ def align(sheet: dict, sound: dict) -> dict:
     A = beat_chroma(ae, na)
     a_on = np.linalg.norm(A, axis=1) > 0
     cands = []
-    for scale in (1.0, 2.0, 0.5):
+    for scale in _scales(sheet, sound):
         ns = int(_n_beats(se) * scale) + 1
         S = beat_chroma(se, ns, scale)
         s_on = np.linalg.norm(S, axis=1) > 0
@@ -112,6 +123,7 @@ def _move(events, scale: float, offset, end: int):
 
 WARP_WIN = 4.0            # 악보 줄이 화면에 나온 시각 ±이 초 안의 소리 박하고만 짝짓는다
 WARP_BAND = 8             # 화면 시각이 없으면: 곡 전체 자리 ±이 박
+WARP_SKIP = 0.5           # 소리가 시작되기 전 악보 박 하나를 건너뛰는 값 (잘 맞는 박은 0.1~0.3)
 WARP_STEP = 0.25          # 박을 건너뛰거나 두 번 쓰는 값 (빠르기가 바뀐 곳에서만)
 
 
@@ -155,6 +167,7 @@ def warp(sheet: dict, sound: dict, scale: float, offset: int):
     cost[~allow] = np.inf
     D = np.full((ns + 1, na + 1), np.inf)
     D[0, :] = 0.0                              # 소리 앞부분(전주 등)은 건너뛸 수 있다
+    D[:, 0] = np.arange(ns + 1) * WARP_SKIP     # 악보 앞부분도: 영상 소리가 곡 중간부터일 때 ('미운사랑' 3마디부터)
     step = np.zeros((ns + 1, na + 1), np.int8)
     for b in range(1, ns + 1):
         row = cost[b - 1]
@@ -186,6 +199,8 @@ def warp(sheet: dict, sound: dict, scale: float, offset: int):
         by.setdefault(y, []).append(x)
     xs = np.array(sorted(by), float) * TPB                       # 소리 틱
     ys = np.array([np.mean(by[y]) for y in sorted(by)]) * TPB / scale   # 악보 틱
+    if times:
+        xs, ys = _line_fit(pairs, times, scale, xs, ys)
     ys = np.maximum.accumulate(ys)
     if len(xs) < 2:
         return None, 0.0
@@ -201,8 +216,53 @@ def warp(sheet: dict, sound: dict, scale: float, offset: int):
     return to_sheet, round(float(np.mean(sims)) if sims else 0.0, 3)
 
 
+def _line_fit(pairs, times, scale: float, xs, ys):
+    """악보 줄마다 짝지은 박들에 곧은 선(한 줄 안은 빠르기가 거의 같다)을 맞춰 그 줄의 짝을 바꾼다.
+    박마다 짝짓기는 같은 코드가 이어지는 곳에서 한 마디를 늘이거나 줄이곤 한다('미운사랑' 12마디를 두 마디로 →
+    뒤 코드가 한 마디씩 밀림). 벗어난 짝은 빼고 다시 맞추고, 선이 이상한 줄(빠르기 반·두 배)은 짝짓기 그대로.
+    xs, ys: 박마다 짝짓기의 (소리 틱, 악보 틱). 돌려주는 것도 같은 꼴."""
+    P = np.array(pairs, float)                     # (악보 박(배율 적용), 소리 박)
+    pts = []
+
+    def robust(q):
+        keep = np.ones(len(q), bool)
+        a, c = np.polyfit(q[:, 0], q[:, 1], 1)
+        for _ in range(4):
+            res = np.abs(q[:, 1] - (a * q[:, 0] + c))
+            new = res <= max(1.5, float(np.median(res[keep])) * 2.5)
+            if new.sum() < 4 or (new == keep).all():
+                break
+            keep = new
+            a, c = np.polyfit(q[keep, 0], q[keep, 1], 1)
+        return a, c
+    for t0, t1, _, _ in times:
+        b0, b1 = t0 * scale / TPB, t1 * scale / TPB
+        q = P[(P[:, 0] >= b0) & (P[:, 0] < b1)]
+        line = None
+        if len(q) >= 4:
+            a, c = robust(q)
+            if 0.6 <= a <= 1.6:
+                line = (a, c)
+
+        if line is None:
+            inside = (ys >= t0) & (ys < t1)
+            pts += list(zip(xs[inside], ys[inside]))
+        else:
+            a, c = line
+            pts += [((a * b0 + c) * TPB, float(t0)), ((a * b1 + c) * TPB - 1, float(t1) - 1)]
+    pts.sort()
+    out_x, out_y = [], []
+    for x, y in pts:                               # 앞뒤가 뒤집힌 점(줄 경계에서 겹침)은 버린다
+        if out_x and (x <= out_x[-1] or y < out_y[-1]):
+            continue
+        out_x.append(x)
+        out_y.append(y)
+    return np.array(out_x), np.array(out_y)
+
+
 MIN_SCORE = 0.45          # 정렬 점수(박 성분 코사인 평균)가 이보다 낮으면 합치지 않는다 ('겨울' MR 0.58, 독주 0.86~0.97)
 MIN_MARGIN = 0.06         # 2박 넘게 떨어진 다음 후보보다 이만큼 높아야 (되풀이되는 곡은 20마디 뒤도 꽤 맞는다: '겨울' 0.45)
+MIN_WARP = 0.55           # 영상 악보: 박마다 짝지은 닮음 평균이 이 이상이면 합친다 ('미운사랑' 0.59, '뉴에이지' 0.78)
 MIN_PART = 16             # 소리 쪽 파트가 이만큼 음이 있어야 옮긴다
 
 
@@ -216,14 +276,17 @@ def merge(sheet: dict, sound: dict) -> dict:
     R.fix_tempo(sound)
     al = align(sheet, sound)
     info = {"ok": False, **al}
-    if al["score"] < MIN_SCORE or al.get("margin", 1.0) < MIN_MARGIN:
-        info["reason"] = f"악보와 소리의 박을 맞추지 못함 (점수 {al['score']}, 차이 {al.get('margin')})"
-        sheet["merged"] = info
-        return sheet
     scale = al["scale"]
     to_sheet, wsim = warp(sheet, sound, scale, al["offset"])        # 박마다 짝짓기 (루바토·되풀이)
     info["warp_score"] = wsim
-    offset = to_sheet if to_sheet is not None and wsim >= al["score"] - 0.02 else al["offset"]
+    timed = bool((sheet.get("sheet") or {}).get("times")) and to_sheet is not None
+    if timed and wsim >= MIN_WARP:
+        pass                                     # 화면 시각으로 묶은 짝짓기가 맞으면 곡 전체 한 자리의 차이는 안 따짐
+    elif al["score"] < MIN_SCORE or al.get("margin", 1.0) < MIN_MARGIN:
+        info["reason"] = f"악보와 소리의 박을 맞추지 못함 (점수 {al['score']}, 차이 {al.get('margin')}, 박 짝 {wsim})"
+        sheet["merged"] = info
+        return sheet
+    offset = to_sheet if to_sheet is not None and (timed or wsim >= al["score"] - 0.02) else al["offset"]
     end = max((t + l for t, l, _ in _pitched(sheet)), default=0)
     end = (end // TPB + 1) * TPB
     added = []

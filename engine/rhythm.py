@@ -346,6 +346,8 @@ def bar_offset(an: dict) -> int:
     """마디 1 이 틱 0 에 오도록 모든 편곡에 똑같이 더하는 값 (온마디 단위). 채보 결과와 코드만 보고 정하므로
     편성이 달라도 마디 번호가 같다 — 대화로 "12마디"를 고칠 때 그 번호가 모든 악보에서 같은 자리다."""
     import analysis as A
+    if an.get("origin") == "sheet":              # 악보에서 옮긴 곡: 적힌 마디 번호 그대로 (앞의 빈 마디도 1마디부터)
+        return 0
     measure = an["grid"]["num_beats"] * TPB
     firsts = [t for t, _, _ in an["melody"] + an["guitar"]["easy"] + an["guitar"]["faithful"] + an["bass"] + an["drums"]
               + an.get("piano", [])]
