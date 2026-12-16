@@ -390,6 +390,9 @@ def build_sheet(sheet: dict, name: str, sources=None) -> dict:
             right = {(t, p) for t, _, ps in sheet["parts"][0]["events"] for p in ps}
             hands = sorted({(t, p) for t, _, ps in sheet["parts"][1]["events"] for p in ps} - right)
         r = {"melody": [], "guitar": [], "bass": [], "drums": [], "roles": {"피아노": "piano"}}
+    elif sheet.get("tab"):                         # TAB 악보(영상): 기타 한 대가 친 그대로
+        r = {"melody": [], "guitar": _merge([e for p in sheet["parts"] for e in p["events"]]), "bass": [], "drums": [],
+             "roles": {p["name"]: "guitar" for p in sheet["parts"]}}
     else:
         r = assign_roles(sheet["parts"])
     num_beats, tempo = max(1, sheet["num_beats"]), max(30, min(300, sheet["tempo"]))

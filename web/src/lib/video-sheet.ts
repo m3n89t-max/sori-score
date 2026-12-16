@@ -12,7 +12,7 @@ const NEED = 3; // 이만큼 보이면 악보 영상
 const MAX_W = 1280;
 const LIMIT_MS = 8000; // 오래 걸리면 포기하고 소리 채보로 (안내만 빠진다)
 
-/** 밝기(0~255) 그림에서 간격이 고른 가는 가로줄 다섯 개(오선)를 찾는다. 여섯 줄(TAB)만 있으면 false */
+/** 밝기(0~255) 그림에서 간격이 고른 가는 가로줄 다섯 개(오선) 또는 여섯 개(기타 TAB)를 찾는다 */
 export function hasStaff(g: Uint8ClampedArray | Uint8Array, w: number, h: number): boolean {
   const d = Math.max(2, Math.round(w / 640));
   const rows: number[] = [];
@@ -36,7 +36,7 @@ export function hasStaff(g: Uint8ClampedArray | Uint8Array, w: number, h: number
     const space = rows[i + 1] - rows[i];
     let j = i + 1;
     while (j + 1 < rows.length && Math.abs(rows[j + 1] - rows[j] - space) <= Math.max(1.3, 0.12 * space)) j++;
-    if (j - i === 4 && space >= 4) return true;
+    if ((j - i === 4 || j - i === 5) && space >= 4) return true; // TAB 만 있는 영상도 서버가 읽는다 (engine/tab_read.py)
     i = Math.max(j, i + 1);
   }
   return false;

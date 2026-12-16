@@ -273,14 +273,16 @@ def _limits(systems: list[list[Staff]], i: int, h: int) -> tuple[float, float]:
     return above, below
 
 
-def follow(video: str | Path, fps: float = FPS) -> list[Strip]:
+def follow(video: str | Path, fps: float = FPS, tab: bool = False) -> list[Strip]:
+    """화면의 악보 줄을 시간을 따라 추적. tab=True 면 오선 대신 TAB(6줄) 보표만."""
+    want = 6 if tab else 5
     active: list[Strip] = []
     done: list[Strip] = []
     for t, rgb in frames(video, fps):
         systems = find_systems(rgb)
         used: set[int] = set()
         for i, sysm in enumerate(systems):
-            if any(s.lines != 5 for s in sysm):
+            if any(s.lines != want for s in sysm):
                 continue
             above, below = _limits(systems, i, rgb.shape[0])
             sig = _signature(rgb, sysm)
@@ -315,7 +317,7 @@ def follow(video: str | Path, fps: float = FPS) -> list[Strip]:
 
 
 # ---------- clean pictures -----------------------------------------------------------------------------------------
-def clean(strip: Strip):
+def clean(strip: Strip, out_space: float = OUT_SPACE):
     """Median over the frames -> black print on white, staff spacing OUT_SPACE."""
     from PIL import Image
     least = min(c for c, _ in strip.obs)
@@ -338,7 +340,7 @@ def clean(strip: Strip):
     ink[back] = np.clip((paper - lum[back]) / (0.75 * paper), 0, 1)
     ink[~on_staff] = np.where(ink[~on_staff] < 0.3, 0, ink[~on_staff])     # 지운 글자의 흐린 테두리
     im = Image.fromarray((255 - 255 * ink).astype(np.uint8))
-    k = OUT_SPACE / strip.space
+    k = out_space / strip.space
     im = im.resize((max(1, round(w * k)), max(1, round(h * k))), Image.LANCZOS)
     page = Image.new("L", (im.width + 160, im.height + 120), 255)
     page.paste(im, (80, 60))
@@ -391,13 +393,14 @@ def erase_digits(image: Path, out: Path) -> int:
     return n
 
 
-def extract(video: str | Path, out_dir: str | Path, fps: float = FPS) -> list[Strip]:
+def extract(video: str | Path, out_dir: str | Path, fps: float = FPS, tab: bool = False) -> list[Strip]:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    strips = follow(video, fps)
+    strips = follow(video, fps, tab)
     for i, s in enumerate(strips):
         s.image = out / f"s{i:03d}.png"
-        clean(s).save(s.image, dpi=(300, 300))
+        # TAB 은 직접 읽으므로(tab_read) 줄이지 않는다: 작은 숫자가 뭉개지면 5·6, 0·1 을 헷갈린다
+        clean(s, max(OUT_SPACE, s.space) if tab else OUT_SPACE).save(s.image, dpi=(300, 300))
         s.obs = []
     return strips
 
@@ -601,12 +604,65 @@ def join(strips: list[Strip], files: list[Path | None]) -> dict:
                      "mixed_meter": len(bars_by_len) > 1, "times": times}}
 
 
+def tab_join(strips: list[Strip]) -> dict:
+    """TAB 줄 그림들 → sheet_import.build_sheet 가 받는 dict (tab_read 로 읽음). 4/4 로 본다.
+    박자 꼬리로 길이 합이 마디와 안 맞은 마디는 x 위치로 놓고 check_bars 에 넣는다."""
+    import sheet_import as SI
+    import tab_read
+    TPB = 960
+    beats = 4.0
+    read = tab_read.read_files([s.image for s in strips], beats)
+    events: list = []
+    check: list[int] = []
+    times: list[list[float]] = []
+    measure = int(beats * TPB)
+    filled: set[int] = set()
+    bar_no = 0
+    from collections import Counter
+    prev_t1 = None
+    for s, bars in zip(strips, read):
+        first = None
+        # 줄의 첫 마디 번호: 읽힌 마디 번호들(번호 - 줄 안 순서)의 다수결. 앞 줄과 겹치거나 조금 건너뛸 수 있다
+        votes = Counter(num - i for i, (num, _) in enumerate(bars or []) if num and num - i > bar_no - 8)
+        start = votes.most_common(1)[0][0] if votes else bar_no + 1
+        if start <= bar_no and prev_t1 is not None and s.t0 > prev_t1 and votes.most_common(1)[0][1] < 2:
+            start = bar_no + 1                       # 화면에 겹쳐 보이지 않았는데 앞 마디로 돌아감 = 번호를 잘못 읽음
+        prev_t1 = s.t1
+        for i, (num, notes) in enumerate(bars or []):
+            bar_no = start + i
+            first = bar_no if first is None else first
+            if bar_no in filled:                 # 같은 줄이 다시 보였다
+                continue
+            filled.add(bar_no)
+            tick = (bar_no - 1) * measure
+            if sum(ln for _, ln, _ in notes) and abs(sum(ln for _, ln, _ in notes) - beats) > 1e-6:
+                check.append(bar_no)
+            for p, ln, ps in notes:
+                events.append((tick + int(round(p * TPB)), max(TPB // 8, int(round(ln * TPB))), ps))
+        if first is not None:
+            times.append([(first - 1) * measure, bar_no * measure, float(s.t0), float(s.t1)])
+    tick = bar_no * measure
+    check = sorted(set(check))
+    if not events:
+        raise RuntimeError("영상 속 TAB 을 읽지 못했습니다")
+    secs = max(s.t1 for s in strips) - min(s.t0 for s in strips) + 1.0 / FPS
+    bpm = tick / TPB / max(5.0, secs) * 60
+    return {"parts": [{"name": "기타", "events": SI._merge(events), "percussion": False}], "chords": [],
+            "num_beats": int(beats), "tempo": int(round(bpm)), "key": None, "piano": False, "tab": True,
+            "written_tempo": True,
+            "info": {"video": True, "tab": True, "systems": len(strips), "unread_systems": sum(not b for b in read),
+                     "bars": bar_no, "check_bars": check, "mixed_meter": False, "times": times}}
+
+
 def read(video: str | Path, work: str | Path) -> dict:
     """Score video -> sheet dict. Raises RuntimeError when there is no readable score on screen."""
     import sheet_import as SI
     work = Path(work)
     strips = extract(video, work / "strips")
     if not strips:
+        tabs = extract(video, work / "tab_strips", tab=True)      # 오선 없이 TAB 만 있는 기타 악보 영상
+        if tabs:
+            return tab_join(tabs)
         raise RuntimeError("영상에서 악보를 찾지 못했습니다")
     plain = work / "omr_in"                   # 손가락 번호를 지운 사본으로 읽는다 (8va 선 찾기는 원래 그림으로)
     plain.mkdir(parents=True, exist_ok=True)
