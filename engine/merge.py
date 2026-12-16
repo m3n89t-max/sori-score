@@ -313,11 +313,16 @@ def merge(sheet: dict, sound: dict) -> dict:
     if not (sheet.get("sheet") or {}).get("chord_symbols") and not full_harmony and sound.get("chords"):
         # 멜로디·반주 악보에 코드 이름이 없으면 소리에서 뽑은 코드 ('겨울' 정답 대비: 소리 86%, 악보 음으로 짐작 38%)
         to = offset if callable(offset) else (lambda t: (t - offset) / scale)
+        half = int(sheet["grid"]["num_beats"]) * TPB // 2
+
+        def snap(x: float) -> int:               # 코드는 마디·반마디에서 바뀐다: 1박 안이면 그 자리로
+            near = round(x / half) * half
+            return int(near) if abs(x - near) <= TPB else int(round(x / 240)) * 240
         moved = []
         for c in sound["chords"]:
             t, l = c[0], c[1]
-            ts = int(round(float(to(t)) / 240)) * 240
-            te = int(round(float(to(t + l)) / 240)) * 240
+            ts = snap(float(to(t)))
+            te = snap(float(to(t + l)))
             ts, te = max(0, ts), min(end, te)
             if moved and ts < moved[-1][0] + moved[-1][1]:
                 ts = moved[-1][0] + moved[-1][1]
