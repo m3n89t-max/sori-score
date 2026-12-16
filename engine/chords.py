@@ -392,12 +392,41 @@ def for_grid(stems, grid, tpb: int) -> tuple[list[Segment], Key]:
     return extract(stems, grid.beats, grid.origin, tpb, ticks_of=grid.ticks, beats_per_bar=grid.num_beats)
 
 
-def respell(score, key: Key) -> None:
-    """음 이름을 조에 맞춘다: 조 안의 음은 그 조의 이름으로 (내림가장조의 61 은 C# 이 아니라 Db). 높이는 그대로."""
-    names = {p.pitchClass: p.name for p in key.m21().pitches}
+# 조 밖 음(반음계 음)의 관례 이름: 장조 으뜸음에서 #1 ♭3 #4 #5 ♭7 (G장조: G# Bb C# D# F, 단조는 나란한조 기준 —
+# E단조의 이끎음 D# 이 Eb 로 적히던 것). 코드 음이면 그 코드의 이름이 먼저 (B7 의 D#, D7 의 F#).
+CHROMATIC = {1: "A1", 3: "m3", 6: "A4", 8: "A5", 10: "m7"}
+
+
+def _chord_names(seg: "Segment", flats: bool) -> dict[int, str]:
+    from music21 import harmony
+    try:
+        cs = harmony.ChordSymbol(_m21_figure(seg.label(flats)))
+        return {p.pitchClass: p.name for p in cs.pitches}
+    except Exception:  # noqa: BLE001 — 이름을 못 읽는 코드는 건너뜀
+        return {}
+
+
+def respell(score, key: Key, segs: list["Segment"] | None = None, tpb: int = 960) -> None:
+    """음 이름을 조에 맞춘다: 조 안의 음은 그 조의 이름으로 (내림가장조의 61 은 C# 이 아니라 Db). 높이는 그대로.
+    조 밖 음은 그 자리 코드의 이름(segs 가 있으면), 아니면 CHROMATIC 관례."""
+    from music21 import interval, pitch as m21pitch
+    k = key.m21()
+    names = {p.pitchClass: p.name for p in k.pitches}
+    major = k if key.mode == "major" else k.relative
+    tonic = m21pitch.Pitch(major.tonic.name)
+    for deg, iv in CHROMATIC.items():
+        pc = (tonic.pitchClass + deg) % 12
+        names.setdefault(pc, tonic.transpose(interval.Interval(iv)).name)
+    cache: dict[int, dict[int, str]] = {}
     for n in score.recurse().notes:
+        chord_names = {}
+        if segs:
+            seg = at(segs, int(round(float(n.getOffsetInHierarchy(score)) * tpb)))
+            if seg is not None and seg.root >= 0:
+                chord_names = cache.setdefault(id(seg), _chord_names(seg, key.flats))
         for p in getattr(n, "pitches", ()):
-            want = names.get(p.pitchClass)
+            pc = p.pitchClass
+            want = names.get(pc) if pc in key.scale else chord_names.get(pc) or names.get(pc)
             if want and want != p.name:
                 midi = p.midi
                 p.name = want

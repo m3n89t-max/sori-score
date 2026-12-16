@@ -23,7 +23,8 @@
   - `orchestrate.py` 자유 편성 (2-3): 역할(melody/harmony/accomp/bass) × 악기 18종, `--parts` JSON
   - `score.py` 총보 생성 (곡에 있는 파트만: 보컬·기타·베이스·드럼 → MusicXML·MIDI, 정리된 기타 파트의 TAB GP5)
   - `ensemble.py` 기타/클래식기타 2·3·4중주 편곡 (`--parts`, `--instrument`, `--level`)
-  - `bench.py` 정답 묶음 자동 채점: `sample/bench/<곡>/`(meta.json 정답 = 영상 악보에서 옮긴 코드·멜로디·피아노 음, audio, stems, analysis.json — 커밋 금지). `python engine/bench.py`(빠른, ~30초: 지금 chords.py 로 코드 다시 뽑기 + 편곡 오류 검사) / `--full`(Modal 에서 처음부터 채보) / `--song` / `-v`(틀린 코드). 결과는 `sample/bench/history.jsonl`, 지난번보다 2점 넘게 떨어지면 ▼·경고·종료 코드 1. **엔진을 고친 뒤 배포 전에 돌릴 것.** 새 곡 추가: 폴더 + meta.json
+  - 피아노 표기: `rhythm.piano_events` 는 손(PIANO_SPLIT=60)마다 따로 박자 정리, `score.add_ottava` 덧줄 많은 2박 넘는 구간에 8va(음은 실음, transposing=False), `chords.respell(score, key, segs, TPB)` 조 밖 음은 코드 음 이름 → CHROMATIC(#1 ♭3 #4 #5 ♭7)
+  - `bench.py` 정답 묶음 자동 채점: `sample/bench/<곡>/`(meta.json 정답 = 영상 악보에서 옮긴 코드·멜로디·피아노 음·박 위치, audio, stems, analysis.json — 커밋 금지). `python engine/bench.py`(빠른, ~30초: 지금 chords.py 로 코드 다시 뽑기 + 편곡 오류 검사) / `--full`(Modal 에서 처음부터 채보) / `--song` / `-v`(틀린 코드). 결과는 `sample/bench/history.jsonl`, 지난번보다 2점 넘게 떨어지면 ▼·경고·종료 코드 1. **엔진을 고친 뒤 배포 전에 돌릴 것.** 새 곡 추가: 폴더 + meta.json
   - `playability.py` 연주 난이도 점검, `compare_models.py` 채보 모델 비교, `run_yourmt3.py`
   - `pipeline.py` 한 곡 처리 전체(ffmpeg→Demucs→Guitab→운지→악보→PDF; `--sources guitar`면 분리 생략), `modal_app.py` Modal 배포 정의
   - 악기 자동 감지: sources 를 비우면 Demucs 뒤 `stem_levels`(0.5초 칸별 에너지 비율) → `detect_sources`(ACTIVE_SHARE·PRESENT_FRACTION)로 들리는 악기(보컬·기타·베이스·드럼·피아노)만 채보. 기타가 없으면 Guitab 을 건너뛰고 박자는 원음 전체에서(`make_grid(..., guitar=False)`). 피아노는 Basic Pitch 다성(`score.poly_events`) → 총보 큰보표, 편집 역할 이름 `piano`. 결과 summary 의 `stem_levels` 로 판정 근거 확인

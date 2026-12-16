@@ -299,6 +299,51 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
     return part
 
 
+OTTAVA_HIGH = 86   # D6 (덧줄 3개)부터 "높은 음"
+OTTAVA_KEEP = 74   # 8va 안에 함께 넣을 수 있는 가장 낮은 음 (한 옥타브 내려 적어도 보표 안·바로 아래)
+OTTAVA_MIN = 4     # 높은 음이 이만큼 이어지고
+OTTAVA_SPAN = 2.0  # 2박 넘게 이어질 때만 (짧게 끊긴 8va 여러 개는 덧줄보다 읽기 어렵다)
+
+
+def add_ottava(score) -> int:
+    """높은음자리표 보표에서 덧줄이 많은 구간에 8va 를 단다 (손으로 쓴 악보처럼; '비밀' 25~26마디 원본 악보도 8va).
+    시간 순서로 본다: 그 순간 시작하는 음이 (모든 성부에서) 모두 OTTAVA_KEEP 이상인 칸이 이어지는 구간 중
+    OTTAVA_HIGH 이상 음이 OTTAVA_MIN 칸 넘게 있는 곳에 8va 하나. 음 높이는 실음 그대로, 표시만 한 옥타브 내림
+    (MusicXML octave-shift). 넣은 구간 수를 돌려준다."""
+    from music21 import clef as m21clef, spanner
+    count = 0
+    for part in score.parts:
+        clefs = list(part.recurse().getElementsByClass(m21clef.Clef))
+        if not clefs or type(clefs[0]) is not m21clef.TrebleClef:
+            continue
+        slots: dict[float, list] = {}
+        for n in part.recurse().notes:
+            slots.setdefault(float(n.getOffsetInHierarchy(part)), []).append(n)
+        times = sorted(slots)
+        ok = [all(min(p.midi for p in n.pitches) >= OTTAVA_KEEP for n in slots[t]) for t in times]
+        high = [any(max(p.midi for p in n.pitches) >= OTTAVA_HIGH for n in slots[t]) for t in times]
+        i = 0
+        while i < len(times):
+            if not ok[i]:
+                i += 1
+                continue
+            j = i
+            while j + 1 < len(times) and ok[j + 1]:
+                j += 1
+            span = (times[j] - times[i]) if j > i else 0.0
+            if sum(high[i:j + 1]) >= OTTAVA_MIN and span >= OTTAVA_SPAN:
+                # 앞뒤의 높지 않은 칸은 빼고 높은 음 첫~끝 칸만 (보표 안 음까지 8va 로 덮지 않게)
+                a = next(k for k in range(i, j + 1) if high[k])
+                b = max(k for k in range(i, j + 1) if high[k])
+                notes = [n for t in times[a:b + 1] for n in slots[t]]
+                o = spanner.Ottava(notes, type="8va")
+                o.transposing = False      # 음표는 실음, 표시만 옮김
+                part.insert(0, o)
+                count += 1
+            i = j + 1
+    return count
+
+
 def build_score(an: dict, level: str, out, title="소리악보", edits: list[dict] | None = None) -> dict:
     """Write <out>.musicxml, <out>.mid and <out>_tab.gp5 (full score) from analysis.json data.
 
@@ -387,8 +432,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         parts.append(build_part(v_name, v_inst, voc, clef.TrebleClef(), ts, end, ks=ks, lyrics=lyr))
     groups = []
     if pno:   # 큰보표: 가운데 도(60)부터 오른손
-        rh = [(t, l, [p for p in ps if p >= 60]) for t, l, ps in pno]
-        lh = [(t, l, [p for p in ps if p < 60]) for t, l, ps in pno]
+        rh = [(t, l, [p for p in ps if p >= R.PIANO_SPLIT]) for t, l, ps in pno]
+        lh = [(t, l, [p for p in ps if p < R.PIANO_SPLIT]) for t, l, ps in pno]
         ensemble = bool(an.get("lead")) and an.get("lead") != "melody"
         p_name = "합주" if ensemble else "피아노"
         ps_r = build_part(p_name, instrument.Piano(), [e for e in rh if e[2]], clef.TrebleClef(), ts, end, ks=ks,
@@ -411,9 +456,10 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         score.insert(0, g)
     if len(parts) > 1 and not groups:
         score.insert(0, layout.StaffGroup(parts, symbol="bracket"))
-    ch.respell(score, ckey)
+    ch.respell(score, ckey, segs, TPB)
     score = score.makeNotation()
     drop_empty_voices(score)
+    add_ottava(score)
     balance.write_midi(score, out.with_suffix(".mid"))      # 3-7: 코드 이름을 넣기 전에 (넣은 뒤면 화음으로 울린다)
     n_symbols = ch.add_symbols(score.parts[0], segs, ckey, TPB, end)   # after bars exist: into each bar
     for p in score.parts:

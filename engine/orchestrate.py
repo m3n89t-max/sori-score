@@ -370,7 +370,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     for p in score.parts:
         if not any(isinstance(c, clef.PercussionClef) for c in p.getElementsByClass(clef.Clef)):
             p.insert(0, m21key.KeySignature(ks.sharps))
-    ch.respell(score, key)
+    ch.respell(score, key, segs, TPB)
     score = score.makeNotation()
     out = Path(out)
     drop_empty_voices(score)

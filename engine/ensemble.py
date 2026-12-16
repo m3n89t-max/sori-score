@@ -163,7 +163,7 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     for p in m21parts:
         score.insert(0, p)
     score.insert(0, layout.StaffGroup(m21parts, symbol="bracket"))
-    ch.respell(score, ckey)
+    ch.respell(score, ckey, segs, TPB)
     score = score.makeNotation()
     import balance
     out = Path(out)

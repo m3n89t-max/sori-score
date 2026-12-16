@@ -375,13 +375,22 @@ def melody_line(an: dict, level: str) -> list[Event]:
     return top_line(A.events(an, "piano"), level)              # 기타도 보컬도 없는 곡: 피아노 윗성부
 
 
+PIANO_SPLIT = 60   # 큰보표: 가운데 도(60)부터 오른손 (score.py 와 같게)
+
+
 def piano_events(an: dict, level: str) -> list[Event]:
-    """피아노 파트(채보한 화음). 기타 스트럼과 같은 방법으로 박자를 정리하고, 쉬운 버전은 한 번에 4음까지."""
+    """피아노 파트(채보한 화음). 기타 스트럼과 같은 방법으로 박자를 정리하되 **손(보표)마다 따로**: 두 손을 한꺼번에
+    정리하면 왼손 음이 오른손의 다음 16분음표에서 잘려 '8분음표 + 쉼표'로 적혔다('비밀'·'썸머' 왼손).
+    쉬운 버전은 한 손에 한 번에 4음까지."""
     import analysis as A
-    ev = clean_strums(A.events(an, "piano"), level)
-    if level == "easy":
-        ev = [(t, l, ps if len(ps) <= 4 else [ps[0], *ps[-3:]]) for t, l, ps in ev]
-    return ev
+    raw = A.events(an, "piano")
+    out: list[Event] = []
+    for hand in (lambda p: p >= PIANO_SPLIT, lambda p: p < PIANO_SPLIT):
+        ev = clean_strums([(t, l, [p for p in ps if hand(p)]) for t, l, ps in raw if any(hand(p) for p in ps)], level)
+        if level == "easy":
+            ev = [(t, l, ps if len(ps) <= 4 else [ps[0], *ps[-3:]]) for t, l, ps in ev]
+        out += ev
+    return sorted(out, key=lambda e: (e[0], e[2][0]))
 
 
 def guitar_events(an: dict, level: str, segs) -> list[Event]:

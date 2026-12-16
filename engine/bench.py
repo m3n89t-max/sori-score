@@ -38,7 +38,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 NOTE = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 PCS = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
-DROP_WARN = 2.0   # 점(%) — 이보다 많이 떨어지면 경고
+DROP_WARN = 2.0
+PAGE_TOL = 0.75   # 초
+RHYTHM_TOL = 0.125   # 박 (32분음표)   # 점(%) — 이보다 많이 떨어지면 경고
 
 
 # ---------- 코드 ----------
@@ -144,19 +146,78 @@ def score_piano(ref: dict, an: dict) -> dict:
         b = tick / tpb + g["origin"]
         return float(np.interp(b, np.arange(len(beats)), beats, left=beats[0] + b * period))
 
-    got = [(t_of(t), q) for t, _, p in (an.get("piano") or []) for q in (p if isinstance(p, list) else [p])]
+    got = sorted((t_of(t), q) for t, _, p in (an.get("piano") or []) for q in (p if isinstance(p, list) else [p]))
     starts = ref["starts"]
-    h = r = e = 0
-    for i, page in enumerate(ref["pages"]):
-        if not page:
-            continue
-        R = Counter(page)
-        E = Counter(p for t, p in got if starts[i] <= t < starts[i + 1])
-        h += sum((R & E).values())
-        r += sum(R.values())
-        e += sum(E.values())
+    # 쪽이 바뀌는 순간 근처 음은 영상의 넘김 시점에 따라 앞·뒤 쪽 어느 쪽에도 들 수 있다: 경계 ±PAGE_TOL 초까지
+    # 같은 높이 음을 찾는다 (쪽 안 음을 먼저). 채보 음 하나는 한 번만 맞춘다.
+    used = [False] * len(got)
+    left = [(i, p) for i, page in enumerate(ref["pages"]) for p in page]
+    r, h = len(left), 0
+    for tol in (0.0, PAGE_TOL):          # 1차: 쪽 안에서만, 2차: 남은 음을 경계 근처에서
+        rest = []
+        for i, p in left:
+            lo, hi = starts[i] - tol, starts[i + 1] + tol
+            j = next((j for j, (t, q) in enumerate(got) if not used[j] and q == p and lo <= t < hi), None)
+            if j is None:
+                rest.append((i, p))
+            else:
+                used[j] = True
+                h += 1
+        left = rest
+    e = sum(1 for t, _ in got if starts[0] - PAGE_TOL <= t < starts[len(ref["pages"])] + PAGE_TOL)
     P, Rr = h / max(e, 1), h / max(r, 1)
-    return {"피아노": 100 * 2 * P * Rr / max(P + Rr, 1e-9)}
+    wrong = []
+    for i in range(len(ref["pages"])):
+        miss = sorted(p for k, p in left if k == i)
+        extra = sorted(q for (t, q), u in zip(got, used) if not u and starts[i] <= t < starts[i + 1])
+        if miss or extra:
+            wrong.append(f"\n    {i + 1}쪽 놓침 {miss} 더함 {extra}")
+    out = {"피아노": 100 * 2 * P * Rr / max(P + Rr, 1e-9), "_틀림": wrong}
+    if ref.get("onsets"):
+        out["피아노 박자"] = piano_rhythm(ref, an, t_of)
+    return out
+
+
+def piano_rhythm(ref: dict, an: dict, t_of) -> float:
+    """박자: 쪽마다 악보 음의 박 위치(쪽 첫 박 기준)와 채보 음의 박 위치가 ±RHYTHM_TOL 박 안이고 높이가 같은지.
+    쪽마다 한 번 위치를 맞춘다(박 추적이 박을 하나 더하거나 빼도 그 뒤 쪽이 모두 틀리지 않게). F1.
+    악보 인식이 박자를 망친 쪽(onsets 가 null)은 뺀다."""
+    tpb = an["tpb"]
+    scale = an.get("tempo_fix", 1.0) or 1.0          # 템포를 두 배로 고친 곡: 악보 4분음표 = 박 추적의 반 박
+    notes = [(t_of(t), t / tpb * scale, q) for t, _, p in (an.get("piano") or []) for q in (p if isinstance(p, list) else [p])]
+    starts, beats_in = ref["starts"], ref["page_beats"]
+    page_start = [sum(beats_in[:i]) for i in range(len(beats_in))]
+    # 전체 위치 맞춤: 쪽 경계 시각으로 첫 쪽의 박 위치를 어림
+    hit = r = e = 0
+    prev = None
+    for i, ons in enumerate(ref["onsets"]):
+        if ons is None:
+            continue
+        lo, hi = starts[i], starts[i + 1]
+        mine = [(b, q) for t, b, q in notes if lo - PAGE_TOL <= t < hi + PAGE_TOL]
+        want = [(page_start[i] + o, p) for o, p in ons]
+        if not mine or not want:
+            r += len(want)
+            continue
+        # 이 쪽의 위치 맞춤 후보: 쪽 안 채보 음의 첫 박을 악보 첫 박에 (4분의 1박 단위로 ±2박)
+        base = min(b for t, b, q in notes if lo <= t < hi) - want[0][0] if any(lo <= t < hi for t, _, _ in notes) else 0
+        cands = [base + k / 4 for k in range(-8, 9)] + ([prev + k / 4 for k in range(-4, 5)] if prev is not None else [])
+        best = (-1, 0.0)
+        for sh in cands:
+            used, h = set(), 0
+            for wb, wp in want:
+                j = next((j for j, (b, q) in enumerate(mine) if j not in used and q == wp and abs(b - sh - wb) <= RHYTHM_TOL), None)
+                if j is not None:
+                    used.add(j)
+                    h += 1
+            if h > best[0]:
+                best = (h, sh)
+        prev = best[1]
+        hit += best[0]
+        r += len(want)
+        e += sum(1 for t, b, q in notes if lo <= t < hi)
+    P, R = hit / max(e, 1), hit / max(r, 1)
+    return 100 * 2 * P * R / max(P + R, 1e-9)
 
 
 # ---------- 편곡이 되는지 ----------
@@ -263,7 +324,7 @@ def main() -> None:
             print(f"  편곡     {res['_편곡']}")
             drops.append(f"{meta['title']} 편곡 {res['_편곡']}")
         if a.v and res.get("_틀림"):
-            print("  틀린 코드:", " ".join(res["_틀림"]))
+            print("  틀린 곳:", " ".join(res["_틀림"]))
 
     if not a.song:
         rec = {"time": time.strftime("%Y-%m-%d %H:%M"), "rev": git_rev(), "mode": mode,
