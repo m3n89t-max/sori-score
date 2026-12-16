@@ -475,14 +475,10 @@ def read_file(path: str | Path, beats: float = 4.0):
 
 
 def read_files(paths: list, beats: float = 4.0) -> list:
-    """여러 줄 그림(한 영상)을 두 번 읽는다: 처음 읽은 확실한 글자로 이 영상의 글꼴을 배워 다시."""
+    """여러 줄 그림(한 영상)을 읽는다. 영상 글꼴을 배워 다시 읽는 방법(learn)은 쓰지 않는다: 서버 글꼴(DejaVu)로는
+    기둥 토막을 '1'·'3' 본보기로 배워 음이 두 배가 됐다('Canon Rock'). 5·6·0·1 은 구멍 수로 가른다."""
     from PIL import Image
-    imgs = [np.asarray(Image.open(p).convert("L"), float) for p in paths]
-    samples: list = []
-    for im in imgs:
-        read_image(im, beats, samples=samples)
-    learned = learn(samples)
-    return [read_image(im, beats, learned) for im in imgs]
+    return [read_image(np.asarray(Image.open(p).convert("L"), float), beats) for p in paths]
 
 
 if __name__ == "__main__":
