@@ -7,6 +7,14 @@ import { refreshProfile, useAuth } from "@/lib/auth";
 import { history } from "@/lib/history";
 import { LoginButtons } from "./AccountBox";
 import { extractPart, listParts, prepareForVerovio } from "@/lib/musicxml";
+import { applyTabMode, fretted, type TabMode } from "@/lib/tab";
+
+const VIEW_KEY = "sori.scoreView";
+const VIEWS: { value: TabMode; label: string }[] = [
+  { value: "staff", label: "오선보" },
+  { value: "tab", label: "TAB" },
+  { value: "both", label: "오선+TAB" },
+];
 
 type Props = { apiUrl: string; jobId: string; accessKey: string; status: JobStatus };
 
@@ -24,6 +32,12 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
   const [xml, setXml] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [part, setPart] = useState<string>("all");
+  // 오선보 ↔ TAB (기타·베이스·우쿨렐레 파트). 고른 보기는 이 브라우저에 기억한다
+  const [view, setView] = useState<TabMode>(() => {
+    if (typeof window === "undefined") return "staff";
+    const v = window.localStorage.getItem(VIEW_KEY);
+    return v === "tab" || v === "both" ? v : "staff";
+  });
   const [unlocked, setUnlocked] = useState(false);
   const preview = status.plan === "preview" && !unlocked;
 
@@ -40,10 +54,17 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
   }, [apiUrl, jobId, accessKey, unlocked, version]);
 
   const parts = useMemo(() => (xml ? listParts(xml) : []), [xml]);
+  // 보이는 파트 중 줄 악기가 있을 때만 TAB 전환을 보여 준다
+  const canTab = parts.some((p) => (part === "all" || p.id === part) && fretted(p.name));
+  const mode: TabMode = canTab ? view : "staff";
   const shown = useMemo(
-    () => (xml ? prepareForVerovio(part !== "all" ? extractPart(xml, part) : xml) : null),
-    [xml, part],
+    () => (xml ? prepareForVerovio(applyTabMode(part !== "all" ? extractPart(xml, part) : xml, mode)) : null),
+    [xml, part, mode],
   );
+  function chooseView(v: TabMode) {
+    setView(v);
+    window.localStorage.setItem(VIEW_KEY, v);
+  }
   const files = status.files ?? {};
   const s = (status.summary ?? {}) as Record<string, unknown>;
 
@@ -74,6 +95,26 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
               {p.name}
             </Tab>
           ))}
+        </div>
+      )}
+
+      {canTab && (
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-muted">보기</span>
+          <div className="inline-flex overflow-hidden rounded-full border border-line" role="group" aria-label="악보 보기 방식">
+            {VIEWS.map((v) => (
+              <button
+                key={v.value}
+                type="button"
+                onClick={() => chooseView(v.value)}
+                aria-pressed={view === v.value}
+                className={`px-3 py-1 text-xs transition ${view === v.value ? "bg-accent text-white" : "hover:bg-paper"}`}
+              >
+                {v.label}
+              </button>
+            ))}
+          </div>
+          {mode !== "staff" && <span className="text-xs text-muted">줄·프렛은 화면에서 자동으로 정한 운지입니다</span>}
         </div>
       )}
 

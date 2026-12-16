@@ -83,7 +83,7 @@ export function parseMidi(base64: string): { tracks: Track[]; duration: number }
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   const midi = new Midi(bytes);
   const tracks = midi.tracks
-    .filter((t) => t.notes.length)
+    .filter((t) => t.notes.length && t.name.trim() !== "TAB")   // 오선+TAB 보기의 TAB 보표는 위 파트와 같은 음: 소리 안 냄 (lib/tab.ts)
     .map((t) => ({
       role: roleOf(t.name),
       program: t.instrument.number,

@@ -9,6 +9,7 @@
   - `melody.py` 보컬 잡음 정리·옥타브 보정·멜로디 옥타브 자동 올림
   - 저음 보강 (3-6, `score.bass_events`): 베이스 스템은 Basic Pitch(문턱 낮춤, 25Hz 바닥) + pYIN f0 로 옥타브 확인(기본음을 못 잡아 한 옥타브 위로 적힌 음을 내림), pYIN 이 확실히 듣는데 Basic Pitch 가 놓친 구간은 음표로 채움. 범위 C1~C4. 피아노(`poly_events`)는 낮은 음에 가중치를 주고 화음의 가장 낮은 음은 늘 남김. 비교 스크립트 `engine/bass_compare.py --bass stems/bass.wav --analysis analysis.json`
   - `chords.py` 코드 추출(박마다 크로마 → 장·단3화음 + Viterbi) → 악보 위 코드 이름, 코드·조에 안 맞는 짧은 음 정리 (2-2)
+    - 코드 바뀜은 마디 첫 박·3박에서 쉽게, 2·4박에서는 거의 안 바뀜(`_viterbi`, STAY_BAR/HALF/WEAK). 베이스 스템이 조용하면(독주) 근음 힌트는 그 악기의 낮은 음역에서. 이름은 3화음을 정한 뒤 넓힘(`extended_name`): 딸림화음→으뜸화음은 V7(코드 악보 관례), 7음이 크게 들리면 7·maj7·m7·m7b5. 이름은 Segment.name 에 들어가고 quality 는 maj/min 그대로(반주 운지는 3화음). `clean_chords`: 3음 이상 화음에서 코드 밖 음은 온음 안 코드 음으로 옮김(맨 위 선율 음은 그대로). 실측 영상 악보 반마디 코드(이름까지): '고향의 봄' 56%→100%, '그 겨울의 찻집' 61%→84%
   - `analysis.py` 채보 결과(박자·멜로디·기타 두 난이도·베이스·드럼·코드)를 `analysis.json` 하나로 저장 → 편곡은 이 파일만으로 다시 만듦. `sources`(곡에 있는 파트)로 없는 파트는 비움
   - `rhythm.py` 박자 정리 (3-1): 템포 절반·두 배 검사(`fix_tempo`, 저장·불러올 때 한 번), 틈 메우기·같은 음 합치기·난이도별 격자 양자화, 쉬운 버전 반주·베이스를 코드 진행으로 새로 씀(`strum_pattern`·`root_bass`), 음표 거의 없는 파트 제외(`parts_present`). 총보·중주·자유 편성은 모두 `melody_line`·`guitar_events`·`bass_line`·`drum_events`로 재료를 받는다
   - `balance.py` 멜로디 또렷하게 (3-7): 파트별 MIDI 세기(`LEVELS`, 화면 재생용 같은 규칙이 `web/src/lib/playback.ts` 에도 있음 — 같이 고칠 것), 새로 쓴 반주를 멜로디 아래로(`keep_under`). MIDI 는 `write_midi` 로 코드 이름을 넣기 **전에** 저장(넣은 뒤면 music21 이 코드 이름을 화음으로 소리 냄)
@@ -29,6 +30,8 @@
   - 링크 채보(2-4): `POST /jobs/link`(url 폼) → 변환 컨테이너가 yt-dlp 로 소리만 받아 같은 파이프라인. 받은 소리는 변환 뒤 지움. 유튜브는 Modal IP 를 "로봇 확인"으로 막아 실패함(우회하지 않기로 함, 사용자에게 이유 표시). `yt_probe.py` 는 그 실측 스크립트. 유튜브 대안은 화면의 🎙 탭 소리 녹음(Chat.tsx, PC 크롬·엣지 화면 공유 + MediaRecorder) — `web/scripts/diag-record.mjs` 로 시험
   - `requirements.txt` 엔진 의존성 (Python 3.11, Linux)
 - `web/` — Next.js 화면 (Vercel 프로젝트 `sori-score`, 팀 saerons-projects-5494f259). 메인(`app/page.tsx`)은 왼쪽 대화(`Chat.tsx`) + 오른쪽 악보 패널(1024px 미만은 "대화 | 악보" 탭). 대화 도구는 `api/chat/route.ts`(ask_choices·start_transcription·rearrange·read_score·edit_score), 수정은 `POST /jobs/{id}/edit`(Modal)로 제자리 재생성 → `status.version` 이 오르면 `ResultPanel` 이 악보를 다시 받음. 배포 주소 https://soriscore.com (Vercel에서 구입, www→대표 주소 308), 예비 주소 https://sori-score-sooty.vercel.app
+  - 악보 보기 오선보 / TAB / 오선+TAB (`lib/tab.ts`, ResultPanel "보기"): 기타·베이스·우쿨렐레 파트에 화면에서 줄·프렛을 매김(서버 MusicXML 엔 운지 없음, 예전 곡도 됨). 오선+TAB 의 복사 보표 이름은 "TAB" 이고 재생에서 뺀다(`playback.ts parseMidi`)
+  - 대화 기록에서 도구 호출 결과가 빠지면 API 가 400 → `route.ts repairToolPairs` 가 채움 ("대화를 이어가지 못했습니다" 원인, 2026-12-16)
   - `src/app/api/tickets`(회원이면 곡 1개 차감 후 plan=member, 비회원 plan=preview)·`api/account`(되돌리기)·`api/jobs/[id]/unlock` 서버 토큰은 여기서만 사용. `scripts/e2e.mjs` 배포 사이트 끝-끝 시험
   - 회원: `src/lib/auth.ts`(브라우저, 구글·카카오) · `server-auth.ts`(사용자 토큰으로 DB 함수 호출, 비밀 키 안 씀) · `app/admin` 관리 화면
 - `supabase/migrations/` — 회원 DB(profiles·conversions·DB 함수). 운영 설정 절차는 `docs/SUPABASE_SETUP.md`. 로컬은 Docker + `npx supabase start`

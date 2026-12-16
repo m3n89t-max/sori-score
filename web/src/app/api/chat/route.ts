@@ -32,6 +32,7 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보·편곡 도우
 - 결과 카드에서 ▶ 버튼으로 악보를 바로 들을 수 있습니다(파트 탭을 고르면 그 파트만, 빠르기 50·75·100%, 음표를 누르면 그 자리부터).
 - 결과 카드의 "MP3 만들기"를 누르면 악보대로 연주한 소리를 MP3 로 받을 수 있고, 휴대폰에서는 "카톡·문자로 보내기"로 바로 공유됩니다(처음 만들 때 30초 안팎).
 - 기타·우쿨렐레 파트가 있으면 TAB PDF 가 같이 나오고, 우쿨렐레는 코드 운지표(C=0003, Am=2000 등)가 붙습니다.
+- 기타·베이스·우쿨렐레 파트가 있으면 악보 위 "보기" 버튼으로 오선보 / TAB / 오선+TAB 을 바로 바꿔 볼 수 있습니다(다시 변환할 필요 없음). "타브로 보여 줘" 같은 요청에는 이 버튼을 안내합니다.
 - 처음 변환은 4분 곡 기준 약 2~3분. 이미 변환한 곡을 다른 편성으로 다시 편곡하는 건 몇 초면 되고 회원 곡 수도 쓰지 않습니다.
 - 비회원은 맛보기(악보 앞 8마디만, 듣기·내려받기 없음, 하루 1곡). 구글·카카오로 가입하면 2곡을 전체 악보로 쓸 수 있습니다 (왼쪽 아래 버튼). 맛보기로 변환한 곡은 가입 후 '전체 악보 열기'로 1곡을 써서 열 수 있습니다. 맛보기 곡은 다른 편성으로 다시 편곡할 수 없습니다.
 
@@ -336,7 +337,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "잘못된 요청입니다." }, { status: 400 });
   }
   // 긴 대화는 끊지 않고 오래된 앞부분부터 덜어 낸다 (사용자가 글을 쓴 턴에서 시작하도록 — 도구 호출·결과 짝을 깨지 않음)
-  messages = trimHistory(messages);
+  messages = trimHistory(repairToolPairs(messages));
   // 허용하는 블록: 글·도구 호출/결과, 그리고 사용자가 올린 코드 악보(사진 JPEG/PNG/WebP, PDF — base64 만)
   const blocks = messages.flatMap((m) => m.content as unknown as { type: string; source?: { type?: string; media_type?: string } }[]);
   const mediaOk = blocks.every((b) =>
@@ -399,6 +400,43 @@ export async function POST(req: Request) {
     }
     throw e;
   }
+}
+
+type Block = { type: string; id?: string; tool_use_id?: string };
+
+/** 도구 호출(tool_use) 바로 다음 user 메시지에 그 결과(tool_result)가 꼭 있어야 한다. 도구를 처리하던 중 요청이
+ * 실패하고 사용자가 다음 말을 보내면 결과가 빠진 채 기록에 남아, 그 뒤 모든 요청이 400 으로 막혔다
+ * ("대화를 이어가지 못했습니다", 2026-12-16 악보 수정 직후). 빠진 결과는 채우고, 짝 없는 결과는 빼고, 결과를 맨 앞에 둔다. */
+function repairToolPairs(msgs: ApiMessage[]): ApiMessage[] {
+  const out: ApiMessage[] = [];
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    const prev = out[out.length - 1];
+    const asked =
+      prev?.role === "assistant"
+        ? (prev.content as unknown as Block[]).filter((b) => b.type === "tool_use").map((b) => b.id as string)
+        : [];
+    if (m.role !== "user") {
+      if (asked.length) {   // 도구 호출 뒤에 곧바로 AI 메시지: 결과만 담은 user 메시지를 끼운다
+        out.push({ role: "user", content: asked.map((id) => missingResult(id)) } as unknown as ApiMessage);
+      }
+      out.push(m);
+      continue;
+    }
+    const blocks = m.content as unknown as Block[];
+    const results = blocks.filter((b) => b.type === "tool_result" && asked.includes(b.tool_use_id as string));
+    const have = new Set(results.map((b) => b.tool_use_id));
+    const filled = [...results, ...asked.filter((id) => !have.has(id)).map((id) => missingResult(id))];
+    const rest = blocks.filter((b) => b.type !== "tool_result");
+    const content = [...filled, ...rest];
+    if (content.length === 0) continue;
+    out.push({ ...m, content } as unknown as ApiMessage);
+  }
+  return out;
+}
+
+function missingResult(id: string): Block & { content: string } {
+  return { type: "tool_result", tool_use_id: id, content: "(이 도구의 결과를 받지 못했습니다. 사용자가 다음 말을 보냈습니다. 화면에 보이는 결과를 기준으로 대화를 이어가세요.)" };
 }
 
 /** 대화가 MAX_CHAT_MESSAGES 개 또는 글자 수 한도를 넘으면 앞에서부터 덜어 낸다. 남는 대화는 사용자가 글을 쓴 턴

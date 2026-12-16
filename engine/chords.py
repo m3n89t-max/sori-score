@@ -47,7 +47,15 @@ class Segment:
     def pcs(self) -> set[int]:
         if self.root < 0:
             return set()
-        return {(self.root + s) % 12 for s in QUALITY_STEPS[self.quality]}
+        steps = set(QUALITY_STEPS[self.quality])
+        tail = re.sub(r"/.*$", "", self.name or "")[1:].lstrip("#b")
+        if tail.startswith("maj7"):
+            steps.add(11)
+        elif "7b5" in tail or "7-5" in tail:
+            steps |= {6, 10}
+        elif "7" in tail or "9" in tail:
+            steps.add(10)
+        return {(self.root + s) % 12 for s in steps}
 
     def label(self, flats: bool = False) -> str:
         if self.root < 0:
@@ -83,7 +91,8 @@ class Key:
         return f"{(NAMES_FLAT if self.flats else NAMES_SHARP)[self.tonic]} {self.mode}"
 
 
-BASS_ONLY_BELOW = 0.05   # the other harmonic stems under this fraction of the bass energy: chroma from the bass too
+BASS_ONLY_BELOW = 0.05
+BASS_QUIET = 0.05        # 베이스 스템이 나머지의 이만큼도 안 되면(독주) 근음 힌트는 나머지 소리의 낮은 음역에서   # the other harmonic stems under this fraction of the bass energy: chroma from the bass too
 
 
 def _load_mix(stems: Path) -> tuple[np.ndarray, np.ndarray | None]:
@@ -144,7 +153,8 @@ def _templates() -> tuple[np.ndarray, list[tuple[int, str]]]:
     return np.array(rows), labels
 
 
-def extract(stems: str | Path, beats_sec, origin: int, tpb: int, ticks_of=None, stay: float = 0.85) -> tuple[list[Segment], Key]:
+def extract(stems: str | Path, beats_sec, origin: int, tpb: int, ticks_of=None, stay: float = 0.85,
+            beats_per_bar: int = 4) -> tuple[list[Segment], Key]:
     """Chord segments on the beat grid.
 
     beats_sec: beat times (seconds) of the grid, origin: grid index of tick 0 (as score.Grid.origin),
@@ -161,16 +171,61 @@ def extract(stems: str | Path, beats_sec, origin: int, tpb: int, ticks_of=None, 
     energy = _per_beat(librosa.feature.rms(y=mix, hop_length=HOP), starts, np.mean)[0]
 
     bass_pc = None
+    octaves = 3
+    if bass is None or float(np.mean(bass ** 2)) < BASS_QUIET * float(np.mean(mix ** 2)):
+        bass, octaves = mix, 2   # 베이스 없는 곡(기타·피아노 독주): 그 악기의 낮은 음역(E1~E3)이 근음을 알려 준다
     if bass is not None:
-        bc = librosa.feature.chroma_cqt(y=bass, sr=SR, hop_length=HOP, fmin=librosa.note_to_hz("E1"), n_octaves=3)
+        bc = librosa.feature.chroma_cqt(y=bass, sr=SR, hop_length=HOP, fmin=librosa.note_to_hz("E1"), n_octaves=octaves)
         bass_pc = _per_beat(bc, starts)
         bass_pc = bass_pc / (bass_pc.max(axis=0, keepdims=True) + 1e-9)
 
     return _decode(cb, energy, bass_pc, lambda b: ticks_of(beats_sec[b]) if ticks_of else int(round((b - origin) * tpb)),
-                   tpb, stay)
+                   tpb, stay, beats_per_bar)
 
 
-def _decode(cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, tpb: int, stay: float = 0.85) -> tuple[list[Segment], Key]:
+STAY_WEAK = 0.97          # 여린박(2·4박)에서 코드가 그대로일 확률: 코드는 거의 마디·반마디에서 바뀐다
+STAY_BAR, STAY_HALF = 0.1, 0.2   # 마디 첫 박 / 3박: 소리가 가리키면 거의 그대로 바꾼다
+# (영상 악보 2곡 반마디 코드 비교: 고향의 봄 77%→100%, 그 겨울의 찻집 85%→87%; 0.6/0.7 일 때는 반마디 G7 을 놓침)
+
+
+def _viterbi(prob: np.ndarray, ticks: list[int], tpb: int, beats_per_bar: int, stay: float) -> np.ndarray:
+    """Viterbi whose change cost depends on where the beat sits in the bar (change on 1 and 3, rarely on 2·4).
+    stay: kept for callers; it sets the weak-beat value only when it is higher than STAY_WEAK."""
+    n_states, n = prob.shape
+    logp = np.log(prob + 1e-12)
+    sw = max(stay, STAY_WEAK)
+
+    def stay_at(b: int) -> float:
+        pos = (ticks[b] // tpb) % beats_per_bar if beats_per_bar else 0
+        if pos == 0:
+            return STAY_BAR
+        if beats_per_bar == 4 and pos == 2:
+            return STAY_HALF
+        return sw
+
+    dp = logp[:, 0].copy()
+    back = np.zeros((n_states, n), dtype=int)
+    for b in range(1, n):
+        p = stay_at(b)
+        ls, lc = np.log(p), np.log((1 - p) / (n_states - 1))
+        best = int(np.argmax(dp))
+        change = dp[best] + lc                       # 다른 아무 상태에서 오는 가장 좋은 길
+        keep = dp + ls
+        use_change = change > keep
+        back[:, b] = np.where(use_change, best, np.arange(n_states))
+        # 바로 그 최고 상태 자신으로는 "바뀜"이 아니므로 keep 만
+        use_change[best] = False
+        back[best, b] = best
+        dp = np.where(use_change, change, keep) + logp[:, b]
+    path = np.zeros(n, dtype=int)
+    path[-1] = int(np.argmax(dp))
+    for b in range(n - 1, 0, -1):
+        path[b - 1] = back[path[b], b]
+    return path
+
+
+def _decode(cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, tpb: int, stay: float = 0.85,
+            beats_per_bar: int = 4) -> tuple[list[Segment], Key]:
     """Per-beat chroma (12, n) + loudness -> chord segments (template match + Viterbi). Shared by the audio path
     (extract) and the sheet path (from_notes)."""
     key = detect_key(cb)
@@ -190,20 +245,55 @@ def _decode(cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, tpb: int, stay
     prob[-1, quiet] = prob[:-1, quiet].max(axis=0) * 3
     prob[:-1, quiet] *= 0.1
     prob = prob / prob.sum(axis=0, keepdims=True)
-    trans = librosa.sequence.transition_loop(n_states, stay)
-    path = librosa.sequence.viterbi_discriminative(prob, trans)
+    path = _viterbi(prob, [tick_of(b) for b in range(prob.shape[1])], tpb, beats_per_bar, stay)
 
     segs: list[Segment] = []
+    spans: list[list[int]] = []
     for b, state in enumerate(path):
         tick = tick_of(b)
         root, quality = labels[state] if state < len(labels) else (-1, "N")
         if segs and segs[-1].root == root and segs[-1].quality == quality:
+            spans[-1].append(b)
             continue
         segs.append(Segment(tick, 0, root, quality))
+        spans.append([b])
     for a, nxt in zip(segs, segs[1:] + [None]):
         a.length = (nxt.tick - a.tick) if nxt else tpb
+    for i, (seg, bs) in enumerate(zip(segs, spans)):   # 7화음 등: 3화음을 정한 뒤 그 구간 소리로 이름을 넓힌다
+        if seg.root >= 0:
+            nxt = segs[i + 1] if i + 1 < len(segs) else None
+            seg.name = extended_name(seg, norm[:, bs].mean(axis=1), key, nxt)
     segs = [s for s in segs if s.length > 0]
     return segs, key
+
+
+EXT_7 = 0.55          # 7음이 3화음 음들 평균의 이만큼 이상이면 7화음
+
+
+def extended_name(seg: Segment, c: np.ndarray, key: Key, nxt: Segment | None = None) -> str:
+    """3화음(seg.root, seg.quality) + 그 구간 평균 크로마 c(12) → 'G7', 'Am7', 'Cmaj7', 'Bm7b5' 또는 ''(3화음 그대로).
+
+    딸림화음(조의 5도 위 장3화음)이 으뜸화음으로 갈 때는 V7 로 적는다: 코드 악보의 관례(G7→C, E7→Am)이고, 7음은
+    편곡에서 빠지는 일이 많아 소리로는 잘 안 들린다(영상 악보 비교: '고향의 봄' G7 의 F 는 3화음 음의 0.1배).
+    sus4 는 지나가는 선율 음·울리는 줄과 구별이 안 돼서 적지 않는다."""
+    r = seg.root
+    at = lambda i: float(c[(r + i) % 12])  # noqa: E731
+    third = 3 if seg.quality == "min" else 4
+    triad = (at(0) + at(third) + at(7)) / 3 + 1e-9
+    root = (NAMES_FLAT if key.flats else NAMES_SHARP)[r]
+    if seg.quality == "maj":
+        b7, m7 = at(10), at(11)
+        resolves = (r == (key.tonic + 7) % 12 and nxt is not None and nxt.root == key.tonic)
+        if resolves or (b7 >= EXT_7 * triad and b7 > m7):
+            return root + "7"
+        if m7 >= EXT_7 * triad and m7 > b7:
+            return root + "maj7"
+        return ""
+    if at(6) >= 0.8 * at(7) and at(10) >= EXT_7 * triad:          # 감5도가 완전5도만큼: m7b5
+        return root + "m7b5"
+    if at(10) >= EXT_7 * triad and at(10) > at(11):
+        return root + "m7"
+    return ""
 
 
 def from_notes(events, tpb: int, n_beats: int, stay: float = 0.9) -> tuple[list[Segment], Key]:
@@ -256,16 +346,30 @@ def snap_line(events, segs: list[Segment], scale: set[int], max_len: int):
 
 
 def clean_chords(events, segs: list[Segment], scale: set[int]):
-    """Guitar chords: drop notes that fit neither the chord nor the key (usually transcription noise),
-    keeping at least two notes so a strum is still a strum."""
+    """Chords (3 notes or more) written under a chord name must sound like that chord: a note outside the chord
+    moves to the nearest chord tone within a whole step (usually a misheard fret, e.g. '고향의 봄' G7 G2·C3·D3 →
+    G2·B2·D3), otherwise it is dropped if it is also outside the key. The top note (the melody) is kept as played.
+    At least two notes stay."""
     out, dropped = [], 0
     for t, length, ps in events:
         seg = at(segs, t)
         if seg and seg.root >= 0 and len(ps) >= 3:
-            keep = [p for p in ps if p % 12 in seg.pcs or p % 12 in scale]
-            if len(keep) >= 2 and len(keep) < len(ps):
-                dropped += len(ps) - len(keep)
-                ps = keep
+            pcs, fixed, top = seg.pcs, [], max(ps)
+            for p in ps:
+                if p % 12 in pcs or p == top:          # 맨 위 음은 선율: 그대로
+                    fixed.append(p)
+                    continue
+                cands = [p + d for d in (-1, 1, -2, 2) if (p + d) % 12 in pcs and p + d not in ps]
+                if cands:
+                    fixed.append(cands[0])
+                    dropped += 1
+                elif p % 12 in scale:
+                    fixed.append(p)
+                else:
+                    dropped += 1
+            fixed = sorted(set(fixed))
+            if len(fixed) >= 2:
+                ps = fixed
         out.append((t, length, ps))
     return out, dropped
 
@@ -285,7 +389,7 @@ def chord_tone_ratio(events, segs: list[Segment]) -> float:
 
 def for_grid(stems, grid, tpb: int) -> tuple[list[Segment], Key]:
     """extract() on a score.Grid, so chord ticks match the parts' ticks exactly."""
-    return extract(stems, grid.beats, grid.origin, tpb, ticks_of=grid.ticks)
+    return extract(stems, grid.beats, grid.origin, tpb, ticks_of=grid.ticks, beats_per_bar=grid.num_beats)
 
 
 def respell(score, key: Key) -> None:
