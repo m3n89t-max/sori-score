@@ -299,6 +299,43 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
     return part
 
 
+def two_voice_part(name, inst, upper, lower, clef_obj, ts, end_tick, ks=None, part_cls=stream.PartStaff):
+    """한 보표에 두 성부: upper(멜로디, 꼬리 위)와 lower(반주, 꼬리 아래). 반주가 없는 마디는 한 성부로.
+    반주 성부의 쉼표는 숨긴다(손으로 쓴 피아노 악보처럼 멜로디 쉼표만 보이게)."""
+    if not lower:
+        return build_part(name, inst, upper, clef_obj, ts, end_tick, ks=ks, part_cls=part_cls)
+    import copy
+    pu = build_part(name, inst, upper, copy.deepcopy(clef_obj), ts, end_tick, ks=ks).makeNotation()
+    pl = build_part(name, copy.deepcopy(inst), lower, copy.deepcopy(clef_obj), ts, end_tick, ks=ks).makeNotation()
+    part = part_cls(id=name)
+    inst.partName = name
+    inst.partAbbreviation = name
+    part.insert(0, inst)
+    mus, mls = list(pu.getElementsByClass(stream.Measure)), list(pl.getElementsByClass(stream.Measure))
+    for k, mu in enumerate(mus):
+        ml = mls[k] if k < len(mls) else None
+        m = stream.Measure(number=mu.number)
+        for el in mu.getElementsByClass((clef.Clef, meter.TimeSignature, key.KeySignature)):
+            m.insert(el.offset, el)
+        has_lower = ml is not None and any(True for _ in ml.notes)
+        if not has_lower:
+            for el in mu.notesAndRests:
+                m.insert(el.offset, el)
+        else:
+            for vid, src, stem in (("1", mu, "up"), ("2", ml, "down")):
+                v = stream.Voice(id=vid)
+                for el in src.notesAndRests:
+                    if el.isRest:
+                        if vid == "2":
+                            el.style.hideObjectOnPrint = True
+                    else:
+                        el.stemDirection = stem
+                    v.insert(el.offset, el)
+                m.insert(0, v)
+        part.append(m)
+    return part
+
+
 OTTAVA_HIGH = 86   # D6 (덧줄 3개)부터 "높은 음"
 OTTAVA_KEEP = 74   # 8va 안에 함께 넣을 수 있는 가장 낮은 음 (한 옥타브 내려 적어도 보표 안·바로 아래)
 OTTAVA_MIN = 4     # 높은 음이 이만큼 이어지고
@@ -433,10 +470,14 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     groups = []
     if pno:   # 큰보표: 가운데 도(60)부터 오른손
         rh, lh = R.split_hands(pno, TPB)
+        # 오른손: 멜로디(꼬리 위)와 반주(꼬리 아래)를 나눠 적는다 (rhythm.piano_melody — 편곡의 멜로디와 같은 규칙)
+        mel = {(t, ps[0]) for t, _, ps in R.piano_melody(pno, TPB)}
+        rh_mel = [(t, l, [p for p in ps if (t, p) in mel]) for t, l, ps in rh]
+        rh_acc = [(t, l, [p for p in ps if (t, p) not in mel]) for t, l, ps in rh]
+        rh_mel, rh_acc = [e for e in rh_mel if e[2]], [e for e in rh_acc if e[2]]
         ensemble = bool(an.get("lead")) and an.get("lead") != "melody"
         p_name = "합주" if ensemble else "피아노"
-        ps_r = build_part(p_name, instrument.Piano(), [e for e in rh if e[2]], clef.TrebleClef(), ts, end, ks=ks,
-                          part_cls=stream.PartStaff)
+        ps_r = two_voice_part(p_name, instrument.Piano(), rh_mel, rh_acc, clef.TrebleClef(), ts, end, ks=ks)
         ps_l = build_part(p_name, instrument.Piano(), [e for e in lh if e[2]], clef.BassClef(), ts, end, ks=ks,
                           part_cls=stream.PartStaff)
         parts += [ps_r, ps_l]

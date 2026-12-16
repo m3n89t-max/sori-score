@@ -179,6 +179,33 @@ def score_piano(ref: dict, an: dict) -> dict:
     return out
 
 
+def score_piano_melody(ref: dict, mel_pages: list, an: dict) -> float:
+    """피아노 곡의 멜로디: 악보 오른손 맨 윗음(정답, 쪽마다)과 엔진이 멜로디로 뽑은 음(rhythm.melody_line — 편곡의
+    멜로디 악기가 받는 음)을 쪽마다 순서 맞춰 비교, 정확한 높이, F1. 손보정으로 알 수 없는 쪽(None)은 뺌."""
+    import rhythm as R
+    g = an["grid"]
+    beats = np.asarray(g["beats"], float)
+    tpb = an["tpb"]
+    period = float(np.median(np.diff(beats)))
+
+    def t_of(tick):
+        b = tick / tpb + g["origin"]
+        return float(np.interp(b, np.arange(len(beats)), beats, left=beats[0] + b * period))
+
+    got = sorted((t_of(t), ps[-1]) for t, _, ps in R.melody_line(an, "faithful"))
+    starts = ref["starts"]
+    h = r = e = 0
+    for i, want in enumerate(mel_pages):
+        if want is None:
+            continue
+        mine = [q for t, q in got if starts[i] <= t < starts[i + 1]]
+        h += _hits(want, mine)
+        r += len(want)
+        e += len(mine)
+    P, Rr = h / max(e, 1), h / max(r, 1)
+    return 100 * 2 * P * Rr / max(P + Rr, 1e-9)
+
+
 def piano_rhythm(ref: dict, an: dict, t_of) -> float:
     """박자: 쪽마다 악보 음의 박 위치(쪽 첫 박 기준)와 채보 음의 박 위치가 ±RHYTHM_TOL 박 안이고 높이가 같은지.
     쪽마다 한 번 위치를 맞춘다(박 추적이 박을 하나 더하거나 빼도 그 뒤 쪽이 모두 틀리지 않게). F1.
@@ -294,6 +321,8 @@ def main() -> None:
             res.update(score_melody(meta["melody"], an))
         if meta.get("piano"):
             res.update(score_piano(meta["piano"], an))
+            if meta.get("melody_pages"):
+                res["멜로디"] = score_piano_melody(meta["piano"], meta["melody_pages"], an)
         if not a.no_arrange:
             res["_편곡"] = arranges(an)
         results[song.name] = res

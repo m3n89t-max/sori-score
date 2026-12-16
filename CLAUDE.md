@@ -23,6 +23,7 @@
   - `orchestrate.py` 자유 편성 (2-3): 역할(melody/harmony/accomp/bass) × 악기 18종, `--parts` JSON
   - `score.py` 총보 생성 (곡에 있는 파트만: 보컬·기타·베이스·드럼 → MusicXML·MIDI, 정리된 기타 파트의 TAB GP5)
   - `ensemble.py` 기타/클래식기타 2·3·4중주 편곡 (`--parts`, `--instrument`, `--level`)
+  - 멜로디·반주 구분: 피아노 곡 멜로디는 `rhythm.piano_melody`(MEL_GAP·MEL_HOLD·MEL_FLOOR) — 편곡 멜로디 악기(`melody_line`)와 총보 오른손 두 성부(`score.two_voice_part`, 멜로디 꼬리 위·반주 꼬리 아래, 반주 쉼표 숨김)에 같은 규칙. bench `melody_pages`(악보 오른손 맨 윗음)로 채점
   - 피아노 표기: `rhythm.split_hands` 가운데 도(60)로 손을 나누되 C4·C#4 는 1박 안 앞선 왼손 음에서 장6도 안이면 왼손, `rhythm.piano_events` 는 손마다 따로 박자 정리, `score.add_ottava` 덧줄 많은 2박 넘는 구간에 8va(음은 실음, transposing=False), `chords.respell(score, key, segs, TPB)` 조 밖 음은 코드 음 이름 → CHROMATIC(#1 ♭3 #4 #5 ♭7)
   - `bench.py` 정답 묶음 자동 채점: `sample/bench/<곡>/`(meta.json 정답 = 영상 악보에서 옮긴 코드·멜로디·피아노 음·박 위치, audio, stems, analysis.json — 커밋 금지). `python engine/bench.py`(빠른, ~30초: 지금 chords.py 로 코드 다시 뽑기 + 편곡 오류 검사) / `--full`(Modal 에서 처음부터 채보) / `--song` / `-v`(틀린 코드). 결과는 `sample/bench/history.jsonl`, 지난번보다 2점 넘게 떨어지면 ▼·경고·종료 코드 1. **엔진을 고친 뒤 배포 전에 돌릴 것.** 새 곡 추가: 폴더 + meta.json
   - `playability.py` 연주 난이도 점검, `compare_models.py` 채보 모델 비교, `run_yourmt3.py`

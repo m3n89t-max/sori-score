@@ -372,7 +372,35 @@ def melody_line(an: dict, level: str) -> list[Event]:
         return clean_line(A.events(an, "melody"), level)
     if an["guitar"][level] or not an.get("piano"):
         return top_line(A.events(an, "guitar", level), level)
-    return top_line(A.events(an, "piano"), level)              # 기타도 보컬도 없는 곡: 피아노 윗성부
+    return clean_line(piano_melody(A.events(an, "piano"), int(an.get("tpb", 960))), level)   # 피아노 곡: 피아노 멜로디
+
+
+MEL_GAP = 12          # 더 높은 음이 아직 울릴 때 이만큼(반음) 넘게 아래에서 새로 시작한 음은 반주
+MEL_HOLD = 1.0       # '아직 울림'으로 보는 최대 길이(박): 페달로 길게 잡힌 음이 뒤 멜로디를 다 막지 않게
+MEL_FLOOR = 58       # 이보다 낮은 음은 멜로디로 안 씀 (오른손이 쉴 때 왼손 반주가 멜로디로 끼지 않게: 쉼표로 둔다)
+
+
+def piano_melody(events: list[Event], tpb: int = 960) -> list[Event]:
+    """피아노 음에서 멜로디(맨 윗소리)만. 박마다 가장 높은 음을 잇되
+    (1) 더 높은 음이 아직 울리는 동안 그보다 MEL_GAP 넘게 아래에서 시작한 음(오른손이 멜로디를 길게 누를 때의 왼손 음)은 뺀다
+    (2) MEL_FLOOR 아래 음은 뺀다 — 곡 전체가 낮은 음역이면(위 음이 30% 미만) 이 문턱은 쓰지 않는다.
+    정답 묶음(악보 오른손 맨 윗음) 비교: '비밀' 82→86%, '썸머' 69→81% (그냥 맨 윗음일 때)."""
+    by: dict[int, list[tuple[int, int]]] = {}
+    for t, l, ps in events:
+        for p in ps:
+            by.setdefault(t, []).append((l, p))
+    times = sorted(by)
+    tops = [max(p for _, p in by[t]) for t in times]
+    floor = MEL_FLOOR if sum(p >= MEL_FLOOR for p in tops) >= 0.3 * max(len(tops), 1) else 0
+    out: list[Event] = []
+    held: list[tuple[int, int]] = []          # (끝 tick, 높이)
+    for t, top in zip(times, tops):
+        l = max(ln for ln, p in by[t] if p == top)
+        held = [(e, p) for e, p in held if e > t]
+        if top >= floor and not any(p - top > MEL_GAP for _, p in held):
+            out.append((t, l, [top]))
+        held += [(t + min(ln, int(MEL_HOLD * tpb)), p) for ln, p in by[t]]
+    return out
 
 
 PIANO_SPLIT = 60   # 큰보표: 가운데 도(60)부터 오른손 (score.py 와 같게)
