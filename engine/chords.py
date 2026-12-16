@@ -316,7 +316,9 @@ def extended_name(seg: Segment, c: np.ndarray, key: Key, nxt: Segment | None = N
         resolves = (r == (key.tonic + 7) % 12 and nxt is not None and nxt.root == key.tonic)
         if resolves or (b7 >= EXT_7 * triad and b7 > m7):
             return root + "7"
-        if m7 >= EXT_7 * triad and m7 > b7:
+        # 장7음이 조 밖이면(D장조의 Amaj7 = G#) 두 배로 크게 들릴 때만: 지나가는 꾸밈음·옆 코드 울림이 대부분
+        maj7_ok = (r + 11) % 12 in key.scale or m7 >= 2 * EXT_7 * triad
+        if m7 >= EXT_7 * triad and m7 > b7 and maj7_ok:
             return root + "maj7"
         return ""
     if at(6) >= 0.8 * at(7) and at(10) >= EXT_7 * triad:          # 감5도가 완전5도만큼: m7b5
