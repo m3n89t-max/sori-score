@@ -165,7 +165,7 @@ def read_image(img: np.ndarray, beats: float = 4.0, learned: dict | None = None,
     top, bot = int(L[0] - 0.2 * d), int(L[5] + 0.2 * d)
     band = ink[top:bot + 1]
     # 마디선: 6줄 전체를 지나는 세로줄
-    full = band[:, :].mean(axis=0) > 0.95
+    full = ink[int(L[0]):int(L[5]) + 1].mean(axis=0) > 0.9   # 첫 줄~여섯째 줄 사이만 (위아래 여백을 넣으면 0.95 경계)
     # 맨 윗줄 음의 기둥도 6줄을 다 지난다: 오선 아래로 이어지면 기둥 (마디선은 오선에서 끝난다)
     under = ink[int(L[5] + 0.6 * d):int(L[5] + 1.4 * d)]
 
@@ -234,6 +234,14 @@ def read_image(img: np.ndarray, beats: float = 4.0, learned: dict | None = None,
         if sl is None:
             continue
         h, w = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+        if w > 0.95 * d and 0.4 * d <= h <= 1.15 * d:   # 숫자에 붙어 남은 보표 줄 토막(한두 점 두께)을 떼어 본다
+            part = lab[sl] == i
+            cols = np.flatnonzero(part.sum(axis=0) > 3)
+            if len(cols):
+                sl = (sl[0], slice(sl[1].start + int(cols[0]), sl[1].start + int(cols[-1]) + 1))
+                w = sl[1].stop - sl[1].start
+                if w < 0.35 * d:                  # 남은 게 가는 토막(미끄럼선·붙임줄 끝)이면 숫자 아님
+                    continue
         if not (0.4 * d <= h <= 1.15 * d and 0.12 * d <= w <= 0.95 * d):
             continue
         cy = yoff + (sl[0].start + sl[0].stop) / 2
@@ -248,10 +256,11 @@ def read_image(img: np.ndarray, beats: float = 4.0, learned: dict | None = None,
             continue
         if samples is not None and classify.margin >= LEARN_MARGIN:
             samples.append((digit, score, bw))
-        glyphs.append([sl[1].start, sl[1].stop, line, digit, h])
+        glyphs.append([sl[1].start, sl[1].stop, line, digit, h, score])
     if glyphs:                                   # 숫자는 키가 고르다: 훨씬 작은 조각(기둥 토막 등)은 버린다
         hm = float(np.median([g[4] for g in glyphs]))
-        glyphs = [g for g in glyphs if g[4] >= 0.8 * hm]
+        # 위아래로 붙은 숫자를 잘라 낸 아래쪽은 조금 낮다: 모양이 숫자와 꽤 닮으면 0.75 배까지
+        glyphs = [g for g in glyphs if g[4] >= 0.8 * hm or (g[4] >= 0.75 * hm and g[5] >= 0.58)]
     glyphs.sort(key=lambda g: (g[2], g[0]))
     nums = []                                   # (x 가운데, 줄, 프렛)
     for g in glyphs:
@@ -362,7 +371,8 @@ def _stem_length(ink: np.ndarray, x: float, L: list[float], d: float) -> float |
         row = ink[y]
         left = row[max(0, c - int(0.6 * d)):c - 1].mean() if c > 1 else 0
         right = row[c + 2:c + int(0.6 * d)].mean() if c + 2 < len(row) else 0
-        on = max(left, right) > 0.8
+        stub = row[c + 2:c + 2 + max(2, int(0.25 * d))]     # 홀로 선 8분음표의 짧은 깃발 (기둥 오른쪽 몇 점)
+        on = max(left, right) > 0.8 or (stub.size > 0 and stub.all())
         if on and not in_beam:
             beams += 1
         in_beam = on
