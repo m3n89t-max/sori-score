@@ -617,6 +617,8 @@ def guitar_events(an: dict, level: str, segs) -> list[Event]:
         return strum_pattern(segs, an["grid"]["num_beats"], 1.0)
     if level == "easy" and parts_present(an)["vocals"]:
         return strum_pattern(segs, an["grid"]["num_beats"], strum_density(gtr, an["grid"]["num_beats"]))
+    if level == "faithful" and an.get("origin") == "sheet":   # 악보에 적힌 박자 그대로 (셋잇단은 격자에 안 맞는다)
+        return sorted((int(t), int(l), sorted(ps)) for t, l, ps in gtr if ps and l > 0)
     return clean_strums(gtr, level)
 
 
