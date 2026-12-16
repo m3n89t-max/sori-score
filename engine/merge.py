@@ -73,7 +73,7 @@ def _scales(sheet: dict, sound: dict) -> tuple:
     return (min((1.0, 2.0, 0.5), key=lambda k: abs(np.log(r / k))),)
 
 
-def align(sheet: dict, sound: dict) -> dict:
+def align(sheet: dict, sound: dict, scales: tuple | None = None) -> dict:
     """악보 틱 t → 소리 틱 t * scale + offset. {"scale", "offset"(틱), "score"(0~1), "overlap"(악보 박 비율)}."""
     se, ae = _pitched(sheet), _pitched(sound)
     if not se or not ae:
@@ -82,7 +82,7 @@ def align(sheet: dict, sound: dict) -> dict:
     A = beat_chroma(ae, na)
     a_on = np.linalg.norm(A, axis=1) > 0
     cands = []
-    for scale in _scales(sheet, sound):
+    for scale in scales or _scales(sheet, sound):
         ns = int(_n_beats(se) * scale) + 1
         S = beat_chroma(se, ns, scale)
         s_on = np.linalg.norm(S, axis=1) > 0
@@ -179,7 +179,7 @@ def warp(sheet: dict, sound: dict, scale: float, offset: int):
             k = int(np.argmin(opts))
             D[b, j] = opts[k] + c
             step[b, j] = k
-    j = int(np.argmin(D[ns]))
+    j = 1 + int(np.argmin(D[ns, 1:]))          # 악보 전체를 건너뛴 끝(j=0)은 빼고
     if not np.isfinite(D[ns, j]):
         return None, 0.0
     b, pairs = ns, []
@@ -280,6 +280,15 @@ def merge(sheet: dict, sound: dict) -> dict:
     info = {"ok": False, **al}
     scale = al["scale"]
     to_sheet, wsim = warp(sheet, sound, scale, al["offset"])        # 박마다 짝짓기 (루바토·되풀이)
+    if (sheet.get("sheet") or {}).get("times") and (to_sheet is None or wsim < MIN_WARP):
+        for sc in (1.0, 2.0, 0.5):               # 화면 빠르기로 고른 배율이 안 맞으면 (박 검출이 절반·두 배로 잡힌 소리) 나머지도
+            if sc == scale:
+                continue
+            al2 = align(sheet, sound, (sc,))
+            f2, w2 = warp(sheet, sound, sc, al2["offset"])
+            if f2 is not None and w2 > wsim:
+                al, scale, to_sheet, wsim = al2, sc, f2, w2
+        info.update(al)
     info["warp_score"] = wsim
     timed = bool((sheet.get("sheet") or {}).get("times")) and to_sheet is not None
     if timed and wsim >= MIN_WARP:

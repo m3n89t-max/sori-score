@@ -623,10 +623,12 @@ def tab_join(strips: list[Strip]) -> dict:
     for s, bars in zip(strips, read):
         first = None
         # 줄의 첫 마디 번호: 읽힌 마디 번호들(번호 - 줄 안 순서)의 다수결. 앞 줄과 겹치거나 조금 건너뛸 수 있다
-        votes = Counter(num - i for i, (num, _) in enumerate(bars or []) if num and num - i > bar_no - 8)
+        # 화면에 앞 줄과 함께 보였던 줄만 앞 마디로 돌아갈 수 있다 (안 겹쳤는데 작은 번호 = 잘못 읽은 번호)
+        overlap = prev_t1 is not None and s.t0 <= prev_t1
+        lower = bar_no - 8 if overlap else bar_no
+        votes = Counter(num - i for i, (num, _) in enumerate(bars or [])
+                        if num and lower < num - i <= bar_no + 16)
         start = votes.most_common(1)[0][0] if votes else bar_no + 1
-        if start <= bar_no and prev_t1 is not None and s.t0 > prev_t1 and votes.most_common(1)[0][1] < 2:
-            start = bar_no + 1                       # 화면에 겹쳐 보이지 않았는데 앞 마디로 돌아감 = 번호를 잘못 읽음
         prev_t1 = s.t1
         for i, (num, notes) in enumerate(bars or []):
             bar_no = start + i

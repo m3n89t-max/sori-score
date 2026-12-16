@@ -82,6 +82,10 @@ def classify(bw: np.ndarray, learned: dict | None = None) -> tuple[int, float]:
         font[d] = max(font.get(d, -1.0), float((v * t).sum()))
     if not font:
         return -1, 0.0
+    holes = _holes(bw)                            # 막힌 구멍 수: 5·6, 0·1, 3·8 을 가른다
+    for d in font:
+        if holes not in HOLES[d]:
+            font[d] -= 0.15
     if learned:                                   # 배운 본보기가 있는 숫자는 글꼴 닮음과 반씩
         for d, t in learned.items():
             font[d] = (font.get(d, 0.0) + float((v * t).sum())) / 2
@@ -89,6 +93,20 @@ def classify(bw: np.ndarray, learned: dict | None = None) -> tuple[int, float]:
     d = max(font, key=font.get)
     classify.margin = order[0] - (order[1] if len(order) > 1 else 0.0)   # 둘째 후보와의 차이 (배우기에 씀)
     return d, font[d]
+
+
+HOLES = {0: (1,), 1: (0,), 2: (0,), 3: (0,), 4: (0, 1), 5: (0,), 6: (1,), 7: (0,), 8: (2, 1), 9: (1,)}
+
+
+def _holes(bw: np.ndarray) -> int:
+    """글자 안의 막힌 빈 곳 수 (테두리에 닿지 않은 바탕 덩어리, 아주 작은 것 빼고)."""
+    from scipy import ndimage as nd
+    pad = np.pad(~bw, 1, constant_values=True)
+    lab, n = nd.label(pad)
+    border = set(np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]])))
+    sizes = nd.sum(np.ones_like(lab), lab, index=range(1, n + 1))
+    min_size = max(2, bw.size * 0.015)
+    return sum(1 for i, sz in zip(range(1, n + 1), sizes) if i not in border and sz >= min_size)
 
 
 def learn(samples: list[tuple[int, float, np.ndarray]]) -> dict:
