@@ -266,6 +266,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     segs, key = A.chord_data(an)
     scale = key.scale
     off = R.bar_offset(an)
+    measure = R.bars(an, off)                               # 곡 중간 박자표 바뀜까지
     segs = E.apply_chords(segs, edits, measure, off)        # 3-3
     melody = R.melody_line(an, level)            # 3-1: rhythm-cleaned; no vocal -> guitar top line
     melody, _ = ch.snap_line(melody, segs, scale, max_len=2 * GRID)
@@ -308,12 +309,12 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     allev = [e for _, ev in content for e in ev]
     if not allev:
         raise ValueError("만들 음표가 없습니다")
-    end = max(e[0] + e[1] for e in allev) // measure * measure + measure
+    end = R.bar_start(measure, R.bar_number(measure, max(e[0] + e[1] for e in allev)) + 1)
     segs = ch.shifted(segs, off)
     bpm = E.tempo(edits, grid.tempo)
 
     # 3) music21 parts; piano roles share one grand staff
-    ts = f"{bpb}/4"
+    ts = measure.time_signatures()
     counts: dict[str, int] = {}
     for p in parts:
         counts[p["instrument"]] = counts.get(p["instrument"], 0) + 1
@@ -409,7 +410,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     E.write_parts(parts_path, roles, segs, key, measure, bpm)
     return {"arrangement": "custom", "parts": parts, "tab_gp5": str(tab_path) if tab_path else None, "description": describe(parts), "key": str(key),
             "parts_json": str(parts_path), "edits": E.describe(edits),
-            "tempo": bpm, "time_signature": ts, "measures": end // measure, "chord_symbols": n_symbols,
+            "tempo": bpm, "time_signature": f"{bpb}/4", "measures": R.bar_number(measure, end) - 1, "chord_symbols": n_symbols,
             "chords": ch.to_json(segs, key, TPB),
             "notes": {f"{ROLE_KO[p['role']]} {CATALOG[p['instrument']].ko}": sum(len(e[2]) for e in ev)
                       for p, ev in content}}

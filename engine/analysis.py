@@ -27,6 +27,7 @@ class GridInfo:
         self.num_beats = d["num_beats"]
         self.tab_shift = d.get("tab_shift", 0)
         self.tempo = d["tempo"]
+        self.meters = d.get("meters") or []
 
 
 SOURCES = ("vocals", "guitar", "bass", "drums", "piano")   # what a song can contain (pipeline 이 자동 감지)
@@ -113,7 +114,8 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         "sources": sorted(want),
         "lead": lead,                 # 합주곡: 멜로디를 맡은 악기 무리 (multi.FAMILIES), MR 멜로디 악기: "melody"
         "grid": {"beats": [float(b) for b in grid.beats], "origin": int(grid.origin), "num_beats": int(grid.num_beats),
-                 "tab_shift": int(grid.tab_shift), "tempo": int(grid.tempo)},
+                 "tab_shift": int(grid.tab_shift), "tempo": int(grid.tempo),
+                 "meters": [list(map(int, m)) for m in getattr(grid, "meters", [])]},
         "melody": melody,
         "vocal_stats": {"noise_removed": quiet + dropped, "octave_slips_fixed": moved},
         "guitar": guitar,

@@ -154,7 +154,7 @@ def _templates() -> tuple[np.ndarray, list[tuple[int, str]]]:
 
 
 def extract(stems: str | Path, beats_sec, origin: int, tpb: int, ticks_of=None, stay: float = 0.85,
-            beats_per_bar: int = 4) -> tuple[list[Segment], Key]:
+            beats_per_bar=4) -> tuple[list[Segment], Key]:
     """Chord segments on the beat grid.
 
     beats_sec: beat times (seconds) of the grid, origin: grid index of tick 0 (as score.Grid.origin),
@@ -196,10 +196,15 @@ def _viterbi(prob: np.ndarray, ticks: list[int], tpb: int, beats_per_bar: int, s
     sw = max(stay, STAY_WEAK)
 
     def stay_at(b: int) -> float:
-        pos = (ticks[b] // tpb) % beats_per_bar if beats_per_bar else 0
+        # beats_per_bar: 박 수(int) 또는 rhythm.Bars(곡 중간 박자표 바뀜 — 3/4 마디에서는 첫 박만 쉽게 바뀜)
+        if hasattr(beats_per_bar, "beat_in_bar"):
+            pos, k = beats_per_bar.beat_in_bar(ticks[b])
+        else:
+            k = beats_per_bar
+            pos = (ticks[b] // tpb) % k if k else 0
         if pos == 0:
             return STAY_BAR
-        if beats_per_bar == 4 and pos == 2:
+        if k == 4 and pos == 2:
             return STAY_HALF
         return sw
 
@@ -414,7 +419,11 @@ def chord_tone_ratio(events, segs: list[Segment]) -> float:
 
 def for_grid(stems, grid, tpb: int) -> tuple[list[Segment], Key]:
     """extract() on a score.Grid, so chord ticks match the parts' ticks exactly."""
-    return extract(stems, grid.beats, grid.origin, tpb, ticks_of=grid.ticks, beats_per_bar=grid.num_beats)
+    bpb = grid.num_beats
+    if getattr(grid, "meters", None):
+        import rhythm as R
+        bpb = R.Bars(grid.num_beats * tpb, [(b * tpb, k, n) for b, k, n in grid.meters])
+    return extract(stems, grid.beats, grid.origin, tpb, ticks_of=grid.ticks, beats_per_bar=bpb)
 
 
 # 조 밖 음(반음계 음)의 관례 이름: 장조 으뜸음에서 #1 ♭3 #4 #5 ♭7 (G장조: G# Bb C# D# F, 단조는 나란한조 기준 —

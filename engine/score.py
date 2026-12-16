@@ -21,8 +21,9 @@ GRID = 240         # 16th-note grid
 
 # ---------- beat grid -------------------------------------------------------------------------------------
 class Grid:
-    def __init__(self, beats, origin, num_beats, tab_shift=0):
+    def __init__(self, beats, origin, num_beats, tab_shift=0, meters=None):
         self.tab_shift = tab_shift  # grid tick where the guitar tab's tick 0 sits (Guitab drops leading empty bars)
+        self.meters = list(meters or [])   # 곡 중간 박자표 바뀜 [[시작 박, 박 수, 마디 수]] (rhythm.detect_meters)
         self.beats = np.asarray(beats, float)
         self.period = float(np.median(np.diff(self.beats)))
         self.origin, self.num_beats = origin, num_beats
@@ -44,24 +45,50 @@ def make_grid(audio: str, cache: Path, device: str = "cpu", guitar: bool = True)
     guitar=False: 기타 없는 곡 — 원음 전체에서 박자만 (tab_shift 0)."""
     if cache.exists():
         d = json.loads(cache.read_text())
-        return Grid(d["beats"], d["origin"], d["num_beats"], d.get("tab_shift", 0))
+        return Grid(d["beats"], d["origin"], d["num_beats"], d.get("tab_shift", 0), d.get("meters"))
     from guitab.tab import BeatGrid, detect_beats
     shift = 0
-    if guitar:
-        from guitab.inference import transcribe_file
-        from guitab.paths import DEFAULT_CHECKPOINT
-        notes, onset = transcribe_file(str(DEFAULT_CHECKPOINT), audio, device, {}, None, with_onset=True)
-        beats, downs = detect_beats(audio, device, onset)
-    else:
-        notes, (beats, downs) = [], detect_beats(audio, device, None)
+    with _downbeat_activation() as act:
+        if guitar:
+            from guitab.inference import transcribe_file
+            from guitab.paths import DEFAULT_CHECKPOINT
+            notes, onset = transcribe_file(str(DEFAULT_CHECKPOINT), audio, device, {}, None, with_onset=True)
+            beats, downs = detect_beats(audio, device, onset)
+        else:
+            notes, (beats, downs) = [], detect_beats(audio, device, None)
     g = BeatGrid(beats, downs)
     measure = g.num_beats * TPB
     if notes:
         first = min(g.ticks(n["onset"], GRID) for n in notes)
         shift = (first // measure) * measure  # same rule as guitab.tab.notes_to_tokens
+    import rhythm as R
+    meters = R.detect_meters(act.get("beats"), int(g.num_beats), int(g.origin))
     cache.write_text(json.dumps({"beats": list(map(float, g.beats)), "origin": int(g.origin),
-                                 "num_beats": int(g.num_beats), "tab_shift": int(shift)}))
-    return Grid(g.beats, g.origin, g.num_beats, int(shift))
+                                 "num_beats": int(g.num_beats), "tab_shift": int(shift), "meters": meters}))
+    return Grid(g.beats, g.origin, g.num_beats, int(shift), meters)
+
+
+class _downbeat_activation:
+    """detect_beats 안에서 guitab.beats.pick_downbeats 가 받는 '마디 첫 박' 확률을 박마다 꺼낸다.
+    (guitab 은 곡 전체에 박자 하나만 고르므로, 중간 박자표 바뀜은 이 값으로 rhythm.detect_meters 가 찾는다)"""
+
+    def __enter__(self):
+        import guitab.beats as B
+        self.mod, self.orig, self.out = B, B.pick_downbeats, {}
+
+        def spy(beats, down_act, *a, **k):
+            try:
+                fr = np.clip(np.round(np.asarray(beats) * B.FPS).astype(int), 0, len(down_act) - 1)
+                self.out["beats"] = [float(x) for x in np.asarray(down_act, dtype=float)[fr]]
+            except Exception as e:      # 박자표 바뀜은 덤 — 실패해도 박 추적은 그대로
+                print(f"[grid] downbeat activation unavailable: {e!r}")
+            return self.orig(beats, down_act, *a, **k)
+        B.pick_downbeats = spy
+        return self.out
+
+    def __exit__(self, *exc):
+        self.mod.pick_downbeats = self.orig
+        return False
 
 
 # ---------- parts as (tick, length_ticks, [midi pitches]) events -------------------------------------------
@@ -273,7 +300,8 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
     inst.partAbbreviation = name
     part.insert(0, inst)
     part.insert(0, clef_obj)
-    part.insert(0, meter.TimeSignature(ts))
+    for t_sig, sig in ([(0, ts)] if isinstance(ts, str) else ts):   # ts: "4/4" 또는 [(틱, "3/4"), ...] (rhythm.Bars)
+        part.insert(t_sig / TPB, meter.TimeSignature(sig))
     if ks is not None and not drums:
         part.insert(0, key.KeySignature(ks.sharps))
     events = sorted(e for e in events if e[0] >= 0)
@@ -399,12 +427,12 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
 
     grid = A.GridInfo(an["grid"])
     bpb = grid.num_beats
-    ts = f"{bpb}/4"
-    measure = bpb * TPB
     present = R.parts_present(an)
     segs, ckey = A.chord_data(an)
     scale = ckey.scale
     off = R.bar_offset(an)                                  # 마디 1 = 틱 0 (모든 편성 공통)
+    measure = R.bars(an, off)                               # int(한 마디 틱) 그대로 + 곡 중간 박자표 바뀜
+    ts = measure.time_signatures()
     segs = E.apply_chords(segs, edits, measure, off)        # 3-3: 코드 수정은 반주를 만들기 전에
 
     gtr = R.guitar_events(an, level, segs) if present["guitar"] else []
@@ -451,7 +479,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     if not allev:
         raise ValueError("만들 음표가 없습니다")
     end = max(e[0] + e[1] for e in allev)
-    end = (end // measure + 1) * measure
+    end = R.bar_start(measure, R.bar_number(measure, end) + 1)
     bpm = E.tempo(edits, grid.tempo)
 
     ks = ckey.m21()   # the key the chords were extracted in (chord names match)
@@ -538,8 +566,9 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
             "tempo_fix": an.get("tempo_fix", 1.0),
             "chord_tone_ratio": {"guitar": ch.chord_tone_ratio(gtr, segs), "bass": ch.chord_tone_ratio(bas, segs)},
             "snapped": {"vocal": moved_v, "bass": moved_b, "guitar_dropped": dropped_g},
-            "vocal_octave_shift": k, "tempo": bpm, "time_signature": ts,
-            "measures": end // measure,
+            "vocal_octave_shift": k, "tempo": bpm, "time_signature": f"{bpb}/4",
+            "meter_changes": [list(r) for r in measure.runs],
+            "measures": R.bar_number(measure, end) - 1,
             "notes": {"vocal": len(voc), "guitar": sum(len(e[2]) for e in gtr), "bass": len(bas),
                       "piano": sum(len(e[2]) for e in pno),
                       "drums": sum(len(e[2]) for e in drm)}}

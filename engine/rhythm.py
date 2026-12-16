@@ -84,6 +84,8 @@ def fix_tempo(an: dict) -> float:
         g["beats"], g["origin"] = beats[keep::2], g["origin"] // 2
     g["tempo"] = int(round(g["tempo"] * s))
     g["tab_shift"] = int(g.get("tab_shift", 0) * s)
+    if g.get("meters"):          # 박자표 바뀜: 두 배면 한 마디가 두 마디로(4/4 한 마디 = 새 4박 두 마디와 같은 규칙)
+        g["meters"] = [[b * 2, k, n * 2] for b, k, n in g["meters"]] if s == 2.0 else []
     return s
 
 
@@ -351,6 +353,125 @@ def bar_offset(an: dict) -> int:
     if not firsts:
         return 0
     return -(min(firsts) // measure) * measure
+
+
+# ---------- 곡 중간 박자표 바뀜 (4/4 속 3/4 몇 마디) ---------------------------------------------------------
+METER_GAIN = 6.0     # 바뀐 박자로 읽은 점수가 이만큼(자연로그) 높아야 인정 ('비밀' 39~42마디 10.5, 시험곡 오탐 최고 -3.4)
+METER_EPS = 0.02
+
+
+def _bar_fit(a, i: int, k: int) -> float:
+    """박 i 에서 시작하는 k박 마디가 '마디 첫 박' 확률 a 에 맞는 정도: 첫 박 log(a), 여린박 log(1-a),
+    4박자 3박(반마디)은 중립 (피아노 곡은 반마디에도 첫 박처럼 힘이 들어간다)."""
+    import math
+    s = math.log(a[i])
+    for j in range(1, k):
+        if i + j < len(a) and not (k == 4 and j == 2):
+            s += math.log(1 - a[i + j])
+    return s
+
+
+def detect_meters(act, main: int, origin: int) -> list[list[int]]:
+    """Beat This! 의 박마다 '마디 첫 박' 확률(act, beats 와 같은 순서) → [[시작 박(틱 0 = 0), 박 수, 마디 수], ...].
+    main-1 박 마디가 이어진 뒤 원래 마디선 자리로 돌아오는 구간만 찾는다(4/4 속 3/4 네 마디 = 4/4 세 마디).
+    박 추적이 반 마디 밀리는 오류(끝부분 리타르단도 등)는 자리가 돌아오지 않아 걸러진다."""
+    k = main - 1
+    if k < 2 or not act or len(act) < 2 * main:
+        return []
+    a = [min(1 - METER_EPS, max(METER_EPS, float(x))) for x in act]
+    runs = [n for n in range(2, 13) if (n * k) % main == 0]
+    cands = []
+    for s in range(origin % main, len(a), main):
+        for n in runs:
+            span = n * k
+            if s + span > len(a):
+                break
+            base = sum(_bar_fit(a, s + b * main, main) for b in range(span // main))
+            alt = sum(_bar_fit(a, s + b * k, k) for b in range(n))
+            cands.append((alt - base, s, n))
+    taken, out = [], []
+    for g, s, n in sorted(cands, reverse=True):
+        if g < METER_GAIN:
+            break
+        e = s + n * k
+        if any(s < e2 and s2 < e for s2, e2 in taken):
+            continue
+        taken.append((s, e))
+        out.append([s - origin, k, n])
+    return sorted(out)
+
+
+class Bars(int):
+    """한 마디 틱(주 박자, int 로 그대로 쓰임) + 곡 중간 박자표 바뀜 runs [(시작 틱, 박 수, 마디 수)].
+    runs 는 늘 원래 마디선 자리로 돌아오므로(detect_meters) 그 밖의 마디선은 주 박자의 배수 그대로다."""
+
+    def __new__(cls, measure: int, runs=()):
+        o = super().__new__(cls, int(measure))
+        o.runs = sorted((int(t), int(k), int(n)) for t, k, n in runs)
+        o.main = int(measure) // TPB
+        return o
+
+    def starts(self, until: int) -> list[int]:
+        """틱 until 을 넘는 첫 마디까지의 마디 시작 틱."""
+        out, t, runs = [], 0, list(self.runs)
+        while True:
+            out.append(t)
+            if t > until:
+                return out
+            if runs and runs[0][0] == t:
+                _, k, n = runs.pop(0)
+                out += [t + i * k * TPB for i in range(1, n)]
+                t += n * k * TPB
+            else:
+                t += int(self)
+
+    def start(self, n: int) -> int:
+        """n 마디(1부터)의 시작 틱."""
+        if not self.runs:
+            return (n - 1) * int(self)
+        until = (n + sum(r[2] for r in self.runs)) * int(self)
+        return self.starts(until)[n - 1]
+
+    def number(self, t: int) -> int:
+        """틱 t 가 있는 마디 번호(1부터)."""
+        if not self.runs:
+            return t // int(self) + 1
+        import bisect
+        return bisect.bisect_right(self.starts(max(t, 0)), t)
+
+    def beat_in_bar(self, t: int) -> tuple[int, int]:
+        """(마디 안 몇째 박(0부터), 그 마디 박 수)."""
+        if not self.runs:
+            return (t // TPB) % self.main, self.main
+        for s, k, n in self.runs:
+            if s <= t < s + n * k * TPB:
+                return ((t - s) // TPB) % k, k
+        return (t // TPB) % self.main, self.main
+
+    def time_signatures(self):
+        """music21 에 넣을 박자표: 바뀜이 없으면 '4/4', 있으면 [(틱, '3/4'), ...]."""
+        ts = f"{self.main}/4"
+        if not self.runs:
+            return ts
+        out = [(0, ts)]
+        for s, k, n in self.runs:
+            out += [(s, f"{k}/4"), (s + n * k * TPB, ts)]
+        return out
+
+
+def bars(an: dict, off: int = 0) -> Bars:
+    """악보 좌표(마디 1 = 틱 0, off = bar_offset)의 마디. 박자표 바뀜은 an["grid"]["meters"]."""
+    g = an["grid"]
+    runs = [(b * TPB + off, k, n) for b, k, n in g.get("meters") or [] if b * TPB + off >= 0]
+    return Bars(g["num_beats"] * TPB, runs)
+
+
+def bar_start(measure: int, n: int) -> int:
+    return measure.start(n) if isinstance(measure, Bars) else (n - 1) * measure
+
+
+def bar_number(measure: int, t: int) -> int:
+    return measure.number(t) if isinstance(measure, Bars) else t // measure + 1
 
 
 def parts_present(an: dict) -> dict[str, bool]:

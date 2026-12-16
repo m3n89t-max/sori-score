@@ -119,6 +119,7 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     segs, ckey = A.chord_data(an)
     scale = ckey.scale
     off = R.bar_offset(an)
+    measure = R.bars(an, off)                               # 곡 중간 박자표 바뀜까지
     segs = E.apply_chords(segs, edits, measure, off)        # 3-3
     # 3-1: rhythm-cleaned lines; easy level: accompaniment rewritten from the chords; no vocal: guitar top line
     gtr = R.guitar_events(an, level, segs)
@@ -139,13 +140,13 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     allev = line + accomp + bass + harmony
     if not allev:
         raise ValueError("만들 음표가 없습니다")
-    end = (max(e[0] + e[1] for e in allev) // measure + 1) * measure
+    end = R.bar_start(measure, R.bar_number(measure, max(e[0] + e[1] for e in allev)) + 1)
     bpm = E.tempo(edits, grid.tempo)
 
     ks = ckey.m21()   # the key the chords were extracted in (chord names match)
 
     name, inst_cls, clef_cls = INSTRUMENTS[instrument]
-    ts = f"{grid.num_beats}/4"
+    ts = measure.time_signatures()
     if parts == 4:
         staves = [("1 (멜로디)", line), ("2 (화음 선율)", harmony), ("3 (반주)", accomp), ("4 (베이스)", bass)]
         roles_named = [("melody", 1), ("harmony", 2), ("accomp", 3), ("bass", 4)]
@@ -183,10 +184,10 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     return {"key": str(ckey), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
             "snapped": {"melody": moved_v, "guitar_dropped": dropped_g}, "parts_json": str(parts_path),
             "edits": E.describe(edits),
-            "tempo": bpm, "time_signature": ts, "melody_octave_shift": k,
+            "tempo": bpm, "time_signature": f"{grid.num_beats}/4", "melody_octave_shift": k,
             "vocal_noise_removed": quiet + dropped, "octave_slips_fixed": moved, "melody_notes": len(line),
             "harmony_notes": len(harmony), "accomp_events": len(accomp), "bass_notes": len(bass),
-            "measures": end // measure}
+            "measures": R.bar_number(measure, end) - 1}
 
 
 def main():

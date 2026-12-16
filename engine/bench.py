@@ -99,7 +99,7 @@ def rechord(an: dict, stems: Path) -> dict:
     import chords as ch
     from score import Grid
     g = an["grid"]
-    grid = Grid(g["beats"], g["origin"], g["num_beats"], g.get("tab_shift", 0))
+    grid = Grid(g["beats"], g["origin"], g["num_beats"], g.get("tab_shift", 0), g.get("meters"))
     segs, key = ch.for_grid(stems, grid, an["tpb"])
     out = dict(an)
     out["chords"] = [[s.tick, s.length, s.root, s.quality] + ([s.name] if s.name else []) for s in segs]
@@ -252,6 +252,24 @@ def piano_rhythm(ref: dict, an: dict, t_of, events=None) -> float:
 
 
 # ---------- 편곡이 되는지 ----------
+def score_meters(ref: list, an: dict) -> float:
+    """박자표: 정답 meters [[마디, 박 수, 마디 수]](악보 마디 번호) 와 채보 grid.meters 를 마디마다 박 수로 비교 (%)."""
+    import rhythm as R
+    measure = an["grid"]["num_beats"] * R.TPB
+    got = R.bars(an, R.bar_offset(an))
+    runs = []
+    for bar, k, n in sorted(ref):          # 정답 마디 번호 → 틱 (앞 구간들의 길이를 따라가며)
+        want = R.Bars(measure, runs)
+        runs.append((want.start(bar), k, n))
+    want = R.Bars(measure, runs)
+    last = max(t + l for t, l, _ in an.get("piano", []) + an["melody"] + an["bass"]) if (an.get("piano") or an["melody"] or an["bass"]) else measure
+    ws, gs = want.starts(last), got.starts(last)
+    wl = [b - a for a, b in zip(ws, ws[1:])]
+    gl = [b - a for a, b in zip(gs, gs[1:])]
+    n = max(len(wl), 1)
+    return round(100 * sum(1 for a, b in zip(wl, gl) if a == b) / n, 1)
+
+
 def arranges(an: dict) -> str:
     import pipeline
     tmp = Path(tempfile.mkdtemp())
@@ -326,6 +344,8 @@ def main() -> None:
             res.update(score_piano(meta["piano"], an))
             if meta.get("melody_pages"):
                 res["멜로디"] = score_piano_melody(meta["piano"], meta["melody_pages"], an)
+        if "meters" in meta:
+            res["박자표"] = score_meters(meta["meters"], an)
         if not a.no_arrange:
             res["_편곡"] = arranges(an)
         results[song.name] = res

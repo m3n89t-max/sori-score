@@ -5,6 +5,8 @@
 export type PartsJson = {
   tpb: number;
   measure: number;
+  /** 곡 중간 박자표가 바뀌면 마디 시작 틱 목록 (없으면 모든 마디가 measure 길이) */
+  bars?: number[];
   tempo: number;
   parts: Record<string, [number, number, number[]][]>;
   chords: [number, number, string][];
@@ -47,16 +49,26 @@ export function describeBars(data: PartsJson, part: string, bar: number, barEnd:
   const beats = M / data.tpb;
   const lines: string[] = [];
   const last = Math.max(0, ...Object.values(data.parts).flat().map(([t, l]) => t + l));
-  const lastBar = Math.ceil(last / M);
+  const starts = data.bars;
+  /** b 마디(1부터)의 시작 틱 */
+  const barStart = (b: number): number => {
+    if (!starts || starts.length === 0) return (b - 1) * M;
+    if (b - 1 < starts.length) return starts[b - 1];
+    return starts[starts.length - 1] + (b - starts.length) * M;
+  };
+  const lastBar = starts && starts.length
+    ? Math.max(1, starts.filter((s) => s < last).length)
+    : Math.ceil(last / M);
   const hi = Math.min(barEnd, lastBar);
   if (bar > lastBar) return `이 악보는 ${lastBar}마디까지입니다.`;
   for (const role of match) {
     const ev = data.parts[role];
     if (match.length > 1) lines.push(`[${ROLE_KO[role.split(" ")[0]] ?? role}${role.includes(" ") ? ` ${role.split(" ")[1]}` : ""}]`);
     for (let b = bar; b <= hi; b++) {
-      const lo = (b - 1) * M;
-      const inBar = ev.filter(([t]) => t >= lo && t < lo + M);
-      const chords = data.chords.filter(([t]) => t >= lo && t < lo + M).map(([t, , name]) => `${name}@박${(t - lo) / data.tpb + 1}`);
+      const lo = barStart(b);
+      const hiTick = barStart(b + 1);
+      const inBar = ev.filter(([t]) => t >= lo && t < hiTick);
+      const chords = data.chords.filter(([t]) => t >= lo && t < hiTick).map(([t, , name]) => `${name}@박${(t - lo) / data.tpb + 1}`);
       const chordTxt = chords.length ? ` (코드 ${chords.join(" ")})` : "";
       if (inBar.length === 0) {
         lines.push(`${b}마디${chordTxt}: 쉼`);
@@ -71,7 +83,9 @@ export function describeBars(data: PartsJson, part: string, bar: number, barEnd:
             : noteName(ps[0]);
         return `${i + 1}:박${Number.isInteger(beat) ? beat : beat.toFixed(2)} ${name} ${durName(l, data.tpb)}`;
       });
-      lines.push(`${b}마디${chordTxt}: ${notes.join(", ")}`);
+      const barBeats = (hiTick - lo) / data.tpb;
+      const meterTxt = barBeats !== beats ? ` [${barBeats}/4]` : "";
+      lines.push(`${b}마디${meterTxt}${chordTxt}: ${notes.join(", ")}`);
     }
   }
   lines.push(`(${beats}/4 박자, ♩=${data.tempo}, ${data.key}. 번호 n: 은 그 마디 안 n번째 음 = set_pitch/delete_note 의 index)`);

@@ -177,7 +177,8 @@ def style_lookup(edits: list[dict] | None, part_keys: tuple[str, ...], measure: 
         return None
 
     def at(t: int) -> str | None:
-        bar = (t + off) // measure + 1
+        import rhythm as R
+        bar = R.bar_number(measure, t + off)
         hit = None
         for e in rules:                    # 뒤에 한 편집이 앞의 것을 덮는다
             if e.get("bar", 1) <= bar <= e.get("bar_end", 10_000):

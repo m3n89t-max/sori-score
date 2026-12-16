@@ -110,7 +110,9 @@ def validate(edits) -> list[dict]:
 
 # ---------- 적용 -------------------------------------------------------------------------------------------------
 def _in_bars(t: int, e: dict, measure: int) -> bool:
-    return (e["bar"] - 1) * measure <= t < e.get("bar_end", e["bar"]) * measure
+    """measure: 한 마디 틱 또는 rhythm.Bars(곡 중간 박자표 바뀜)."""
+    import rhythm as R
+    return R.bar_start(measure, e["bar"]) <= t < R.bar_start(measure, e.get("bar_end", e["bar"]) + 1)
 
 
 def _nth(ev, e: dict, measure: int):
@@ -161,7 +163,8 @@ def apply_parts(parts: dict[str, list], edits: list[dict], measure: int) -> dict
                 out[role] = [(t, l, [p + e["semitones"] for p in ps]) if _in_bars(t, e, measure) else (t, l, ps)
                              for t, l, ps in ev]
             elif op == "simplify":
-                out[role] = _simplify(ev, (e["bar"] - 1) * measure, e["bar_end"] * measure)
+                import rhythm as R
+                out[role] = _simplify(ev, R.bar_start(measure, e["bar"]), R.bar_start(measure, e["bar_end"] + 1))
             elif op in ("set_pitch", "delete_note"):
                 i = _nth(ev, e, measure)
                 if i is None:
@@ -187,8 +190,9 @@ def apply_chords(segs, edits: list[dict], measure: int, off: int):
         if e["op"] != "set_chord":
             continue
         root, quality, name = ch.parse_name(e["chord"])
-        start = (e["bar"] - 1) * measure + (e["beat"] - 1) * TPB - off
-        end = e["bar"] * measure - off
+        import rhythm as R
+        start = R.bar_start(measure, e["bar"]) + (e["beat"] - 1) * TPB - off
+        end = R.bar_start(measure, e["bar"] + 1) - off
         new = []
         for s in segs:
             s_end = s.tick + s.length
@@ -245,10 +249,14 @@ def write_parts(path, parts: dict[str, list], segs, key, measure: int, tempo_bpm
     """<out>_parts.json: 역할별 이벤트(악보 좌표)와 코드. 화면이 이걸 읽어 "12마디에 뭐가 있나"를 글로 만든다."""
     import chords as ch
     data = {
-        "tpb": TPB, "measure": measure, "tempo": tempo_bpm,
+        "tpb": TPB, "measure": int(measure), "tempo": tempo_bpm,
         "parts": {role: [[t, l, ps] for t, l, ps in ev] for role, ev in parts.items() if ev},
         "chords": [[s.tick, s.length, s.label(key.flats)] for s in segs if s.root >= 0 and s.tick >= 0],
         "key": str(key) if not isinstance(key, str) else key,
     }
+    runs = getattr(measure, "runs", None)
+    if runs:                     # 곡 중간 박자표 바뀜: 마디 시작 틱 목록 (화면 score-text.ts 가 마디 번호를 맞춤)
+        last = max([t + l for ev in parts.values() for t, l, _ in ev] or [0])
+        data["bars"] = measure.starts(last)
     Path(path).write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     _ = ch
