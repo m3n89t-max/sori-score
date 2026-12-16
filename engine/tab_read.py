@@ -166,7 +166,12 @@ def read_image(img: np.ndarray, beats: float = 4.0, learned: dict | None = None,
     band = ink[top:bot + 1]
     # 마디선: 6줄 전체를 지나는 세로줄
     full = band[:, :].mean(axis=0) > 0.95
-    bars = [int((a + b - 1) / 2) for a, b in _runs(full)]
+    # 맨 윗줄 음의 기둥도 6줄을 다 지난다: 오선 아래로 이어지면 기둥 (마디선은 오선에서 끝난다)
+    under = ink[int(L[5] + 0.6 * d):int(L[5] + 1.4 * d)]
+
+    def is_bar(a: int, b: int) -> bool:
+        return under.size == 0 or under[:, max(0, a - 1):b + 1].mean(axis=0).max() < 0.5
+    bars = [int((a + b - 1) / 2) for a, b in _runs(full) if is_bar(a, b)]
     bars = sorted({x0, x1, *bars})
     merged = [bars[0]]
     for b in bars[1:]:
@@ -270,6 +275,9 @@ def read_image(img: np.ndarray, beats: float = 4.0, learned: dict | None = None,
             continue                             # 맨 앞 'TAB' 표시 자리
         lengths = [_stem_length(ink, x, L, d) for x, _ in cols]
         pos = _positions([x for x, _ in cols], lengths, a, b, beats)
+        walked = _walk(cols, _stems(ink, a, b, L, d), d, beats)
+        if walked is not None:
+            pos, lengths = walked
         notes = []
         for (x, frets), p, ln in zip(cols, pos, lengths):
             ps = sorted({TUNING[s] + f for s, f in frets if 0 <= f <= 24})
@@ -339,12 +347,12 @@ def _stem_length(ink: np.ndarray, x: float, L: list[float], d: float) -> float |
         c = xs + dx
         if not 0 <= c < ink.shape[1]:
             continue
-        col = ink[y0:y1, c]
+        col = ink[y0:y1, max(0, c - 1):c + 2].any(axis=1)   # 기둥 굵기 안 한 점 빈 곳(흐린 화면)은 잇는다
         rr = _runs(col)
         if rr and max(b - a for a, b in rr) > 1.2 * d:
             a, b = max(rr, key=lambda r: r[1] - r[0])
-            best = (c, y0 + b)
-            break
+            if best is None or y0 + b > best[1]:      # 기둥 끝(꼬리 자리)까지 가장 길게 닿는 세로줄
+                best = (c, y0 + b)
     if best is None:
         return None
     c, yb = best
@@ -359,6 +367,92 @@ def _stem_length(ink: np.ndarray, x: float, L: list[float], d: float) -> float |
             beams += 1
         in_beam = on
     return {0: 1.0, 1: 0.5, 2: 0.25}.get(beams, 0.125)
+
+
+def _stems(ink: np.ndarray, a: int, b: int, L: list[float], d: float) -> list[tuple[float, float]]:
+    """마디 안 오선 아래 기둥 모두 (x, 길이 박). 오선에 붙은 기둥은 꼬리 수로 4분·8분·16분, 따로 떨어진 짧은 기둥은
+    2분음표(Guitar Pro TAB 표기). 숫자 없는 기둥(벤드 되돌림 등 붙은 음)도 시간을 차지하므로 함께 돌려준다."""
+    y0, y1 = int(L[5] + 0.4 * d), min(ink.shape[0], int(L[5] + 5 * d))
+    lo, hi = int(a + 0.3 * d), int(b - 0.3 * d)
+    if hi <= lo or y1 <= y0:
+        return []
+    reg = ink[y0:y1, lo:hi]
+    best = []
+    for c in range(reg.shape[1]):
+        rr = _runs(reg[:, c])
+        best.append(max(rr, key=lambda r: r[1] - r[0]) if rr else None)
+    out, c = [], 0
+    while c < len(best):
+        r = best[c]
+        if r is None or r[1] - r[0] < 0.4 * d:
+            c += 1
+            continue
+        e = c
+        while e + 1 < len(best) and best[e + 1] is not None and best[e + 1][1] - best[e + 1][0] >= 0.4 * d:
+            e += 1
+        if e - c + 1 <= 0.3 * d:                 # 가는 세로 줄만 (넓으면 쉼표·글자)
+            k = max(range(c, e + 1), key=lambda i: best[i][1] - best[i][0])
+            top, bot = best[k]
+            x = lo + (c + e) / 2
+            if top <= 0.2 * d or bot - top >= 1.2 * d:
+                ln = _stem_length(ink, x, L, d) or 1.0
+            else:
+                ln = 2.0
+            out.append([x, ln, y0 + bot])
+        c = e + 1
+    return [(x, ln) for x, ln, _ in _triplets(ink, out, d)]
+
+
+def _triplets(ink: np.ndarray, stems: list, d: float) -> list:
+    """꼬리 아래 '3'(셋잇단 괄호): 가장 가까운 기둥 셋의 길이를 2/3 로."""
+    from scipy import ndimage as nd
+    if len(stems) < 3:
+        return stems
+    yb = int(np.median([s[2] for s in stems]))
+    xa, xb = int(min(s[0] for s in stems) - d), int(max(s[0] for s in stems) + d)
+    reg = ink[yb + int(0.1 * d):min(ink.shape[0], yb + int(1.8 * d)), max(0, xa):xb]
+    if reg.size == 0:
+        return stems
+    lab, n = nd.label(reg)
+    for i, sl in enumerate(nd.find_objects(lab), 1):
+        h, w = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+        if not (0.35 * d <= h <= 1.0 * d and 0.15 * d <= w <= 0.8 * d):
+            continue
+        digit, score = classify(lab[sl] == i)
+        if digit != 3 or score < MIN_MATCH:
+            continue
+        cx = max(0, xa) + (sl[1].start + sl[1].stop) / 2
+        near = sorted(range(len(stems)), key=lambda k: abs(stems[k][0] - cx))[:3]
+        if max(abs(stems[k][0] - cx) for k in near) > 3 * d:
+            continue
+        for k in near:
+            stems[k][1] = stems[k][1] * 2 / 3
+    return stems
+
+
+def _walk(cols: list, stems: list, d: float, beats: float):
+    """기둥을 왼쪽부터 차례로 시간에 놓고 숫자 묶음을 가까운 기둥에 붙인다. 기둥 길이 합이 마디보다 길거나
+    기둥 없는 숫자가 있으면 None (x 비례로). 기둥이 하나도 없고 숫자 묶음이 하나면 온음표."""
+    if not cols:
+        return None
+    if not stems:
+        return ([0.0], [float(beats)]) if len(cols) == 1 else None
+    t, at = 0.0, []
+    for x, ln in stems:
+        at.append((x, t, ln))
+        t += ln
+    if t > beats + 1e-6:
+        return None
+    pos, lens = [], []
+    for x, _ in cols:
+        k = min(range(len(at)), key=lambda i: abs(at[i][0] - x))
+        if abs(at[k][0] - x) > 0.6 * d:
+            return None
+        pos.append(at[k][1])
+        lens.append(at[k][2])
+    if len(set(pos)) < len(pos):
+        return None
+    return pos, lens
 
 
 def _positions(xs: list[float], lengths: list, a: int, b: int, beats: float) -> list[float]:

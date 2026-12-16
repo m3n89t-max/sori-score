@@ -241,8 +241,14 @@ def _paper_end(rgb: np.ndarray, sysm: list[Staff], y1: int) -> float:
     paper = np.percentile(g[int(sysm[0].top):int(s.bottom)], 80)
     y0 = int(s.bottom + s.space)
     dark = (g[y0:y1] < paper - 45).mean(axis=1) > 0.4
-    hit = np.flatnonzero(dark)
-    return float(y0 + hit[0] - 2) if len(hit) else float(y1)
+    # 한 줄 간격 넘게 이어져야 종이 밖: 촘촘한 꼬리(빔)·셋잇단 괄호 줄은 몇 점 두께라 종이로 본다 ('Canon Rock' TAB)
+    need = max(2, int(0.8 * s.space))
+    run = 0
+    for i, on in enumerate(dark):
+        run = run + 1 if on else 0
+        if run >= need:
+            return float(y0 + i - run + 1 - 2)
+    return float(y1)
 
 
 def _crop(rgb: np.ndarray, sysm: list[Staff], above: float, below: float) -> tuple[float, np.ndarray]:
@@ -604,6 +610,15 @@ def join(strips: list[Strip], files: list[Path | None]) -> dict:
                      "mixed_meter": len(bars_by_len) > 1, "times": times}}
 
 
+def _overlaps(notes: list, beats: float) -> bool:
+    on = sorted({(p, ln) for p, ln, _ in notes})
+    if not on:
+        return False
+    if on[-1][0] + on[-1][1] > beats + 1e-6:
+        return True
+    return any(p + ln > q + 1e-6 for (p, ln), (q, _) in zip(on, on[1:]))
+
+
 def tab_join(strips: list[Strip]) -> dict:
     """TAB 줄 그림들 → sheet_import.build_sheet 가 받는 dict (tab_read 로 읽음). 4/4 로 본다.
     박자 꼬리로 길이 합이 마디와 안 맞은 마디는 x 위치로 놓고 check_bars 에 넣는다."""
@@ -637,7 +652,7 @@ def tab_join(strips: list[Strip]) -> dict:
                 continue
             filled.add(bar_no)
             tick = (bar_no - 1) * measure
-            if sum(ln for _, ln, _ in notes) and abs(sum(ln for _, ln, _ in notes) - beats) > 1e-6:
+            if _overlaps(notes, beats):         # 음이 겹치거나 마디를 넘침 = 길이를 잘못 읽음 (모자람은 쉼표·벤드 되돌림)
                 check.append(bar_no)
             for p, ln, ps in notes:
                 events.append((tick + int(round(p * TPB)), max(TPB // 8, int(round(ln * TPB))), ps))

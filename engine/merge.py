@@ -127,6 +127,12 @@ WARP_SKIP = 0.5           # 소리가 시작되기 전 악보 박 하나를 건�
 WARP_STEP = 0.25          # 박을 건너뛰거나 두 번 쓰는 값 (빠르기가 바뀐 곳에서만)
 
 
+def strips_ok(strips: list) -> bool:
+    """영상 악보 줄 대부분이 소리와 닮았는지: 몇 줄(잘못 읽은 줄, 소리에 묻힌 독주)만 낮아 평균이 처지는 곡('Canon Rock'
+    20줄 중 13줄 0.6 이상, 평균 0.50)도 합친다. 줄마다 화면 시각 ±WARP_WIN 안에서만 짝지으므로 크게 어긋나지 않는다."""
+    return len(strips) >= 4 and sum(v >= STRIP_SIM for v in strips) >= STRIP_SHARE * len(strips)
+
+
 def warp(sheet: dict, sound: dict, scale: float, offset: int):
     """악보 박과 소리 박을 하나씩 짝짓는다(DTW, 박마다 12음 성분). 자유로운 빠르기(루바토)로 소리 박이 구간마다 밀리고
     ('뉴에이지 피아노' 줄마다 +8·-3·-6박), 같은 코드 진행이 되풀이되어 곡 전체 한 자리로는 못 맞춘다.
@@ -196,6 +202,13 @@ def warp(sheet: dict, sound: dict, scale: float, offset: int):
     if len(pairs) < 8:                         # 악보를 거의 다 건너뛴 짝짓기 = 못 맞춤
         return None, 0.0
     sims = [1 - cost[x, y] for x, y in pairs if s_on[x] and a_on[y]]
+    per: dict[int, list[float]] = {}               # 줄마다 닮음 (영상 악보)
+    for x, y in pairs:
+        if s_on[x] and a_on[y] and times:
+            k = next((i for i, z in enumerate(times) if z[0] <= x * TPB / scale < z[1]), None)
+            if k is not None:
+                per.setdefault(k, []).append(1 - cost[x, y])
+    warp.strips = [float(np.mean(v)) for v in per.values() if len(v) >= 4]
     by: dict[int, list[int]] = {}
     for x, y in pairs:
         by.setdefault(y, []).append(x)
@@ -264,6 +277,8 @@ def _line_fit(pairs, times, scale: float, xs, ys):
 
 MIN_SCORE = 0.45          # 정렬 점수(박 성분 코사인 평균)가 이보다 낮으면 합치지 않는다 ('겨울' MR 0.58, 독주 0.86~0.97)
 MIN_MARGIN = 0.06         # 2박 넘게 떨어진 다음 후보보다 이만큼 높아야 (되풀이되는 곡은 20마디 뒤도 꽤 맞는다: '겨울' 0.45)
+STRIP_SIM = 0.6          # 줄 닮음이 이 이상이면 맞은 줄
+STRIP_SHARE = 0.6        # 맞은 줄이 이만큼이면 평균이 MIN_WARP 아래여도 합친다
 MIN_WARP = 0.55           # 영상 악보: 박마다 짝지은 닮음 평균이 이 이상이면 합친다 ('미운사랑' 0.59, '뉴에이지' 0.78)
 MIN_PART = 16             # 소리 쪽 파트가 이만큼 음이 있어야 옮긴다
 
@@ -279,19 +294,27 @@ def merge(sheet: dict, sound: dict) -> dict:
     al = align(sheet, sound)
     info = {"ok": False, **al}
     scale = al["scale"]
+    warp.strips = []
     to_sheet, wsim = warp(sheet, sound, scale, al["offset"])        # 박마다 짝짓기 (루바토·되풀이)
+    strips = list(warp.strips)
+
+    def rank(f, w, st):                          # 맞은 줄 수, 그다음 평균 닮음
+        return (-1, 0.0) if f is None else (sum(v >= STRIP_SIM for v in st), w)
     if (sheet.get("sheet") or {}).get("times") and (to_sheet is None or wsim < MIN_WARP):
         for sc in (1.0, 2.0, 0.5):               # 화면 빠르기로 고른 배율이 안 맞으면 (박 검출이 절반·두 배로 잡힌 소리) 나머지도
             if sc == scale:
                 continue
             al2 = align(sheet, sound, (sc,))
+            warp.strips = []
             f2, w2 = warp(sheet, sound, sc, al2["offset"])
-            if f2 is not None and w2 > wsim:
-                al, scale, to_sheet, wsim = al2, sc, f2, w2
+            if rank(f2, w2, warp.strips) > rank(to_sheet, wsim, strips):
+                al, scale, to_sheet, wsim, strips = al2, sc, f2, w2, list(warp.strips)
         info.update(al)
     info["warp_score"] = wsim
+    if strips:
+        info["strips_ok"] = f"{sum(v >= STRIP_SIM for v in strips)}/{len(strips)}"
     timed = bool((sheet.get("sheet") or {}).get("times")) and to_sheet is not None
-    if timed and wsim >= MIN_WARP:
+    if timed and (wsim >= MIN_WARP or strips_ok(strips)):
         pass                                     # 화면 시각으로 묶은 짝짓기가 맞으면 곡 전체 한 자리의 차이는 안 따짐
     elif al["score"] < MIN_SCORE or al.get("margin", 1.0) < MIN_MARGIN:
         info["reason"] = f"악보와 소리의 박을 맞추지 못함 (점수 {al['score']}, 차이 {al.get('margin')}, 박 짝 {wsim})"

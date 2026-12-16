@@ -137,7 +137,7 @@ def score_melody(ref: dict, an: dict) -> dict:
 
 
 # ---------- 피아노 ----------
-def score_piano(ref: dict, an: dict) -> dict:
+def score_piano(ref: dict, an: dict, events: list | None = None, label: str = "피아노") -> dict:
     g = an["grid"]
     beats = np.asarray(g["beats"], float)
     tpb = an["tpb"]
@@ -147,7 +147,8 @@ def score_piano(ref: dict, an: dict) -> dict:
         b = tick / tpb + g["origin"]
         return float(np.interp(b, np.arange(len(beats)), beats, left=beats[0] + b * period))
 
-    got = sorted((t_of(t), q) for t, _, p in (an.get("piano") or []) for q in (p if isinstance(p, list) else [p]))
+    src = an.get("piano") or [] if events is None else events
+    got = sorted((t_of(t), q) for t, _, p in src for q in (p if isinstance(p, list) else [p]))
     starts = ref["starts"]
     # 쪽이 바뀌는 순간 근처 음은 영상의 넘김 시점에 따라 앞·뒤 쪽 어느 쪽에도 들 수 있다: 경계 ±PAGE_TOL 초까지
     # 같은 높이 음을 찾는다 (쪽 안 음을 먼저). 채보 음 하나는 한 번만 맞춘다.
@@ -173,8 +174,8 @@ def score_piano(ref: dict, an: dict) -> dict:
         extra = sorted(q for (t, q), u in zip(got, used) if not u and starts[i] <= t < starts[i + 1])
         if miss or extra:
             wrong.append(f"\n    {i + 1}쪽 놓침 {miss} 더함 {extra}")
-    out = {"피아노": 100 * 2 * P * Rr / max(P + Rr, 1e-9), "_틀림": wrong}
-    if ref.get("onsets"):
+    out = {label: 100 * 2 * P * Rr / max(P + Rr, 1e-9), "_틀림": wrong}
+    if ref.get("onsets") and events is None:
         out["피아노 박자"] = piano_rhythm(ref, an, t_of)
         import rhythm as R     # 악보에 적힌 박자 (박자 정리 뒤): 정리가 16분음표를 8분 화음으로 뭉치면 여기서 떨어진다
         out["악보 박자"] = piano_rhythm(ref, an, t_of, R.piano_events(an, "faithful"))
@@ -344,6 +345,8 @@ def main() -> None:
             res.update(score_piano(meta["piano"], an))
             if meta.get("melody_pages"):
                 res["멜로디"] = score_piano_melody(meta["piano"], meta["melody_pages"], an)
+        if meta.get("guitar"):          # 영상 TAB 에서 읽은 기타 음 (줄이 화면에 나온 시각마다): 원곡 충실 기타
+            res.update(score_piano(meta["guitar"], an, (an.get("guitar") or {}).get("faithful") or [], "기타"))
         if "meters" in meta:
             res["박자표"] = score_meters(meta["meters"], an)
         if not a.no_arrange:
