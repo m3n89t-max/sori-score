@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import ScoreViewer from "./ScoreViewer";
-import { fileUrl, logArrangement, unlockJob, type FileKind, type JobStatus } from "@/lib/api";
+import { deleteSound, fileUrl, logArrangement, unlockJob, type FileKind, type JobStatus } from "@/lib/api";
 import { refreshProfile, useAuth } from "@/lib/auth";
 import { history } from "@/lib/history";
 import { LoginButtons } from "./AccountBox";
@@ -80,9 +80,19 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
     .filter(Boolean)
     .join(" · ");
 
+  // 영상 속 악보 그대로 옮기기(3-9): 못 읽어 소리로 채보했거나, 박자가 안 맞아 원본과 견줘 볼 마디가 있으면 알린다
+  const sheet = (s.sheet ?? {}) as { video?: boolean; check_bars?: number[] };
+  const checkBars = sheet.video && Array.isArray(sheet.check_bars) ? sheet.check_bars : [];
+  const videoNote = s.video_score_failed
+    ? "영상 속 악보를 읽지 못해 소리로 채보했습니다."
+    : checkBars.length
+      ? `영상과 비교해 볼 마디: ${checkBars.slice(0, 20).join(", ")}${checkBars.length > 20 ? ` 외 ${checkBars.length - 20}개` : ""} (박자가 딱 맞지 않게 읽혔습니다)`
+      : null;
+
   return (
     <div className="mt-4 space-y-4">
       {summaryLine && <p className="text-xs text-muted">{summaryLine}</p>}
+      {videoNote && <p className="text-xs text-muted">{videoNote}</p>}
 
       {/* 파트 탭 (총보는 전체 + 각 파트, 편곡은 각 기타 파트) */}
       {parts.length > 1 && (
@@ -160,8 +170,44 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
         <p className="mt-1.5 text-xs text-muted">Guitar Pro 는 MusicXML 또는 GP5 로 열 수 있습니다. 악보는 직접 지울 때까지 보관됩니다.</p>
       </div>}
 
+      {status.sound && <SoundBox key={jobId} onDelete={() => deleteSound(apiUrl, jobId, accessKey)} />}
+
       {!preview && <FeedbackBox key={`${jobId}:${version}`} jobId={jobId} status={status} />}
     </div>
+  );
+}
+
+/** 편곡 참고용으로 남겨 둔 원곡 소리 안내 + 소리만 지우기 (3-10). 한 번 더 눌러야 지운다 */
+function SoundBox({ onDelete }: { onDelete: () => Promise<void> }) {
+  const [state, setState] = useState<"kept" | "confirm" | "busy" | "gone">("kept");
+  const [err, setErr] = useState<string | null>(null);
+
+  async function remove() {
+    setState("busy");
+    setErr(null);
+    try {
+      await onDelete();
+      setState("gone");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "원곡 소리를 지우지 못했습니다");
+      setState("kept");
+    }
+  }
+
+  if (state === "gone") return <p className="text-xs text-muted">원곡 소리를 지웠습니다. 악보는 그대로 있습니다.</p>;
+  return (
+    <p className="text-xs text-muted">
+      편곡에 참고하려고 원곡 소리만 보관하고 있습니다(영상은 지웠습니다).{" "}
+      <button
+        type="button"
+        disabled={state === "busy"}
+        onClick={() => (state === "confirm" ? void remove() : setState("confirm"))}
+        className="underline hover:text-foreground disabled:opacity-60"
+      >
+        {state === "busy" ? "지우는 중…" : state === "confirm" ? "한 번 더 누르면 지웁니다" : "소리만 지우기"}
+      </button>
+      {err && <span className="ml-2 text-red-600">{err}</span>}
+    </p>
   );
 }
 

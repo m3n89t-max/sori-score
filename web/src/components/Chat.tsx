@@ -8,6 +8,7 @@ import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, 
 import { describeBars, type PartsJson } from "@/lib/score-text";
 import { history, useHistory } from "@/lib/history";
 import { isSheetFile, readSheet, SHEET_ACCEPT, SHEET_MAX_FILES, type SheetAttachment } from "@/lib/sheet";
+import { showsScore } from "@/lib/video-sheet";
 import { ARRANGEMENTS, describeParts, findMediaLink, isScoreFile, isYouTubeLink, LINK_NOTICE, site, UPLOAD_LIMITS } from "@/lib/site";
 
 type Props = {
@@ -89,7 +90,8 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
   const items = useHistory();
   const [messages, setMessages] = useState<ApiMessage[]>([]);
   const [runs, setRuns] = useState<Record<string, Run>>({});
-  const [file, setFile] = useState<{ file: File; duration: number | null; score?: boolean } | null>(null);
+  const [file, setFile] = useState<{ file: File; duration: number | null; score?: boolean; onScreen?: boolean } | null>(null);
+  const [looking, setLooking] = useState(false); // 동영상 화면에 악보가 있는지 살피는 중 (3-9)
   const [sheets, setSheets] = useState<SheetAttachment[]>([]);
   // 보낸 악보 사진·PDF 는 AI 가 start_transcription(from_sheet) 을 부를 때까지 들고 있는다 (3-4)
   const sentSheetsRef = useRef<SheetAttachment[]>([]);
@@ -172,9 +174,10 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
         const parts = input.arrangement === "custom" ? input.parts : undefined;
         const chordSheet = input.chord_sheet?.length ? input.chord_sheet : undefined;
         const lyricsSheet = input.lyrics_sheet?.trim() ? input.lyrics_sheet.trim().slice(0, 6000) : undefined;
+        const videoScore = !!input.from_video_score && !!file && !file.score && /\.(mp4|mov|webm)$/i.test(file.file.name);
         const sources = input.sources?.length && !sheetMain ? input.sources : undefined;
         const opts = { arrangement: input.arrangement, instrument: input.instrument, level: input.level, title, parts, chordSheet, lyricsSheet, sources,
-          pages: sheetMain ? sheetPages : undefined };
+          pages: sheetMain ? sheetPages : undefined, videoScore };
         const { job_id, access_key } = upload
           ? await uploadJob(apiUrl, ticket, upload, opts, (ratio) =>
               setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio, title } })),
@@ -184,7 +187,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
         if (plan === "member") void attachJob(job_id);
         logArrangement({
           kind: "start", job: job_id, request: recentUserWords(current),
-          origin: sheetMain ? "sheet" : file?.score ? "score" : link ? "link" : "audio",
+          origin: sheetMain || videoScore ? "sheet" : file?.score ? "score" : link ? "link" : "audio",
           arrangement: input.arrangement, instrument: input.instrument, level: input.level,
           sources: sources, parts,
         });
@@ -210,6 +213,8 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
               ? `변환을 시작했습니다 (작업 ${job_id}). 비회원 맛보기라 결과는 악보 앞부분만 보입니다 — 회원가입(${providersLabel})하면 2곡을 전체 악보·재생·내려받기로 쓸 수 있다고 한 줄로 알려 주세요.`
               : sheetMain || file?.score
                 ? `악보를 읽어 편곡을 시작했습니다 (작업 ${job_id}, 악보 ${sheetMain ? sheetFiles.length + "장" : "파일"}). 사진 악보는 1~2분, 악보 파일은 몇 초 뒤 오른쪽 패널에 결과가 나옵니다. 읽기 오류가 있으면 "3마디 둘째 음을 솔로"처럼 말해 고칠 수 있다고 안내하세요.`
+                : videoScore
+                ? `영상 속 악보를 읽기 시작했습니다 (작업 ${job_id}). 보통 2~3분 걸리고 오른쪽 패널에 결과가 나옵니다. 악보를 읽지 못하면 저절로 소리로 채보합니다. 영상의 악보와 비교해 다른 곳이 있으면 "3마디 둘째 음을 솔로"처럼 말해 고칠 수 있다고 안내하세요.`
                 : `변환을 시작했습니다 (작업 ${job_id}). 진행 상황은 화면 카드에 표시됩니다.`
               + (plan === "member" && t.credits != null ? ` 회원 남은 곡: ${t.credits}곡.` : ""),
         };
@@ -365,7 +370,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
 
   /** 사용자 입력(글 또는 버튼 선택)을 보낸다. 대기 중인 도구 호출에는 결과를 붙여 대화 형식을 맞춘다. */
   function send(opts: { text?: string; choice?: { label: string; value: string }; linkAccepted?: boolean }) {
-    if (thinking) return;
+    if (thinking || looking) return;
     const typed = opts.text?.trim() ?? "";
     // 링크 채보 (2-4): 글에 변환할 수 있는 링크가 있으면 [링크] 로 표시해 AI 에게 알린다. 처음엔 안내 문구부터.
     const link = !file && typed ? findMediaLink(typed) : null;
@@ -391,7 +396,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
     if (isNewAttachment && file) {
       content.push({
         type: "text",
-        text: `${prefix}${file.file.name} (${fmtBytes(file.file.size)}${file.duration !== null ? `, ${fmtSec(file.duration)}` : ""})`,
+        text: `${prefix}${file.file.name} (${fmtBytes(file.file.size)}${file.duration !== null ? `, ${fmtSec(file.duration)}` : ""}${file.onScreen ? ", 화면에 악보가 보임" : ""})`,
       });
     }
     if (sheets.length) {
@@ -453,7 +458,12 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
       setError(`길이가 ${fmtSec(duration)} 입니다. 10분 이하 음원만 올릴 수 있습니다.`);
       return;
     }
+    // 화면에 악보가 나오는 동영상이면 AI 가 그대로 옮길지 먼저 묻는다 (3-9). 영상은 아직 올라가지 않는다
     setFile({ file: f, duration });
+    setLooking(true);
+    const onScreen = await showsScore(f);
+    setLooking(false);
+    if (onScreen) setFile((cur) => (cur?.file === f ? { ...cur, onScreen } : cur));
     textRef.current?.focus();
   }
 
@@ -567,6 +577,8 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
               {file.score && "악보 파일 · "}
               {fmtBytes(file.file.size)}
               {file.duration !== null && ` · ${fmtSec(file.duration)}`}
+              {looking && " · 화면 살펴보는 중…"}
+              {file.onScreen && " · 악보가 보여요"}
             </span>
             <button
               type="button"
@@ -685,7 +697,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
         <button
           type="button"
           onClick={() => send({ text })}
-          disabled={thinking || (!text.trim() && !file && sheets.length === 0)}
+          disabled={thinking || looking || (!text.trim() && !file && sheets.length === 0)}
           aria-label="보내기"
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-white transition hover:bg-accent-ink disabled:cursor-not-allowed disabled:opacity-30"
         >

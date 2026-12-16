@@ -62,6 +62,8 @@ def fix_tempo(an: dict) -> float:
     an["drums"] = ev(an["drums"])
     if "piano" in an:
         an["piano"] = ev(an["piano"])
+    if an.get("piano_left"):
+        an["piano_left"] = [[_snap(int(t * s)), p] for t, p in an["piano_left"]]
     if an.get("lyrics"):
         an["lyrics"] = [[int(t * s), text] for t, text in an["lyrics"]]
     an["guitar"] = {lvl: ev(lst) for lvl, lst in an["guitar"].items()}
@@ -447,6 +449,28 @@ def split_hands(events: list[Event], tpb: int = 960, melody=None) -> tuple[list[
     return [e for e in rh if e[2]], [e for e in lh if e[2]]
 
 
+def written_hands(an: dict, events: list[Event], off: int = 0) -> tuple[list[Event], list[Event]] | None:
+    """악보에서 옮긴 피아노(영상 악보 3-9): 원본이 적힌 보표 그대로 (오른손, 왼손). 손이 안 적힌 곡이면 None.
+    박자 정리·수정으로 자리나 높이가 조금 바뀐 음은 가까운 원본 음의 보표를 따른다. off: events 가 밀린 tick."""
+    import bisect
+    import analysis as A
+    if not an.get("piano_left"):
+        return None
+    left = {(int(t), int(p)) for t, p in an["piano_left"]}
+    src = sorted((t, p, (t, p) in left) for t, _, ps in A.events(an, "piano") for p in ps)
+    times = [t for t, _, _ in src]
+
+    def is_left(t: int, p: int) -> bool:
+        near = src[bisect.bisect_left(times, t - TPB // 2):bisect.bisect_right(times, t + TPB // 2)]
+        if not near:
+            return p < PIANO_SPLIT
+        return min(near, key=lambda n: (abs(n[1] - p) * 240 + abs(n[0] - t)))[2]
+
+    rh = [(t, l, [p for p in ps if not is_left(t - off, p)]) for t, l, ps in events]
+    lh = [(t, l, [p for p in ps if is_left(t - off, p)]) for t, l, ps in events]
+    return [e for e in rh if e[2]], [e for e in lh if e[2]]
+
+
 def piano_events(an: dict, level: str) -> list[Event]:
     """피아노 파트(채보한 화음). 기타 스트럼과 같은 방법으로 박자를 정리하되 **손(보표)마다 따로**: 두 손을 한꺼번에
     정리하면 왼손 음이 오른손의 다음 16분음표에서 잘려 '8분음표 + 쉼표'로 적혔다('비밀'·'썸머' 왼손).
@@ -454,7 +478,7 @@ def piano_events(an: dict, level: str) -> list[Event]:
     import analysis as A
     raw = A.events(an, "piano")
     out: list[Event] = []
-    for hand_ev in split_hands(raw, int(an.get("tpb", 960))):
+    for hand_ev in written_hands(an, raw) or split_hands(raw, int(an.get("tpb", 960))):
         ev = clean_strums(hand_ev, level, coarse_long=False)
         if level == "easy":
             ev = [(t, l, ps if len(ps) <= 4 else [ps[0], *ps[-3:]]) for t, l, ps in ev]

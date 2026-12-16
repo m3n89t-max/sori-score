@@ -4,7 +4,8 @@
 - image            : Python 3.11 + ffmpeg + MuseScore 3 + 엔진 의존성 + 모델 가중치(빌드 때 미리 받음)
 - process_job      : GPU 함수. Volume의 입력 파일을 끝까지 처리해 결과 파일을 Volume에 쓴다
 - api              : FastAPI 웹 엔드포인트(CPU). 업로드 → 작업 생성 → 상태 조회 → 결과 내려받기
-- cleanup          : 매일 새벽, 30일 지난 맛보기(비회원) 작업 삭제 + 끝난 작업의 원본(올린 음원·사진) 삭제.
+- cleanup          : 매일 새벽, 30일 지난 맛보기(비회원) 작업 삭제 + 끝난 작업의 원본(올린 음원·영상·사진) 삭제.
+                     회원이 올린 곡의 소리(sound.m4a, 3-10)는 편곡 참고용으로 곡을 지울 때까지 남긴다
                      회원 악보는 사용자가 지울 때까지 계속 보관한다
 - transcribe_local : `modal run` 으로 로컬 파일 하나를 돌려보는 진입점 (개발용)
 
@@ -47,6 +48,7 @@ TIMEOUT = 20 * 60                           # 곡 하나 최대 20분
 
 MAX_BYTES = 50 * 1024 * 1024                # 업로드 제한: 50MB
 MAX_SECONDS = 10 * 60                       # 업로드 제한: 10분
+VIDEO_EXT = {".mp4", ".mov", ".webm"}                    # 영상 속 악보 읽기(3-9) — pipeline.VIDEO_EXT 안의 것만
 ALLOWED_EXT = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".mp4", ".mov", ".webm", ".3gp"}  # web/src/lib/site.ts 와 같게
 # 악보 입력 (3-4): 악보 파일은 바로, PDF·사진은 Audiveris 가 읽는다 (pipeline.SHEET_EXT / IMAGE_EXT 와 같게)
 SHEET_EXT = {".musicxml", ".xml", ".mxl", ".mid", ".midi", ".gp5"}
@@ -66,6 +68,8 @@ STAGE_PROGRESS_ARRANGING = 80               # pipeline.STAGE_PROGRESS["arranging
 INSTRUMENTS = ("guitar", "classical")
 LEVELS = ("faithful", "easy")
 RETENTION_DAYS = 30                         # 맛보기(비회원) 작업만 이 기간 뒤 삭제. 회원 악보는 계속 보관
+SOUND_FILE = "sound.m4a"                    # 편곡 참고용 원곡 소리 (3-10). 영상·사진은 남기지 않는다. 곡을 지우면 함께 지워짐
+KEEP_SOUND_FROM = 1797400937                # 2026-12-16 — 이때부터 올린 곡만 (그 전에 올린 곡은 지운다고 안내했음). 안내: web/src/app/privacy
 ORIGINAL_GRACE = 86400                      # 끝난(또는 실패한) 작업의 원본은 하루 뒤 정리에서 지운다
 TICKET_SECONDS = 15 * 60                    # 업로드 티켓 유효 시간
 DAILY_LIMIT_DEFAULT = 3                     # (예전 화면용) 로그인 없는 하루 변환 횟수 (secret 의 DAILY_LIMIT)
@@ -75,6 +79,18 @@ PLANS = ("full", "member", "preview")       # full = 예전 방식(하루 횟수
 KST_OFFSET = 9 * 3600                       # 하루 기준: 한국 시간 자정
 # 곡 길이 대비 처리 시간 비율 (예상 시간 계산용). CPU 4코어 실측 1.14, GPU는 추정치 — 실측 후 갱신
 SPEED_RATIO = {"cpu": 1.2, "gpu": 0.4}
+
+
+def keeps_sound(st: dict) -> bool:
+    """이 작업의 원곡 소리를 남겨도 되나: 시행일 뒤에 회원이 직접 올린 곡만 (비회원 맛보기·링크로 받은 소리는 아님)."""
+    return (st.get("plan") == "member" and not st.get("source_url")
+            and float(st.get("created_at") or 0) >= KEEP_SOUND_FROM)
+
+
+def video_score_eta(duration: float) -> int:
+    """영상 속 악보 읽기(3-9) 예상 시간. 실측: 93초 영상 165초."""
+    return int(40 + duration * 1.4)
+
 
 FILE_NAMES = {"musicxml": "score.musicxml", "midi": "score.mid", "pdf": "score.pdf", "tab_pdf": "tab.pdf", "gp5": "tab.gp5",
               "analysis": "analysis.json", "parts": "parts.json"}
@@ -408,6 +424,8 @@ def process_job(job_id: str) -> dict:
     device = _device()
     started = _now()
     src = next(job_dir.glob("input.*"), None)
+    if src is None and (job_dir / SOUND_FILE).exists():       # 다시 채보: 원본은 지웠어도 남겨 둔 소리로 (3-10)
+        src = job_dir / SOUND_FILE
     link = st.get("source_url")
     if src is None and link:
         # 링크 채보: 서버가 소리만 받는다 (다시 시도할 때도 입력을 지웠으면 다시 받는다)
@@ -427,6 +445,8 @@ def process_job(job_id: str) -> dict:
         return _set_status(job_id, status="error", error="입력 파일이 없습니다")
 
     total_est = float(st.get("duration") or 240) * SPEED_RATIO["gpu" if device == "cuda" else "cpu"]
+    if st.get("video_score"):
+        total_est = video_score_eta(float(st.get("duration") or 120))
 
     def progress(stage: str, pct: int, msg: str):
         if stage == "done":   # 파일 목록까지 갖춘 뒤 아래에서 한 번에 done 으로 바꾼다 (중간 상태 노출 방지)
@@ -440,7 +460,7 @@ def process_job(job_id: str) -> dict:
                            st.get("level", "easy"), st.get("title", "소리악보"), device=device, progress=progress,
                            parts=st.get("parts"), chord_sheet=st.get("chord_sheet"), sources=st.get("sources"),
                            lyrics_sheet=st.get("lyrics_sheet"), multi_model=_multi_model,
-                           pages=sorted(job_dir.glob("page_*")))
+                           video_score=bool(st.get("video_score")), pages=sorted(job_dir.glob("page_*")))
         out = job_dir / "out"
         out.mkdir(exist_ok=True)
         files = {}
@@ -448,13 +468,17 @@ def process_job(job_id: str) -> dict:
             dst = out / FILE_NAMES[key]
             shutil.copy(path, dst)
             files[key] = dst.name
-        # 원본(올린 음원·동영상·악보 사진, 링크로 받은 소리)은 보관하지 않는다. 다시 편곡·수정은 analysis.json 으로 한다
-        src.unlink(missing_ok=True)
+        # 올린 원본(음원·동영상·악보 사진, 링크로 받은 소리)은 지운다. 회원이 올린 곡은 편곡에 참고할 소리만 작게 남긴다 (3-10)
+        kept = job_dir / SOUND_FILE
+        if src != kept:
+            if keeps_sound(st) and src.suffix.lower() not in pipeline.SHEET_EXT | pipeline.IMAGE_EXT:
+                pipeline.keep_sound(src, kept)
+            src.unlink(missing_ok=True)
         for page in job_dir.glob("page_*"):
             page.unlink(missing_ok=True)
         jobs_volume.commit()
         shutil.rmtree(work, ignore_errors=True)
-        return _set_status(job_id, status="done", progress=100, message="완료", eta_seconds=0, files=files,
+        return _set_status(job_id, status="done", progress=100, message="완료", eta_seconds=0, files=files, sound=kept.exists(),
                            summary=res["summary"], timings=res["timings"], seconds=round(_now() - started, 1))
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
@@ -727,7 +751,7 @@ def api():
                          instrument: str = Form("guitar"), level: str = Form("easy"), title: str | None = Form(None),
                          parts: str | None = Form(None), chord_sheet: str | None = Form(None),
                          sources: str | None = Form(None), pages: list[UploadFile] = File(default=[]),
-                         lyrics_sheet: str | None = Form(None),
+                         lyrics_sheet: str | None = Form(None), video_score: bool = Form(False),
                          authorization: str | None = Header(default=None),
                          x_upload_ticket: str | None = Header(default=None)):
         if authorization and is_server(authorization):
@@ -739,7 +763,7 @@ def api():
             raise HTTPException(401, "Authorization: Bearer <token> 또는 X-Upload-Ticket 이 필요합니다")
         try:
             return await _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info,
-                                     sources, pages, lyrics_sheet)
+                                     sources, pages, lyrics_sheet, video_score)
         except HTTPException:
             if ticket_info.get("plan") == "member":   # 회원 곡을 되돌릴 수 있게 실패한 티켓으로 남긴다
                 status_dict[f"ticket:{ticket_info['ticket']}"] = {**ticket_info, "failed": True, "created_at": _now()}
@@ -814,7 +838,7 @@ def api():
         return size
 
     async def _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info, sources=None,
-                          pages=None, lyrics_sheet=None):
+                          pages=None, lyrics_sheet=None, video_score=False):
         qid = ticket_info.get("quota_id") if ticket_info.get("plan") != "member" else None
         if qid and quota_state(qid, ticket_info.get("limit"))["remaining"] <= 0:   # 티켓을 여러 장 받아 두고 쓰는 경우
             raise HTTPException(429, "오늘 사용량을 모두 썼습니다. 내일 다시 시도해 주세요")
@@ -832,6 +856,7 @@ def api():
         is_sheet = ext in SHEET_EXT or ext in IMAGE_EXT          # 악보 입력 (3-4)
         if ext not in ALLOWED_EXT and not is_sheet:
             raise HTTPException(400, f"지원 형식: {', '.join(sorted(ALLOWED_EXT | SHEET_EXT | IMAGE_EXT))}")
+        on_screen = bool(video_score) and ext in VIDEO_EXT        # 영상 속 악보 그대로 (3-9)
         pages = [p for p in (pages or []) if p.filename]
         if pages and ext not in IMAGE_EXT:
             raise HTTPException(400, "여러 장은 악보 사진일 때만 올릴 수 있습니다")
@@ -871,8 +896,8 @@ def api():
                     arrangement=arrangement, instrument=instrument, level=level, access_key=access_key,
                     parts=part_list, chord_sheet=sheet, sources=srcs, lyrics_sheet=lyr, quota_id=ticket_info.get("quota_id"),
                     plan=ticket_info.get("plan", "full"), user=ticket_info.get("user"),
-                    origin="sheet" if is_sheet else "audio", pages=len(page_files) + 1,
-                    eta_seconds=(90 if ext in IMAGE_EXT else 30) if is_sheet else int(duration * SPEED_RATIO["gpu" if GPU else "cpu"]))
+                    origin="sheet" if is_sheet or on_screen else "audio", video_score=on_screen, pages=len(page_files) + 1,
+                    eta_seconds=video_score_eta(duration) if on_screen else (90 if ext in IMAGE_EXT else 30) if is_sheet else int(duration * SPEED_RATIO["gpu" if GPU else "cpu"]))
         counted = ticket_info.get("quota_id") and ticket_info.get("plan") != "member"
         if counted:
             quota_consume(ticket_info["quota_id"])
@@ -887,7 +912,7 @@ def api():
         st = job_auth(job_id, authorization, x_access_key, key)
         public = {k: st.get(k) for k in ("status", "progress", "message", "eta_seconds", "error", "title", "arrangement",
                                           "instrument", "level", "duration", "files", "summary", "timings", "seconds",
-                                          "created_at", "updated_at", "parts", "source_job", "plan", "sources", "edits", "version", "origin")}
+                                          "created_at", "updated_at", "parts", "source_job", "plan", "sources", "edits", "version", "origin", "sound")}
         if st.get("plan") == "preview":
             public["preview_measures"] = PREVIEW_MEASURES
         public["job_id"] = job_id
@@ -1012,6 +1037,19 @@ def api():
         status_dict.pop(job_id, None)
         return {"job_id": job_id, "deleted": True}
 
+    @web.delete("/jobs/{job_id}/sound")
+    def delete_sound(job_id: str, authorization: str | None = Header(default=None),
+                     x_access_key: str | None = Header(default=None), key: str | None = Query(default=None)):
+        """악보는 두고 남겨 둔 원곡 소리만 지운다 (3-10)."""
+        st = job_auth(job_id, authorization, x_access_key, key)
+        if st.get("status") not in ("done", "error"):
+            raise HTTPException(409, "아직 처리 중인 작업입니다")
+        jobs_volume.reload()
+        (JOBS_ROOT / job_id / SOUND_FILE).unlink(missing_ok=True)
+        jobs_volume.commit()
+        _set_status(job_id, sound=False)
+        return {"job_id": job_id, "sound": False}
+
     @web.get("/jobs/{job_id}/files/{name}")
     def get_file(job_id: str, name: str, authorization: str | None = Header(default=None),
                  x_access_key: str | None = Header(default=None), key: str | None = Query(default=None)):
@@ -1104,7 +1142,7 @@ def cleanup():
 # ---------- 개발용: 로컬 파일 하나 돌려보기 ----------------------------------------------------------------------
 @app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=TIMEOUT)
 def transcribe(audio: bytes, filename: str, arrangement: str = "score", instrument: str = "guitar",
-               level: str = "easy", title: str | None = None, parts: list | None = None) -> dict:
+               level: str = "easy", title: str | None = None, parts: list | None = None, video_score: bool = False) -> dict:
     """파일 바이트를 받아 끝까지 처리하고 결과 파일을 바이트로 돌려준다 (modal run 용)."""
     import sys
     import tempfile
@@ -1117,14 +1155,14 @@ def transcribe(audio: bytes, filename: str, arrangement: str = "score", instrume
     src.write_bytes(audio)
     res = pipeline.run(src, work, arrangement, instrument, level, title or Path(filename).stem, device=_device(),
                        progress=lambda s, p, m: print(f"[{p:3d}%] {s}: {m}", flush=True), parts=parts,
-                       multi_model=_multi_model)
+                       multi_model=_multi_model, video_score=video_score)
     return {"summary": res["summary"], "timings": res["timings"],
             "files": {name: Path(p).read_bytes() for name, p in res["files"].items()}}
 
 
 @app.local_entrypoint()
 def transcribe_local(audio: str, arrangement: str = "score", instrument: str = "guitar", level: str = "easy",
-                     out: str = "out", parts: str = ""):
+                     out: str = "out", parts: str = "", video_score: bool = False):
     """로컬 음원 하나를 Modal에서 돌리고 결과를 ./out/<곡 이름>/ 에 저장."""
     import json
     import time
@@ -1132,7 +1170,7 @@ def transcribe_local(audio: str, arrangement: str = "score", instrument: str = "
     src = Path(audio)
     t0 = time.time()
     res = transcribe.remote(src.read_bytes(), src.name, arrangement, instrument, level, src.stem,
-                            json.loads(parts) if parts else None)
+                            json.loads(parts) if parts else None, video_score)
     dst = Path(out) / src.stem
     dst.mkdir(parents=True, exist_ok=True)
     ext = {"musicxml": ".musicxml", "midi": ".mid", "pdf": ".pdf", "tab_pdf": "_tab.pdf", "gp5": ".gp5",

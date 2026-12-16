@@ -420,20 +420,23 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     bas = R.bass_line(an, level, segs) if present["bass"] else []
     drm = R.drum_events(an, level) if present["drums"] else []
     pno = R.piano_events(an, level) if present.get("piano") else []
-    if pno:
+    as_written = level == "faithful" and bool((an.get("sheet") or {}).get("video"))   # 영상 악보 그대로(3-9): 적힌 음을 코드에 맞춰 바꾸지 않는다
+    if pno and not as_written:
         pno, _ = ch.clean_chords(pno, segs, scale)
     k = 0
     if voc:
-        if an.get("lead"):                                  # 악기 선율은 들린 높이 그대로 (남자 노래처럼 올리지 않음)
+        if an.get("lead") or (an.get("sheet") or {}).get("video"):   # 영상 악보(3-9)는 적힌 높이 그대로, 악기 선율은 들린 높이 그대로 (남자 노래처럼 올리지 않음)
             k = 0
         else:
             k = mel.melody_shift(voc, gtr or pno, 84)
             voc = mel.apply_shift(voc, k, 84, 55)
 
     # 2-2: chord progression first, then snap stray notes to it
-    voc, moved_v = ch.snap_line(voc, segs, scale, max_len=2 * GRID)
-    bas, moved_b = ch.snap_line(bas, segs, scale, max_len=2 * GRID)
-    gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
+    moved_v = moved_b = dropped_g = 0
+    if not as_written:
+        voc, moved_v = ch.snap_line(voc, segs, scale, max_len=2 * GRID)
+        bas, moved_b = ch.snap_line(bas, segs, scale, max_len=2 * GRID)
+        gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
     if rewritten:                                           # 3-7: 새로 쓴 반주는 멜로디 아래로 (채보한 연주는 그대로)
         gtr = balance.keep_under(gtr, voc)
 
@@ -469,9 +472,12 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         parts.append(build_part(v_name, v_inst, voc, clef.TrebleClef(), ts, end, ks=ks, lyrics=lyr))
     groups = []
     if pno:   # 큰보표: 가운데 도(60)부터 오른손
-        rh, lh = R.split_hands(pno, TPB)
         # 오른손: 멜로디(꼬리 위)와 반주(꼬리 아래)를 나눠 적는다 (rhythm.piano_melody — 편곡의 멜로디와 같은 규칙)
         mel = {(t, ps[0]) for t, _, ps in R.piano_melody(pno, TPB)}
+        hands = R.written_hands(an, pno, off)
+        if hands:                                # 원본 악보의 보표 그대로, 멜로디는 오른손 보표에서만
+            mel = {(t, ps[0]) for t, _, ps in R.piano_melody(hands[0], TPB)}
+        rh, lh = hands or R.split_hands(pno, TPB, mel)
         rh_mel = [(t, l, [p for p in ps if (t, p) in mel]) for t, l, ps in rh]
         rh_acc = [(t, l, [p for p in ps if (t, p) not in mel]) for t, l, ps in rh]
         rh_mel, rh_acc = [e for e in rh_mel if e[2]], [e for e in rh_acc if e[2]]
@@ -483,7 +489,10 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         parts += [ps_r, ps_l]
         groups.append(layout.StaffGroup([ps_r, ps_l], name=p_name, abbreviation="합주" if ensemble else "Pno.", symbol="brace", barTogether=True))
     if gtr:
-        parts.append(build_part("기타", instrument.AcousticGuitar(), gtr, clef.Treble8vbClef(), ts, end, ks=ks))
+        if (an.get("sheet") or {}).get("video") and voc:      # 영상 악보의 아래 보표(3-9): 무슨 악기인지 모르므로 적힌 높이 그대로
+            parts.append(build_part("둘째 선율", instrument.Flute(), gtr, clef.TrebleClef(), ts, end, ks=ks))
+        else:
+            parts.append(build_part("기타", instrument.AcousticGuitar(), gtr, clef.Treble8vbClef(), ts, end, ks=ks))
     if bas:
         parts.append(build_part("베이스", instrument.ElectricBass(), bas, clef.Bass8vbClef(), ts, end, ks=ks))
     if drm:

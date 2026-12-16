@@ -28,6 +28,7 @@ export type StartInput = {
   lyrics_sheet: string; // 가사 악보(사진·PDF)에서 읽은 가사 (부르는 순서). 없으면 빈 문자열
   source_url: string; // 링크 채보(2-4): 사용자가 붙인 링크. 파일 첨부면 빈 문자열
   sources: "guitar"[]; // 빈 목록이면 자동 감지, ["guitar"] = 기타 솔로
+  from_video_score: boolean; // 동영상 화면에 보이는 악보를 그대로 옮김 (3-9). 소리로 채보하면 false
   from_sheet: boolean; // 음원 없이 [악보] 사진·PDF 만으로 편곡 (3-4): 첨부한 악보 파일을 올린다
 };
 

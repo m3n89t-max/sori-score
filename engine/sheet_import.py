@@ -55,6 +55,27 @@ def pages_to_pdf(images: list[Path], pdf: Path) -> Path:
     return pdf
 
 
+def _audiveris(inputs: list[Path], out_dir: Path, timeout: int) -> subprocess.CompletedProcess:
+    if not Path(AUDIVERIS).exists() and shutil.which("audiveris") is None:
+        raise RuntimeError("악보 인식기(Audiveris)가 이 서버에 없습니다")
+    exe = AUDIVERIS if Path(AUDIVERIS).exists() else "audiveris"
+    cmd = [exe, "-batch", "-transcribe", "-export", "-output", str(out_dir), "--", *map(str, inputs)]
+    env = {**os.environ, "JAVA_TOOL_OPTIONS": os.environ.get("JAVA_TOOL_OPTIONS", "-Djava.awt.headless=true")}
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+
+
+def recognize_each(images: list[Path], out_dir: Path, timeout: int = 1200) -> list[Path | None]:
+    """Every image is a score of its own (one system of a score video, 3-9) -> its .mxl, or None if unreadable.
+    One Audiveris run for all of them: about 3 s per system instead of 10 s of start-up each."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        _audiveris(images, out_dir, timeout)
+    except subprocess.TimeoutExpired:
+        print("[sheet] Audiveris ran out of time, keeping what it read so far", file=sys.stderr)
+    got = {f.stem: f for f in out_dir.rglob("*.mxl")}
+    return [got.get(p.stem) for p in images]
+
+
 def recognize(src: Path, out_dir: Path, pages: list[Path] | None = None, timeout: int = 900) -> Path:
     """Audiveris batch: image/PDF -> out_dir/<name>/<name>.mxl (or several, one per movement -> first)."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -247,10 +268,6 @@ def assign_roles(parts: list[dict]) -> dict:
 def build(path: str | Path, sources=None) -> dict:
     """Any supported sheet file -> analysis dict (same shape as analysis.build). sources (optional) limits the
     parts that are kept, as in the audio path."""
-    import analysis as A
-    import chords as ch
-    import rhythm
-
     path = Path(path)
     ext = path.suffix.lower()
     if ext == ".gp5":
@@ -259,17 +276,53 @@ def build(path: str | Path, sources=None) -> dict:
         sheet = _read_music21(path)
     else:
         raise ValueError(f"악보 파일 형식이 아닙니다: {ext}")
+    return build_sheet(sheet, path.name, sources)
+
+
+def build_sheet(sheet: dict, name: str, sources=None) -> dict:
+    """The dict of _read_music21 / video_sheet.read -> analysis dict. sheet["piano"]: the staves are one grand staff,
+    kept together as the piano part instead of being split into melody + accompaniment."""
+    import analysis as A
+    import chords as ch
+    import rhythm
+
     if not sheet["parts"]:
         raise RuntimeError("악보에서 음표를 찾지 못했습니다")
-    r = assign_roles(sheet["parts"])
+    piano: list[Event] = []
+    hands: list[tuple[int, int]] = []
+    if sheet.get("piano"):
+        piano = _merge([e for p in sheet["parts"] for e in p["events"]])
+        if len(sheet["parts"]) == 2:              # 아래 보표에 적힌 음 = 왼손 (rhythm.written_hands)
+            right = {(t, p) for t, _, ps in sheet["parts"][0]["events"] for p in ps}
+            hands = sorted({(t, p) for t, _, ps in sheet["parts"][1]["events"] for p in ps} - right)
+        r = {"melody": [], "guitar": [], "bass": [], "drums": [], "roles": {"피아노": "piano"}}
+    else:
+        r = assign_roles(sheet["parts"])
     num_beats, tempo = max(1, sheet["num_beats"]), max(30, min(300, sheet["tempo"]))
     measure = num_beats * TPB
-    allev = r["melody"] + r["guitar"] + r["bass"]
+    allev = r["melody"] + r["guitar"] + r["bass"] + piano
     end = max((t + l for t, l, _ in allev + r["drums"]), default=measure)
     n_beats = int((end + measure - 1) // measure * num_beats) + num_beats
 
     # chords: written symbols first, else decoded from the notes
-    if sheet["chords"]:
+    if sheet["chords"] and (sheet.get("info") or {}).get("video") and allev:
+        # 영상에서는 코드 글자를 일부만 읽는다 → 음표로 코드를 정하고, 읽힌 이름은 그 자리에 덮어씀
+        segs, key_guess = ch.from_notes(allev, TPB, n_beats)
+        key = ch.Key(*sheet["key"]) if sheet["key"] else key_guess
+        for tick, sym in sorted(sheet["chords"]):
+            parsed = ch.parse_name(sym)
+            at = next((s for s in segs if s.tick <= tick < s.tick + s.length), None)
+            if parsed is None or at is None:
+                continue
+            root, quality, clean = parsed
+            if at.root == root and at.quality == quality:
+                at.name = clean
+            elif tick - at.tick < TPB:
+                at.root, at.quality, at.name = root, quality, clean
+            else:
+                segs.insert(segs.index(at) + 1, ch.Segment(tick, at.tick + at.length - tick, root, quality, clean))
+                at.length = tick - at.tick
+    elif sheet["chords"]:
         segs = []
         for tick, name in sorted(sheet["chords"]):
             parsed = ch.parse_name(name)
@@ -290,21 +343,30 @@ def build(path: str | Path, sources=None) -> dict:
         segs, key = ch.from_notes(allev, TPB, n_beats) if allev else ([], ch.Key(0, "major"))
         if sheet["key"]:
             key = ch.Key(*sheet["key"])
+    if sheet["key"] and allev:                    # 조표만으로는 장조·나란한 단조를 모른다 → 음을 보고 고름
+        guess = ch.from_notes(allev, TPB, n_beats)[1]
+        if key.mode == "major" and guess.mode == "minor" and (guess.tonic + 3) % 12 == key.tonic % 12:
+            key = guess
     if not segs:
         segs = [ch.Segment(0, max(TPB, end), -1, "N")]
+
+    if (sheet.get("info") or {}).get("video"):    # 쉼표뿐인 곳(전주 등)에 지어낸 코드를 적지 않는다
+        for g in segs:
+            if not any(t < g.tick + g.length and t + l > g.tick for t, l, _ in allev):
+                g.root, g.quality, g.name = -1, "N", ""
 
     want = {s for s in (sources or A.SOURCES) if s in A.SOURCES}
     melody = r["melody"] if "vocals" in want else []
     bass = r["bass"] if "bass" in want else []
     drums = r["drums"] if "drums" in want else []
     guitar = r["guitar"]
-    present = [s for s, ev in (("vocals", melody), ("guitar", guitar), ("bass", bass), ("drums", drums)) if ev]
+    present = [s for s, ev in (("vocals", melody), ("guitar", guitar), ("bass", bass), ("drums", drums), ("piano", piano)) if ev]
     beats = [i * 60.0 / tempo for i in range(n_beats)]
     an = {
         "version": A.VERSION,
         "tpb": TPB,
         "origin": "sheet",
-        "sources": sorted(set(present) | {"guitar"}),
+        "sources": present if piano else sorted(set(present) | {"guitar"}),
         "grid": {"beats": beats, "origin": 0, "num_beats": num_beats, "tab_shift": 0, "tempo": tempo},
         "melody": melody,
         "vocal_stats": {"noise_removed": 0, "octave_slips_fixed": 0},
@@ -312,12 +374,15 @@ def build(path: str | Path, sources=None) -> dict:
         "fingering": {lv: {"beats": len(guitar), "dropped_notes": 0, "octave_moved": 0} for lv in ("easy", "faithful")},
         "bass": bass,
         "drums": drums,
+        "piano": piano,
+        **({"piano_left": [list(h) for h in hands]} if hands else {}),
         "chords": [[s.tick, s.length, s.root, s.quality] + ([s.name] if s.name else []) for s in segs],
         "key": [key.tonic, key.mode],
         "sheet": {"parts": r["roles"], "chord_symbols": len(sheet["chords"]), "measures": int((end + measure - 1) // measure),
-                  "file": path.name},
+                  "file": name, **(sheet.get("info") or {})},
     }
-    rhythm.fix_tempo(an)
+    if not sheet.get("written_tempo"):            # 영상 악보는 마디 길이를 화면에서 재므로 절반·두 배로 바꾸지 않는다
+        rhythm.fix_tempo(an)
     return an
 
 

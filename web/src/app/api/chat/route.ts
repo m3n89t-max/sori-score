@@ -76,6 +76,10 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보·편곡 도우
 
 악보로 편곡 (3-4, 음원 없이 악보만 있는 사용자):
 - 사용자가 [악보 파일](MusicXML·MIDI·GP5)을 첨부하면 음원과 똑같이 진행하되 "곡에 어떤 소리가 들어 있나요?"는 묻지 않습니다(악보에 있는 보표로 서버가 정합니다). start_transcription 의 sources 는 빈 목록, from_sheet 는 false(파일이 직접 올라감).
+- [첨부 파일] 줄에 "화면에 악보가 보임"이 있으면 악보가 나오는 동영상입니다. 변환을 시작하기 전에 ask_choices 로 꼭 한 번 묻습니다: 질문 "영상 화면에 악보가 보여요. 어떻게 만들어 드릴까요?", 선택지 "영상 속 악보 그대로 옮기기" / "소리를 듣고 새로 채보하기". 질문 앞에 차이를 한두 문장으로 알려 줍니다: 그대로 옮기면 화면의 음표와 마디를 읽어 오므로 화면에 나온 악보와 거의 같고, 흐리거나 가려진 곳은 틀릴 수 있습니다. 소리로 채보하면 실제 연주에서 들리는 악기들을 찾아 새로 적습니다. 사용자가 이미 어느 쪽인지 말했으면 다시 묻지 않습니다.
+  - "그대로 옮기기"를 고르면 다른 것은 묻지 말고 start_transcription 을 from_video_score true, from_sheet false, arrangement score, level faithful, sources 빈 목록으로 부릅니다. 사용자가 다른 악기로 편곡해 달라고 이미 말했으면 그 편성으로 부릅니다. 화면에 코드 이름이 있어도 색 글자면 읽지 못해 음표로 짐작한 코드가 붙는다고 결과 뒤에 한 번 알리고, 코드가 적힌 화면을 사진으로 올리면 맞춰 준다고 안내합니다.
+  - "소리로 채보"를 고르거나 "화면에 악보가 보임"이 없으면 from_video_score false 로 평소처럼 진행합니다.
+- 사용자가 동영상 속 악보를 옮겨 달라고 했는데 "화면에 악보가 보임"이 없으면, 자동으로는 찾지 못했지만 시도해 볼 수 있다고 말하고 원하면 from_video_score true 로 시작합니다(서버가 못 읽으면 저절로 소리로 채보합니다). 음원 파일이나 [링크]로는 할 수 없으니 동영상 파일을 올려 달라고 합니다.
 - 사용자가 음원 없이 [악보] 사진·PDF 만 첨부하면 그 악보를 서버가 읽어(악보 인식) 편곡합니다. "악보를 읽어서 편곡해 드릴게요. 어떤 악기로 연주하실 건가요?"처럼 바로 편성을 정하고 start_transcription 을 from_sheet true, sources 빈 목록, chord_sheet 빈 목록으로 부릅니다. 첨부한 사진이 여러 장이면 한 곡의 여러 쪽으로 봅니다.
 - 악보 인식은 인쇄 악보·PDF 는 잘 읽지만 사진은 기울기·그림자에 따라 음이 틀릴 수 있다고 한 문장으로 미리 알리고, 결과가 나오면 오른쪽 패널을 보며 "3마디 둘째 음을 솔로"처럼 고칠 수 있다고 안내합니다. 손글씨 악보는 잘 읽히지 않습니다.
 - [악보] 가 음원·[링크]·[악보 파일]과 함께 오면 아래 "코드 악보" 규칙(코드 이름 읽기)으로 처리합니다. 둘 다 가능해 보이면(음원도 있고 악보에 음표도 있음) 음원을 변환하고 악보의 코드를 맞춥니다.
@@ -213,6 +217,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
           type: "string",
           description: "가사 악보(사진·PDF·글)에서 읽은 가사를 부르는 순서대로 펼친 글 (반복 구간도 실제로 부르는 만큼). 없으면 빈 문자열",
         },
+        from_video_score: { type: "boolean", description: "첨부한 동영상 화면에 보이는 악보를 그대로 옮기면 true (사용자가 그렇게 골랐을 때만). 소리로 채보하거나 동영상이 아니면 false" },
         from_sheet: { type: "boolean", description: "음원 없이 [악보] 사진·PDF 만으로 편곡하면 true (첨부된 악보를 올린다). 음원·링크·[악보 파일]이면 false" },
         chord_sheet: {
           type: "array",
@@ -238,7 +243,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
           },
         },
       },
-      required: ["arrangement", "instrument", "level", "title", "source_url", "sources", "parts", "chord_sheet", "lyrics_sheet", "from_sheet"],
+      required: ["arrangement", "instrument", "level", "title", "source_url", "sources", "parts", "chord_sheet", "lyrics_sheet", "from_video_score", "from_sheet"],
     },
   },
   {

@@ -28,6 +28,7 @@ export type JobStatus = {
   version?: number; // 부분 수정(3-3)으로 다시 만들 때마다 1씩 오름
   origin?: "audio" | "sheet"; // sheet = 악보 파일·사진에서 (3-4)
   edits?: ScoreEdit[] | null; // 지금까지 누적된 수정
+  sound?: boolean | null; // 편곡 참고용 원곡 소리를 보관 중 (3-10)
 };
 
 /** 악보 부분 수정 한 건 (3-3). 쓰지 않는 값은 비워 둔다. engine/edits.py 와 같은 뜻 */
@@ -58,6 +59,7 @@ export type UploadOptions = {
   lyricsSheet?: string; // 가사 악보에서 읽은 가사 (부르는 순서)
   sources?: Source[]; // 비우면 엔진이 들리는 악기를 자동 감지, ["guitar"] = 기타 솔로
   pages?: File[]; // 악보 사진이 여러 장일 때 2장째부터 (3-4)
+  videoScore?: boolean; // 동영상 화면에 보이는 악보를 그대로 옮김 (3-9)
 };
 
 /** 곡에 들어 있는 파트. 기타는 항상 채보한다(박자 격자의 기준) */
@@ -165,6 +167,12 @@ export async function deleteJob(apiUrl: string, jobId: string, accessKey: string
 }
 
 
+/** 악보는 두고 보관 중인 원곡 소리만 지운다 (3-10) */
+export async function deleteSound(apiUrl: string, jobId: string, accessKey: string): Promise<void> {
+  const res = await fetch(`${apiUrl}/jobs/${jobId}/sound`, { method: "DELETE", headers: { "X-Access-Key": accessKey } });
+  if (!res.ok && res.status !== 404) throw new ApiError(await readError(res, "원곡 소리를 지우지 못했습니다"), res.status);
+}
+
 /** 2) 티켓으로 변환 서버에 파일을 직접 올린다. 진행률 콜백은 0~1. */
 export function uploadJob(
   apiUrl: string,
@@ -183,6 +191,7 @@ export function uploadJob(
   if (opts.chordSheet?.length) form.append("chord_sheet", JSON.stringify(opts.chordSheet));
   if (opts.lyricsSheet) form.append("lyrics_sheet", opts.lyricsSheet);
   if (opts.sources?.length) form.append("sources", JSON.stringify(opts.sources));
+  if (opts.videoScore) form.append("video_score", "true");
   for (const p of opts.pages ?? []) form.append("pages", p, p.name);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();

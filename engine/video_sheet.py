@@ -1,0 +1,573 @@
+"""Score videos (3-9): a video that SHOWS its sheet music -> clean images of every system, in playing order.
+
+The picture is read one *system* (a staff, or staves joined by a bar line) at a time, not one screen at a time, so the
+same code covers the usual kinds of score video:
+    - one page replaced by the next        - two rows replaced in turn        - a page scrolling upwards
+A system is followed from frame to frame while it stays visible (at any height); systems are put in the order they first
+appeared, top to bottom. The median over its frames removes the play cursor, highlights and moving hands; coloured
+overlays (lyrics, note names) are dropped because print is black.
+
+    strips = extract("video.mp4", out_dir)      # -> [Strip(image=..., t0=..., t1=..., staves=2), ...]
+    python engine/video_sheet.py video.mp4 --out strips/
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+FPS = 2.0                # 초당 살펴보는 장면 수
+MAX_W = 1920
+LINE_ROW = 0.30          # 화면 폭의 이만큼이 가는 가로줄이면 보표 줄
+LINE_ROW_DENSE = 0.16    # 빠른 음의 기둥·꼬리가 줄을 많이 가리는 보표 (이미 찾은 보표와 줄 간격·너비가 같을 때만)
+MIN_SEEN = 3             # 이만큼 보여야 진짜 악보 줄 (화면 넘김 효과 거르기)
+GONE = 3                 # 이만큼 안 보이면 끝난 줄 (다시 나오면 다시 연주한 것)
+SAME = 0.80              # 같은 줄로 보는 닮음(잉크 상관)
+KEEP_OBS = 15            # 중간값에 쓰는 장면 수
+OUT_SPACE = 20.0         # 내보내는 그림의 줄 간격(px) — Audiveris 가 잘 읽는 크기 (300dpi 안팎)
+PAD = 9                  # 보표 위아래로 남기는 여백(줄 간격의 배수) — 덧줄·8va 표시가 들어갈 자리
+MIN_SPACE = 5.0          # 줄 간격이 이보다 좁으면 흐려서 못 읽는다
+
+
+@dataclass
+class Staff:
+    top: float           # 첫째 줄
+    bottom: float        # 다섯째(TAB 은 여섯째) 줄
+    space: float
+    x0: int
+    x1: int
+    lines: int = 5
+
+
+@dataclass
+class Strip:
+    t0: float
+    y: float
+    space: float
+    staves: int
+    x0: int
+    x1: int
+    sig: np.ndarray
+    rows: list = field(default_factory=list)     # 보표마다 (위, 아래) — 첫 줄 기준 px
+    t1: float = 0.0
+    seen: int = 1
+    missed: int = 0
+    obs: list = field(default_factory=list)      # (잘림 정도, RGB 조각)
+    image: Path | None = None
+
+
+def _ffmpeg() -> str:
+    import shutil
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    import imageio_ffmpeg                         # 이 PC 처럼 ffmpeg 가 PATH 에 없을 때
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def frames(video: str | Path, fps: float = FPS):
+    """Yield (seconds, RGB array)."""
+    exe = _ffmpeg()
+    info = subprocess.run([exe, "-hide_banner", "-i", str(video)], capture_output=True, text=True, encoding="utf-8",
+                          errors="replace").stderr
+    m = re.search(r"Video:.*?(\d{2,5})x(\d{2,5})", info)
+    if not m:
+        return
+    w, h = int(m[1]), int(m[2])
+    if re.search(r"rotation of -?90", info):      # 세로로 찍은 휴대폰 영상은 ffmpeg 가 돌려서 내보낸다
+        w, h = h, w
+    if w > MAX_W:
+        w, h = MAX_W, int(h * MAX_W / w)
+    w, h = w // 2 * 2, h // 2 * 2
+    p = subprocess.Popen([exe, "-loglevel", "error", "-i", str(video), "-an", "-vf", f"fps={fps},scale={w}:{h}",
+                          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
+    size, i = w * h * 3, 0
+    try:
+        while True:
+            buf = p.stdout.read(size)
+            if len(buf) < size:
+                break
+            yield i / fps, np.frombuffer(buf, np.uint8).reshape(h, w, 3)
+            i += 1
+    finally:
+        p.stdout.close()
+        p.kill()
+        p.wait()
+
+
+# ---------- staves -------------------------------------------------------------------------------------------------
+def find_staves(rgb: np.ndarray) -> list[Staff]:
+    """Groups of 5 (notation) or 6 (TAB) evenly spaced thin horizontal lines."""
+    st = _staves(rgb, LINE_ROW)
+    if not st:
+        return st
+    for s in _staves(rgb, LINE_ROW_DENSE):        # 낮은 문턱으로 한 번 더: 이미 찾은 보표와 똑같이 생긴 것만
+        if all(s.bottom < o.top - o.space or s.top > o.bottom + o.space for o in st) and any(
+                abs(s.space - o.space) < 0.05 * o.space and abs(s.x0 - o.x0) < 4 * o.space
+                and abs(s.x1 - o.x1) < 4 * o.space for o in st):
+            st.append(s)
+    return sorted(st, key=lambda s: s.top)
+
+
+def _staves(rgb: np.ndarray, line_row: float) -> list[Staff]:
+    g = rgb.max(axis=2).astype(np.int16)
+    h, w = g.shape
+    d = 3
+    thin = np.zeros((h, w), bool)                 # 위아래 3px 보다 어두운 점 = 가는 가로줄의 일부
+    thin[d:-d] = (g[d:-d] < g[:-2 * d] - 22) & (g[d:-d] < g[2 * d:] - 22)
+    count = thin.sum(axis=1)
+    need = line_row * w
+    rows: list[float] = []
+    y = 0
+    while y < h:
+        if count[y] >= need:
+            y2 = y
+            while y2 + 1 < h and count[y2 + 1] >= need:
+                y2 += 1
+            if y2 - y <= 5:
+                rows.append(float(np.average(np.arange(y, y2 + 1), weights=count[y:y2 + 1])))
+            y = y2 + 1
+        else:
+            y += 1
+    staves: list[Staff] = []
+    i = 0
+    while i + 4 < len(rows):
+        space = rows[i + 1] - rows[i]
+        j = i + 1
+        while j + 1 < len(rows) and abs((rows[j + 1] - rows[j]) - space) <= max(1.3, 0.12 * space):
+            j += 1
+        if j - i + 1 in (6, 7) and space >= MIN_SPACE:     # 나란히 놓인 덧줄은 보표 줄이 아니다: 왼쪽 끝까지 이어지지 않음
+            i, j = _trim_ledger(thin, rows, i, j, space)
+        n = j - i + 1
+        if n in (5, 6) and space >= MIN_SPACE:
+            space = (rows[j] - rows[i]) / (n - 1)
+            band = thin[[int(round(r)) for r in rows[i:j + 1]]] | thin[[min(h - 1, int(round(r)) + 1) for r in rows[i:j + 1]]]
+            cols = np.flatnonzero(band.sum(axis=0) >= n - 2)
+            if len(cols) > 0.2 * w:
+                staves.append(Staff(rows[i], rows[j], space, int(cols[0]), int(cols[-1]), n))
+                i = j + 1
+                continue
+        i += 1
+    return staves
+
+
+def _trim_ledger(thin: np.ndarray, rows: list[float], i: int, j: int, space: float) -> tuple[int, int]:
+    def line(k: int) -> np.ndarray:
+        y = int(round(rows[k]))
+        return thin[max(0, y - 1):y + 2].any(axis=0)
+    full = np.sum([line(k) for k in range(i, j + 1)], axis=0)
+    cols = np.flatnonzero(full >= j - i - 1)
+    if not len(cols):
+        return i, j
+    x0 = int(cols[0])
+    starts = [line(k)[x0:x0 + max(4, int(1.2 * space))].mean() > 0.5 for k in range(i, j + 1)]
+    while j - i + 1 > 5 and not starts[j - i]:
+        j -= 1
+    while j - i + 1 > 5 and not starts[0]:
+        i, starts = i + 1, starts[1:]
+    return i, j
+
+
+def find_systems(rgb: np.ndarray) -> list[list[Staff]]:
+    """Staves joined by a bar line running through the gap between them. TAB staves are used as walls, not read."""
+    st = find_staves(rgb)
+    if not st:
+        return []
+    g = rgb.max(axis=2)
+    out: list[list[Staff]] = []
+    for s in st:
+        if out and s.lines == 5 and out[-1][-1].lines == 5:
+            a = out[-1][-1]
+            y0, y1 = int(a.bottom + 2), int(s.top - 2)
+            gap = g[y0:y1, max(0, a.x0 - 3 * int(a.space)):a.x1 + 4]
+            if 0 < y1 - y0 < 16 * a.space and gap.size:
+                bg = np.median(gap)
+                if ((gap < bg - 60).mean(axis=0) > 0.93).any():
+                    out[-1].append(s)
+                    continue
+        out.append([s])
+    return out
+
+
+def has_score(video: str | Path, samples: int = 12) -> bool:
+    """Is sheet music on screen for most of the video? (the browser does the same check: web/src/lib/video-sheet.ts)"""
+    hit = total = 0
+    for i, (_, f) in enumerate(frames(video, 0.2)):
+        if i >= samples * 4:
+            break
+        total += 1
+        hit += any(s.lines == 5 for s in find_staves(f))
+    return total > 0 and hit / total >= 0.4
+
+
+# ---------- following systems through the video --------------------------------------------------------------------
+def _ink(rgb: np.ndarray) -> np.ndarray:
+    """0 (paper) .. 1 (black print). max(R,G,B) keeps black dark and makes coloured overlays light."""
+    g = rgb.max(axis=2).astype(np.float32)
+    bg = float(np.percentile(g, 80))
+    return np.clip((bg - g) / max(40.0, bg), 0, 1)
+
+
+def _shrink(a: np.ndarray, rows: int, cols: int) -> np.ndarray:
+    ys = np.linspace(0, a.shape[0], rows + 1).astype(int)
+    xs = np.linspace(0, a.shape[1], cols + 1).astype(int)
+    c = np.pad(a.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    s = c[ys[1:]][:, xs[1:]] - c[ys[:-1]][:, xs[1:]] - c[ys[1:]][:, xs[:-1]] + c[ys[:-1]][:, xs[:-1]]
+    return s / np.maximum(1, np.outer(np.diff(ys), np.diff(xs)))
+
+
+def _signature(rgb: np.ndarray, sysm: list[Staff]) -> np.ndarray:
+    """What is printed on the staves, without the staff lines themselves (every row minus its median)."""
+    sig = []
+    for s in sysm:
+        y0, y1 = int(max(0, s.top - s.space)), int(min(rgb.shape[0], s.bottom + s.space + 1))
+        a = _ink(rgb[y0:y1, s.x0:s.x1])
+        a = np.clip(a - np.median(a, axis=1, keepdims=True), 0, 1)
+        sig.append(_shrink(a, 12, 240))
+    v = np.concatenate(sig).ravel()
+    v = v - v.mean()
+    return v / (np.linalg.norm(v) + 1e-6)
+
+
+def _paper_end(rgb: np.ndarray, sysm: list[Staff], y1: int) -> float:
+    """First row under the system that is no longer paper (a keyboard, a hand, the player's room)."""
+    s = sysm[-1]
+    x0, x1 = sysm[0].x0, sysm[0].x1
+    g = rgb[:, x0:x1].max(axis=2)
+    paper = np.percentile(g[int(sysm[0].top):int(s.bottom)], 80)
+    y0 = int(s.bottom + s.space)
+    dark = (g[y0:y1] < paper - 45).mean(axis=1) > 0.4
+    hit = np.flatnonzero(dark)
+    return float(y0 + hit[0] - 2) if len(hit) else float(y1)
+
+
+def _crop(rgb: np.ndarray, sysm: list[Staff], above: float, below: float) -> tuple[float, np.ndarray]:
+    """The system with room for ledger lines, limited by its neighbours. Returns (how much was cut off, pixels)."""
+    s = sysm[0].space
+    want_t, want_b = sysm[0].top - PAD * s, sysm[-1].bottom + PAD * s
+    h, w, _ = rgb.shape
+    below = min(below, _paper_end(rgb, sysm, int(min(want_b, h))))
+    t, b = max(want_t, above), min(want_b, below)
+    x0, x1 = max(0, int(min(q.x0 for q in sysm) - 4 * s)), min(w, int(max(q.x1 for q in sysm) + 2 * s))
+    pad_t, pad_b = int(round(PAD * s)), int(round(sysm[-1].bottom - sysm[0].top + PAD * s))
+    canvas = np.full((pad_t + pad_b, x1 - x0, 3), 255, np.uint8)
+    top = int(round(sysm[0].top))
+    y0, y1 = max(0, int(t), top - pad_t), min(h, int(b), top + pad_b)
+    part = rgb[y0:y1, x0:x1]
+    if part.size:
+        bg = np.percentile(part.reshape(-1, 3), 80, axis=0)
+        canvas[:] = bg.astype(np.uint8)
+        canvas[y0 - (top - pad_t):y0 - (top - pad_t) + part.shape[0]] = part
+    cut = max(0.0, -want_t) + max(0.0, want_b - h)        # 화면 밖으로 잘린 양만 (이웃 줄에 막힌 것은 늘 같다)
+    return cut, canvas
+
+
+def _limits(systems: list[list[Staff]], i: int, h: int) -> tuple[float, float]:
+    cur = systems[i]
+    above = 0.0 if i == 0 else (systems[i - 1][-1].bottom + cur[0].top) / 2
+    below = float(h) if i + 1 == len(systems) else (cur[-1].bottom + systems[i + 1][0].top) / 2
+    return above, below
+
+
+def follow(video: str | Path, fps: float = FPS) -> list[Strip]:
+    active: list[Strip] = []
+    done: list[Strip] = []
+    for t, rgb in frames(video, fps):
+        systems = find_systems(rgb)
+        used: set[int] = set()
+        for i, sysm in enumerate(systems):
+            if any(s.lines != 5 for s in sysm):
+                continue
+            above, below = _limits(systems, i, rgb.shape[0])
+            sig = _signature(rgb, sysm)
+            best, score = None, SAME
+            for k, a in enumerate(active):
+                if k in used or a.staves != len(sysm) or abs(a.space - sysm[0].space) > 0.1 * a.space:
+                    continue
+                c = float(a.sig @ sig)
+                if c > score:
+                    best, score = k, c
+            cut, img = _crop(rgb, sysm, above, below)
+            if best is None:
+                active.append(Strip(t, sysm[0].top, sysm[0].space, len(sysm), sysm[0].x0, sysm[0].x1, sig, t1=t,
+                                    rows=[(q.top - sysm[0].top, q.bottom - sysm[0].top) for q in sysm],
+                                    obs=[(cut, img)]))
+                used.add(len(active) - 1)
+                continue
+            a = active[best]
+            used.add(best)
+            a.seen, a.missed, a.t1 = a.seen + 1, 0, t
+            a.obs.append((cut, img))
+            if len(a.obs) > 4 * KEEP_OBS:         # 덜 잘린 것부터, 시간은 고르게
+                a.obs = sorted(a.obs[::2], key=lambda o: o[0])
+        keep = []
+        for k, a in enumerate(active):
+            if k not in used:
+                a.missed += 1
+            (done if a.missed >= GONE else keep).append(a)
+        active = keep
+    strips = [s for s in done + active if s.seen >= MIN_SEEN]
+    return sorted(strips, key=lambda s: (round(s.t0 * fps), s.y))
+
+
+# ---------- clean pictures -----------------------------------------------------------------------------------------
+def clean(strip: Strip):
+    """Median over the frames -> black print on white, staff spacing OUT_SPACE."""
+    from PIL import Image
+    least = min(c for c, _ in strip.obs)
+    good = [im for c, im in strip.obs if c <= least + 1.0]
+    h = min(im.shape[0] for im in good)
+    w = min(im.shape[1] for im in good)
+    step = max(1, len(good) // KEEP_OBS)
+    med = np.median(np.stack([im[:h, :w] for im in good[::step][:KEEP_OBS]]), axis=0)
+    g = med.max(axis=2)
+    paper = float(np.percentile(g, 75))
+    ink = np.clip((paper - g) / max(40.0, 0.75 * paper), 0, 1)
+    sat = med.max(axis=2) - med.min(axis=2)
+    ink[(sat > 70) & (ink < 0.75)] = 0            # 색 글자·강조 표시
+    s = strip.space                               # 보표 안의 진한 색 기호(빨간 ♯ 등)는 악보의 일부 → 밝기로 되살림
+    lum = med @ np.array([0.299, 0.587, 0.114])
+    on_staff = np.zeros(h, bool)
+    for a, b in strip.rows:
+        on_staff[int(max(0, PAD * s + a - s)):int(PAD * s + b + s)] = True
+    back = on_staff[:, None] & (sat > 70) & (lum < 0.5 * paper)
+    ink[back] = np.clip((paper - lum[back]) / (0.75 * paper), 0, 1)
+    ink[~on_staff] = np.where(ink[~on_staff] < 0.3, 0, ink[~on_staff])     # 지운 글자의 흐린 테두리
+    im = Image.fromarray((255 - 255 * ink).astype(np.uint8))
+    k = OUT_SPACE / strip.space
+    im = im.resize((max(1, round(w * k)), max(1, round(h * k))), Image.LANCZOS)
+    page = Image.new("L", (im.width + 160, im.height + 120), 255)
+    page.paste(im, (80, 60))
+    return page
+
+
+def extract(video: str | Path, out_dir: str | Path, fps: float = FPS) -> list[Strip]:
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    strips = follow(video, fps)
+    for i, s in enumerate(strips):
+        s.image = out / f"s{i:03d}.png"
+        clean(s).save(s.image, dpi=(300, 300))
+        s.obs = []
+    return strips
+
+
+# ---------- 8va / 8vb -----------------------------------------------------------------------------------------------
+def octave_lines(image: Path) -> tuple[int, int, list[tuple[int, int, int]]]:
+    """Dashed 8va / 8vb lines, which Audiveris leaves out: (left, right end of the staff, [(direction, x0, x1)]).
+    direction +1 = above the top staff (sounds higher), -1 = below the bottom staff."""
+    from PIL import Image
+    dark = np.asarray(Image.open(image).convert("L")) < 140
+    sp = int(OUT_SPACE)
+    wide = np.flatnonzero(dark.mean(axis=1) > 0.4)
+    if not len(wide):
+        return 0, 1, []
+    top, bottom = int(60 + PAD * sp), int(wide[-1])       # clean() 이 놓은 첫 줄 자리 (긴 점선도 "넓은 줄"이라 wide[0] 은 못 믿음)
+    cols = np.flatnonzero(dark[top:top + 4 * sp].sum(axis=0) >= 3)
+    left, right = int(cols[0]), int(cols[-1])
+    out = []
+    for sign, ys in ((1, range(max(0, top - (PAD + 1) * sp), top - sp)), (-1, range(bottom + sp, min(dark.shape[0], bottom + (PAD + 1) * sp)))):
+        best = None
+        for y in ys:
+            e = np.flatnonzero(np.diff(np.concatenate(([0], dark[y].astype(np.int8), [0]))))
+            runs = list(zip(e[::2], e[1::2]))
+            i = 0
+            while i < len(runs):
+                j = i
+                while (j + 1 < len(runs) and 2 <= runs[j][1] - runs[j][0] <= sp and 2 <= runs[j + 1][0] - runs[j][1] <= sp
+                       and abs((runs[j + 1][1] - runs[j + 1][0]) - (runs[i][1] - runs[i][0])) <= 3
+                       and abs((runs[j + 1][0] - runs[j][0]) - (runs[i + 1][0] - runs[i][0])) <= 3):
+                    j += 1
+                a0, a1 = runs[i][0], runs[j][1]   # 점선은 홀로 있다 (글자 획이 아님): 바로 위아래가 비어 있음
+                alone = max(dark[max(0, y - 7), a0:a1].mean(), dark[min(len(dark) - 1, y + 7), a0:a1].mean()) < 0.12
+                if j - i >= 5 and alone and (best is None or runs[j][1] - runs[i][0] > best[1] - best[0]):
+                    best = (int(runs[i][0]), int(runs[j][1]), y)
+                i = j + 1
+        if best:
+            x0, x1, y = best
+            mark = dark[max(0, y - sp):y + sp, max(0, x0 - 2 * sp):x0 - 1]        # 점선 왼쪽의 "8"
+            if mark.any(axis=1).sum() >= 0.5 * sp:
+                out.append((sign, x0 - int(2.2 * sp), x1 + 4))
+    return left, right, out
+
+
+def octave_shifts(image: Path, mxl: Path, staves: int) -> dict[tuple[int, int, int], int]:
+    """(staff, bar, onset in 1/96 beat) -> +12 / -12 for the notes under a dashed 8va line, by their printed x."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+    left, right, lines = octave_lines(image)
+    if not lines:
+        return {}
+    with zipfile.ZipFile(mxl) as z:
+        name = next(n for n in z.namelist() if n.endswith(".xml") and "META-INF" not in n)
+        root = ET.fromstring(z.read(name))
+    if root.find(".//octave-shift") is not None:  # 읽기 프로그램이 이미 처리함
+        return {}
+    found: dict[tuple[int, int, int], int] = {}
+    base = 0
+    for part in root.findall("part"):
+        bars = part.findall("measure")
+        total = sum(float(m.get("width") or 0) for m in bars)
+        n_staves = max([int(x.text) for x in part.iter("staves")] or [1])
+        if not total:
+            return {}
+        done, div = 0.0, 1
+        for b, m in enumerate(bars):
+            at = last = 0
+            for el in m:
+                if el.tag == "attributes" and el.find("divisions") is not None:
+                    div = int(el.find("divisions").text)
+                elif el.tag in ("backup", "forward"):
+                    at += int(el.find("duration").text) * (1 if el.tag == "forward" else -1)
+                elif el.tag == "note":
+                    onset = last if el.find("chord") is not None else at
+                    dur = el.find("duration")
+                    if el.find("chord") is None:
+                        last = at
+                        at += int(dur.text) if dur is not None else 0
+                    if el.find("pitch") is None or el.get("default-x") is None:
+                        continue
+                    staff = base + int(el.findtext("staff") or 1) - 1
+                    x = left + (done + float(el.get("default-x"))) / total * (right - left)
+                    for sign, x0, x1 in lines:
+                        if staff == (0 if sign > 0 else staves - 1) and x0 <= x <= x1:
+                            found[(staff, b, round(onset * 96 / div))] = 12 * sign
+            done += float(m.get("width") or 0)
+        base += n_staves
+    return found
+
+
+# ---------- reading -------------------------------------------------------------------------------------------------
+def join(strips: list[Strip], files: list[Path | None]) -> dict:
+    """One .mxl per system -> the dict sheet_import.build_sheet takes. Bars are laid end to end; a bar whose length
+    does not fit the time signature is squeezed into it and listed in info["check_bars"] so people can be told."""
+    from collections import Counter
+
+    from music21 import chord as m21chord, converter, harmony, key as m21key, meter, note, stream, tempo as m21tempo
+
+    TPB = 960
+    parts: list[list] = []
+    names: Counter = Counter()
+    sharps: list[int] = []
+    beats_per_bar, bars_by_len = 4.0, Counter()
+    chords: list[tuple[int, str]] = []
+    check: list[int] = []
+    unread, bpm, tick, bar_no = 0, None, 0, 0
+    typical = 0                                   # 못 읽은 줄도 자리는 비워 둔다
+    for s, f in zip(strips, files):
+        sc = None
+        if f is not None:
+            try:
+                sc = converter.parse(str(f))
+            except Exception:  # noqa: BLE001 — 한 줄이 깨져도 나머지는 살린다
+                sc = None
+        staves = list(sc.parts) if sc is not None else []
+        if not staves:
+            unread += 1
+            for _ in range(typical):
+                bar_no += 1
+                check.append(bar_no)
+                tick += int(round(beats_per_bar * TPB))
+            continue
+        names.update(p.partName or "" for p in staves)
+        ks = [k.sharps for k in sc.recurse().getElementsByClass(m21key.KeySignature)]
+        if ks:
+            sharps += [Counter(ks).most_common(1)[0][0]] * len(staves)
+        mm = sc.recurse().getElementsByClass(m21tempo.MetronomeMark).first()
+        if bpm is None and mm is not None and mm.getQuarterBPM():
+            bpm = float(mm.getQuarterBPM())
+        raw = [list(p.getElementsByClass(stream.Measure)) for p in staves]
+        cooked = []
+        for p in staves:
+            try:
+                p = p.stripTies(inPlace=False)
+            except Exception:  # noqa: BLE001
+                pass
+            cooked.append(list(p.getElementsByClass(stream.Measure)))
+        try:
+            octave = octave_shifts(s.image, f, len(staves))
+        except Exception:  # noqa: BLE001 — 옥타브 표시를 못 읽어도 악보는 살린다
+            octave = {}
+        n_bars = max(map(len, raw))
+        typical = n_bars
+        while len(parts) < len(staves):
+            parts.append([])
+        for b in range(n_bars):
+            bar_no += 1
+            for ms in raw:
+                sig = ms[b].getElementsByClass(meter.TimeSignature).first() if b < len(ms) else None
+                if sig is not None:
+                    beats_per_bar = float(sig.barDuration.quarterLength)
+            length = max((float(ms[b].highestTime) for ms in raw if b < len(ms)), default=beats_per_bar)
+            k = beats_per_bar / length if length > beats_per_bar + 0.01 else 1.0
+            if abs(length - beats_per_bar) > 0.01 and bar_no > 1:
+                check.append(bar_no)
+            size = int(round(beats_per_bar * TPB))
+            for i, ms in enumerate(cooked):
+                if b >= len(ms):
+                    continue
+                for n in ms[b].flatten().notes:
+                    at = int(round(float(n.offset) * k * 8)) * TPB // 8 if k != 1.0 else int(round(float(n.offset) * TPB))
+                    if isinstance(n, harmony.ChordSymbol):
+                        fig = (n.figure or "").replace("-", "b")
+                        if fig:
+                            chords.append((tick + at, fig))
+                        continue
+                    if isinstance(n, m21chord.Chord):
+                        ps = sorted({x.midi for x in n.pitches})
+                    elif isinstance(n, note.Note):
+                        ps = [n.pitch.midi]
+                    else:
+                        continue
+                    up = octave.get((i, b, round(float(n.offset) * 96)), 0)
+                    ps = [p + up for p in ps]
+                    parts[i].append((tick + min(at, size - TPB // 8), max(TPB // 8, int(round(float(n.quarterLength) * k * TPB))), ps))
+            bars_by_len[beats_per_bar] += 1
+            tick += size
+    if not any(parts):
+        raise RuntimeError("영상 속 악보를 읽지 못했습니다")
+    import sheet_import as SI
+    if bpm is None:                               # 빠르기 표시가 없으면: 전체 박 수 ÷ 악보가 보인 시간
+        secs = max(s.t1 for s in strips) - min(s.t0 for s in strips) + 1.0 / FPS
+        bpm = tick / TPB / max(5.0, secs) * 60
+    num_beats = bars_by_len.most_common(1)[0][0]
+    key = None
+    if sharps:
+        k = m21key.KeySignature(Counter(sharps).most_common(1)[0][0]).asKey("major")
+        key = (k.tonic.pitchClass, "major")
+    elif bar_no:
+        key = (0, "major")
+    piano = len(parts) == 2 and names.get("Piano", 0) > sum(names.values()) / 2
+    # 큰보표가 아니면 맨 위 보표가 멜로디 (아래 보표가 더 높은 오블리가토일 때도) — sheet_import.assign_roles 가 이름을 본다
+    label = ["멜로디" if i == 0 and len(parts) > 1 and not piano else f"보표 {i + 1}" for i in range(len(parts))]
+    return {"parts": [{"name": label[i], "events": SI._merge(ev), "percussion": False} for i, ev in enumerate(parts) if ev],
+            "chords": chords, "num_beats": int(round(num_beats)), "tempo": int(round(bpm)), "key": key, "piano": piano,
+            "written_tempo": True,
+            "info": {"video": True, "systems": len(strips), "unread_systems": unread, "bars": bar_no, "check_bars": check,
+                     "mixed_meter": len(bars_by_len) > 1}}
+
+
+def read(video: str | Path, work: str | Path) -> dict:
+    """Score video -> sheet dict. Raises RuntimeError when there is no readable score on screen."""
+    import sheet_import as SI
+    work = Path(work)
+    strips = extract(video, work / "strips")
+    if not strips:
+        raise RuntimeError("영상에서 악보를 찾지 못했습니다")
+    files = SI.recognize_each([s.image for s in strips], work / "omr")
+    if sum(f is not None for f in files) < 0.5 * len(strips):
+        raise RuntimeError("영상 속 악보가 흐려서 절반 넘게 읽지 못했습니다")
+    return join(strips, files)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("video")
+    ap.add_argument("--out", default="strips")
+    a = ap.parse_args()
+    for s in extract(a.video, a.out):
+        print(f"{s.image.name}  {s.t0:6.1f}~{s.t1:6.1f}s  y={s.y:5.0f}  staves={s.staves}  space={s.space:.1f}  seen={s.seen}")

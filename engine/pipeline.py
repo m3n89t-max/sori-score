@@ -70,6 +70,21 @@ def extract_audio(src: Path, dst_wav: Path) -> Path:
     return dst_wav
 
 
+def keep_sound(src: Path, dst: Path) -> bool:
+    """편곡할 때 다시 쓸 원곡 소리만 작게 남긴다 (3-10): 동영상은 화면을 버리고 AAC 128k (4분 곡 약 4MB).
+    소리가 없는 파일이거나 실패하면 False — 변환 결과에는 영향을 주지 않는다."""
+    tmp = dst.with_name("tmp_" + dst.name)
+    try:
+        _sh(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-map", "0:a:0", "-vn", "-map_metadata", "-1",
+             "-ac", "2", "-ar", "44100", "-c:a", "aac", "-b:a", "128k", str(tmp)])
+        tmp.replace(dst)
+        return True
+    except Exception as e:  # noqa: BLE001
+        print(f"[pipeline] original sound not kept: {str(e)[-300:]}", file=sys.stderr)
+        tmp.unlink(missing_ok=True)
+        return False
+
+
 def duration_seconds(wav: Path) -> float:
     out = _sh(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(wav)])
     return float(out.strip() or 0)
@@ -211,7 +226,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
         level: str = "easy", title: str = "소리악보", device: str = "cuda", progress: Progress = _noop,
         parts: list[dict] | None = None, chord_sheet: list[str] | None = None,
         sources: list[str] | None = None, pages: list[Path] | None = None, lyrics_sheet: str | None = None,
-        multi_model: Callable[[Path], list] | None = None) -> dict:
+        multi_model: Callable[[Path], list] | None = None, video_score: bool = False) -> dict:
     """Returns {"files": {name: path}, "summary": {...}, "timings": {stage: seconds}}.
 
     sources: None (or all four of the old vocals/guitar/bass/drums) = 자동: 악기를 나눈 뒤 실제로 들리는 악기만
@@ -221,6 +236,16 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     multi_model: wav -> 음표 목록, 합주곡(3-8)용 다악기 모델 (Modal 이 넘겨준다). 없거나 실패하면 Basic Pitch.
     """
     _check(arrangement, level, parts)
+    if video_score and Path(src).suffix.lower() in VIDEO_EXT:    # 영상 속 악보 그대로 (3-9). 못 읽으면 소리로
+        try:
+            return run_sheet(src, workdir, arrangement, instrument, level, title, progress, parts, chord_sheet, sources,
+                             None, lyrics_sheet)
+        except Exception as e:  # noqa: BLE001
+            print(f"[pipeline] score on screen not readable, using the sound: {e!r}", file=sys.stderr)
+            res = run(src, workdir, arrangement, instrument, level, title, device, progress, parts, chord_sheet, sources,
+                      None, lyrics_sheet, multi_model)
+            res["summary"]["video_score_failed"] = str(e)[:200]
+            return res
     if Path(src).suffix.lower() in SHEET_EXT | IMAGE_EXT:
         return run_sheet(src, workdir, arrangement, instrument, level, title, progress, parts, chord_sheet, sources, pages,
                          lyrics_sheet)
@@ -349,14 +374,21 @@ def run_sheet(src: str | Path, workdir: str | Path, arrangement: str, instrument
         progress(name, STAGE_PROGRESS[name], msg)
         timings[name] = time.time()
 
-    if src.suffix.lower() in IMAGE_EXT:
-        stage("extracting", "악보 읽기 (Audiveris)")
-        sheet_file = SI.recognize(src, work / "omr", pages)
+    if src.suffix.lower() in VIDEO_EXT:
+        import video_sheet as VS
+        stage("extracting", "영상 속 악보 읽기")
+        sheet = VS.read(src, work)
+        stage("transcribing", "음표·코드 정리")
+        an = SI.build_sheet(sheet, src.name, sources)
     else:
-        stage("extracting", "악보 파일 읽기")
-        sheet_file = src
-    stage("transcribing", "음표·코드 정리")
-    an = SI.build(sheet_file, sources)
+        if src.suffix.lower() in IMAGE_EXT:
+            stage("extracting", "악보 읽기 (Audiveris)")
+            sheet_file = SI.recognize(src, work / "omr", pages)
+        else:
+            stage("extracting", "악보 파일 읽기")
+            sheet_file = src
+        stage("transcribing", "음표·코드 정리")
+        an = SI.build(sheet_file, sources)
     if chord_sheet:
         A.apply_sheet(an, chord_sheet)
     if lyrics_sheet:
