@@ -47,10 +47,24 @@ def lead_in_other(levels: dict | None, sung: bool) -> bool:
 NOT_LEAD = set(range(24, 40))     # 기타(24~31)·베이스(32~39): 반주 음원에서 멜로디를 맡지 않는다
 
 
+SINGING = {52, 53, 54} | set(range(64, 80))   # 노래를 대신하는 소리: 목소리·리드(색소폰 등)·플루트류. 사람 노래도 65 로 적는다
+LEAD_GAP = 2.0                                # 이 초보다 길게 비어야 다른 악기의 맨 위 선율로 채운다
+SUNG_SYLLABLES = 20                           # 보컬 스템이 소리 나는 1분에 확신 있게 받아 적힌 음절이 이보다 적으면 노래가 아니라 악기
+
+
+def is_sung(syllables: int, active_seconds: float) -> bool:
+    """보컬 스템이 정말 사람 노래인지. 색소폰 같은 멜로디 악기도 Demucs 는 보컬 스템으로 보낸다(노래방 반주).
+    syllables 는 lyrics.listen 의 둘째 값. 실측(여러 번): 노래 100~305음절, 반주 '미운 사랑'·'그 겨울의 찻집' 2~4."""
+    return syllables >= SUNG_SYLLABLES * active_seconds / 60
+
+
 def lead_line(notes: list[list], grid) -> list:
-    """반주 음원(MR)의 멜로디: 다악기 모델 음표에서 드럼·기타·베이스를 빼고 맨 위 선율. 같은 MR 에서
-    other 스템 Basic Pitch 는 악보 멜로디와 F1 44%, 이 방법은 55% (오블리가토가 섞이는 것은 둘 다 남는다)."""
-    melody, _, _ = build([n for n in notes if n[3] != DRUM and n[3] not in NOT_LEAD], grid)
+    """반주 음원(MR)의 멜로디: 다악기 모델 음표에서 드럼·기타·베이스를 빼고, 노래를 대신하는 악기(SINGING)의
+    선율을 먼저, 그 악기가 LEAD_GAP 초 넘게 쉬는 곳만 나머지의 맨 위 선율로 (오블리가토 현악이 끼어드는 것을 막는다)."""
+    left = [n for n in notes if n[3] != DRUM and n[3] not in NOT_LEAD]
+    lead = skyline([n for n in left if n[3] in SINGING])
+    rest = [n for n in skyline(left) if not any(m[0] - LEAD_GAP < n[0] < m[1] + LEAD_GAP for m in lead)]
+    melody, _, _ = build(lead + rest, grid)
     return melody
 
 

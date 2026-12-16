@@ -82,12 +82,16 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
 
   // 영상 속 악보 그대로 옮기기(3-9): 못 읽어 소리로 채보했거나, 박자가 안 맞아 원본과 견줘 볼 마디가 있으면 알린다
   const sheet = (s.sheet ?? {}) as { video?: boolean; check_bars?: number[] };
+  // 올린 악보 그대로 옮긴 결과(3-12)
+  const pageBars = s.written && Array.isArray(s.check_bars) ? (s.check_bars as number[]) : [];
   const checkBars = sheet.video && Array.isArray(sheet.check_bars) ? sheet.check_bars : [];
   const videoNote = s.video_score_failed
     ? "영상 속 악보를 읽지 못해 소리로 채보했습니다."
     : checkBars.length
       ? `영상과 비교해 볼 마디: ${checkBars.slice(0, 20).join(", ")}${checkBars.length > 20 ? ` 외 ${checkBars.length - 20}개` : ""} (박자가 딱 맞지 않게 읽혔습니다)`
-      : null;
+      : pageBars.length
+        ? `원본 악보와 비교해 볼 마디: ${pageBars.slice(0, 20).join(", ")}${pageBars.length > 20 ? ` 외 ${pageBars.length - 20}개` : ""} (또렷이 읽지 못했습니다)`
+        : null;
   // 악보 + 소리 합치기(3-11): 영상 악보에 없던 것을 같은 영상의 소리에서 더했으면 알린다
   const merged = (s.merged ?? null) as { ok?: boolean; added?: string[] } | null;
   const ADDED_KO: Record<string, string> = { bass: "베이스", drums: "드럼", chords: "코드", tempo: "빠르기" };

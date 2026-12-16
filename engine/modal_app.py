@@ -156,6 +156,8 @@ image = (
           "JAVA_TOOL_OPTIONS": "-Djava.awt.headless=true"})
     # 배포 시점의 GPU 설정·허용 사이트를 컨테이너에도 전달 (/health 표기, 예상 시간 계산, CORS)
     .env({"SORI_GPU": _gpu_env, "ALLOWED_ORIGINS": _origins_env})
+    # PDF 악보를 쪽마다 그림으로 (sheet_import.pdf_pages)
+    .pip_install("pypdfium2==4.30.0")
     .add_local_dir(str(ENGINE_DIR), remote_path=REMOTE_ENGINE,
                    ignore=["__pycache__", "*.pyc", "weights", "*.wav", "*.mp3"])
 )

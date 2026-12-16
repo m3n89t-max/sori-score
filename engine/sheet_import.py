@@ -80,6 +80,14 @@ def recognize(src: Path, out_dir: Path, pages: list[Path] | None = None, timeout
     """Audiveris batch: image/PDF -> out_dir/<name>/<name>.mxl (or several, one per movement -> first)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     inputs = [src] + list(pages or [])
+    try:                                          # 한 줄씩 읽어 보표 순서대로 잇기 (3-12). 보표를 못 찾으면 아래 책 전체 읽기
+        import sheet_pages
+        got = sheet_pages.read(inputs, out_dir / "by_system")
+        if got:
+            (out_dir / "info.json").write_text(json.dumps(got[1]), encoding="utf-8")
+            return got[0]
+    except Exception as e:  # noqa: BLE001
+        print(f"[sheet] by-system reading failed: {e!r}", file=sys.stderr)
     if len(inputs) > 1 or src.suffix.lower() != ".pdf":
         if any(p.suffix.lower() != ".pdf" for p in inputs) and len(inputs) > 1:
             src = pages_to_pdf(inputs, out_dir / "pages.pdf")
@@ -370,7 +378,16 @@ def build(path: str | Path, sources=None) -> dict:
         sheet = _read_music21(path)
     else:
         raise ValueError(f"악보 파일 형식이 아닙니다: {ext}")
-    return build_sheet(sheet, path.name, sources)
+    an = build_sheet(sheet, path.name, sources)
+    if ext in (".musicxml", ".xml", ".mxl"):       # 올린 악보 그대로 내보낼 원본 (written.py, 3-12)
+        try:
+            import written
+            an["written_xml"] = written.read_xml(path)
+            an["written_parts"] = len(written.parse(an["written_xml"]).parts)
+        except Exception as e:  # noqa: BLE001 — 안 되면 역할로 편곡하는 길만
+            an.pop("written_xml", None)
+            print(f"[sheet] as-written copy skipped: {e!r}", file=sys.stderr)
+    return an
 
 
 def build_sheet(sheet: dict, name: str, sources=None) -> dict:

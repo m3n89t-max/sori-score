@@ -35,10 +35,11 @@ SOURCES = ("vocals", "guitar", "bass", "drums", "piano")   # what a song can con
 
 def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, sources=None,
           mix: str | Path | None = None, device: str = "cpu", multi_notes: list | None = None,
-          lead_notes: list | None = None, piano_notes: list | None = None) -> dict:
+          lead_notes: list | None = None, piano_notes: list | None = None, words: list | None = None) -> dict:
     """sources: the parts the song has (subset of SOURCES). A stem that is not wanted, or whose file is missing
     (guitar solo: no separation), is simply empty. raw_gp5 None = no guitar: the beat grid then comes from the
-    whole mix (mix). Vocals also get their lyrics (lyrics.py, Whisper) as "lyrics": [[tick, syllable], ...]."""
+    whole mix (mix). Vocals also get their lyrics (lyrics.py, Whisper) as "lyrics": [[tick, syllable], ...].
+    words: what Whisper already heard in the vocals stem (pipeline's sung check), so it does not run twice."""
     import chords as ch
     import fingering
     import melody as mel
@@ -102,7 +103,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
     if melody and stem("vocals"):
         try:
             import lyrics as L
-            lyr = L.to_ticks(L.syllables(L.transcribe(str(stem("vocals")), device)), grid)
+            lyr = L.to_ticks(L.syllables(L.transcribe(str(stem("vocals")), device) if words is None else words), grid)
         except Exception as e:  # noqa: BLE001 — 가사는 덤: 실패해도 악보는 만든다
             import sys
             print(f"[analysis] lyrics skipped: {e!r}", file=sys.stderr)

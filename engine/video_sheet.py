@@ -172,9 +172,9 @@ def _trim_ledger(thin: np.ndarray, rows: list[float], i: int, j: int, space: flo
     return i, j
 
 
-def find_systems(rgb: np.ndarray) -> list[list[Staff]]:
+def find_systems(rgb: np.ndarray, st: list[Staff] | None = None) -> list[list[Staff]]:
     """Staves joined by a bar line running through the gap between them. TAB staves are used as walls, not read."""
-    st = find_staves(rgb)
+    st = find_staves(rgb) if st is None else st
     if not st:
         return []
     g = rgb.max(axis=2)

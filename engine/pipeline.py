@@ -176,6 +176,9 @@ ARRANGEMENTS = ("score", *PARTS, "custom")
 
 def arrange(an: dict, out_base: Path, arrangement: str, instrument: str, level: str, title: str,
             parts: list[dict] | None = None, edits: list[dict] | None = None) -> dict:
+    import written
+    if written.wanted(an, arrangement, level):     # 올린 악보(PDF·사진·MusicXML)의 파트 그대로 (3-12)
+        return written.build(an, arrangement, instrument, out_base, title, edits)
     if arrangement == "score":
         from score import build_score
         return build_score(an, level, out_base, title, edits)
@@ -280,7 +283,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
         srcs = detect_sources(levels) if auto else asked
 
     import multi
-    notes, multi_by = None, None
+    notes, multi_by, words = None, None, None
     if auto and multi.wanted(levels, heard(levels, "vocals")):      # 노래 없이 현·관악기가 주된 곡: 나누지 않은 원음을 통째로 (3-8)
         srcs = ["lead", "piano"]
         stage("transcribing", "채보 (합주곡: 멜로디·화음) · 코드 추출")
@@ -297,6 +300,16 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
             srcs = sorted(set(srcs) | {"lead"})
         stage("transcribing", "채보 (" + "·".join(STEM_KO[x] for x in srcs) + ") · 코드 추출"
               + (" · 가사" if "vocals" in srcs else ""))
+        if auto and "vocals" in srcs and "lead" not in srcs and multi_model is not None:
+            try:                                 # 보컬 스템이 노래인지, 노래를 대신하는 악기(색소폰 반주 등)인지
+                import lyrics as L
+                words, sure = L.listen(str(stems / "vocals.wav"), device)
+                if not multi.is_sung(sure, levels["vocals"]["active"] * duration_seconds(wav)):
+                    notes = multi_model(wav)
+                    if notes:
+                        srcs, multi_by = sorted(set(srcs) - {"vocals"} | {"lead"}), "yourmt3-lead"
+            except Exception as e:  # noqa: BLE001 — 안 되면 예전처럼 보컬로
+                print(f"[pipeline] sung check skipped: {e!r}", file=sys.stderr)
         if auto and multi.solo_piano(srcs, heard(levels, "vocals")):        # 피아노 독주: 원음 전체를 다악기 모델로
             try:
                 if multi_model is None:
@@ -304,7 +317,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
                 notes, multi_by = multi_model(wav), "yourmt3-piano"
             except Exception as e:  # noqa: BLE001 — 안 되면 피아노 스템 Basic Pitch
                 print(f"[pipeline] multi-instrument model skipped (piano): {e!r}", file=sys.stderr)
-        if "lead" in srcs:
+        if "lead" in srcs and not notes:
             try:                                 # 멜로디는 다악기 모델로 (베이스·드럼은 분리한 스템 그대로)
                 if multi_model is None:
                     raise RuntimeError("no multi-instrument model here")
@@ -317,7 +330,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     piano_notes = notes if multi_by == "yourmt3-piano" else None
     an = A.build(stems, raw_gp5, tab, srcs, mix=wav, device=device,
                  multi_notes=None if (lead_notes or piano_notes) else notes, lead_notes=lead_notes,
-                 piano_notes=piano_notes)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
+                 piano_notes=piano_notes, words=words)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
     if chord_sheet:                              # 코드 악보를 같이 올렸으면 그 코드로 (소리와 순서 맞춤)
         A.apply_sheet(an, chord_sheet)
     if lyrics_sheet:                             # 가사 악보를 같이 올렸으면 그 글자로 (받아 적은 가사 시각에 맞춤)
@@ -419,6 +432,10 @@ def run_sheet(src: str | Path, workdir: str | Path, arrangement: str, instrument
             sheet_file = src
         stage("transcribing", "음표·코드 정리")
         an = SI.build(sheet_file, sources)
+        info = work / "omr" / "info.json"
+        if info.exists():                         # 못 읽은 마디 (sheet_pages)
+            import json
+            an["sheet"].update(json.loads(info.read_text(encoding="utf-8")))
     if chord_sheet:
         A.apply_sheet(an, chord_sheet)
     if lyrics_sheet:

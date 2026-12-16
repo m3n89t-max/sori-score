@@ -27,6 +27,12 @@ _WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)?")
 
 
 def transcribe(wav: str, device: str = "cuda") -> list[tuple[float, float, str]]:
+    return listen(wav, device)[0]
+
+
+def listen(wav: str, device: str = "cuda") -> tuple[list[tuple[float, float, str]], int]:
+    """(낱말, 확신 있게 받아 적은 음절 수). 악기 소리에서 지어낸 글자는 확률이 낮거나 여러 번 다시 시도한 끝에 나와서
+    둘째 값으로 노래인지 악기인지 가른다(multi.is_sung). 낱말 수는 돌릴 때마다 달라 못 쓴다."""
     import whisper
     model = whisper.load_model(MODEL, device=device)
     try:
@@ -38,19 +44,21 @@ def transcribe(wav: str, device: str = "cuda") -> list[tuple[float, float, str]]
         if device == "cuda":
             import torch
             torch.cuda.empty_cache()
-    words = []
+    words, sure = [], 0
     for seg in res.get("segments", []):
         text = seg.get("text", "")
         if seg.get("no_speech_prob", 0) > 0.6 and seg.get("avg_logprob", 0) < -0.8:
             continue
         if any(h.lower() in text.lower() for h in HALLUCINATIONS):
             continue
+        if seg.get("avg_logprob", -9) > -0.6 and seg.get("temperature", 1) <= 0.2:
+            sure += len(syllables([(0.0, 0.0, w["word"]) for w in seg.get("words", [])]))
         for w in seg.get("words", []):
             if w.get("probability", 1) < 0.2:
                 continue
             words.append((float(w["start"]), float(w["end"]), w["word"].strip()))
-    print(f"[lyrics] {res.get('language')} · {len(words)} words", file=sys.stderr)
-    return words
+    print(f"[lyrics] {res.get('language')} · {len(words)} words, {sure} sure syllables", file=sys.stderr)
+    return words, sure
 
 
 def syllables(words: list[tuple[float, float, str]]) -> list[tuple[float, str]]:
