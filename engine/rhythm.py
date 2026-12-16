@@ -185,14 +185,16 @@ def _merge_same(ev: list[Event]) -> list[Event]:
 
 
 # ---------- 기타 스트럼 ------------------------------------------------------------------------------------
-def clean_strums(ev: list[Event], level: str) -> list[Event]:
-    """기타(다성) 박자 정리: 같은 격자 칸의 스트럼은 하나로 합치고, 다음 스트럼까지 울린다(한 마디 이내)."""
+def clean_strums(ev: list[Event], level: str, coarse_long: bool = True) -> list[Event]:
+    """기타(다성) 박자 정리: 같은 격자 칸의 스트럼은 하나로 합치고, 다음 스트럼까지 울린다(한 마디 이내).
+    coarse_long=False: 길게 울린 음도 한 단계 굵은 격자로 옮기지 않는다 (피아노 — 페달로 길게 잡힌 16분음표가
+    8분 자리로 옮겨져 옆 음과 화음으로 뭉쳤다, '비밀' 23~30마디)."""
     unit = UNIT[level]
     by: dict[int, tuple[int, set[int]]] = {}
     for t, length, ps in ev:
         if length <= 0 or not ps:
             continue
-        u = unit * 2 if length >= LONG[level] else unit
+        u = unit * 2 if coarse_long and length >= LONG[level] else unit
         q = max(0, _snap(int(t), u))
         cur = by.get(q)
         by[q] = (max(int(length), cur[0]) if cur else int(length), (cur[1] if cur else set()) | set(ps))
@@ -410,15 +412,29 @@ HAND_ZONE = (60, 62)   # 가운데 도·도#: 왼손이 바로 앞에서 아래 
 HAND_REACH = 9         # 그 왼손 음에서 이만큼(장6도) 위까지
 
 
-def split_hands(events: list[Event], tpb: int = 960) -> tuple[list[Event], list[Event]]:
+CHORD_REACH = 12       # 왼손 화음: 같은 순간 친 왼손 음에서 한 옥타브 안의 음(멜로디 아닌 것)은 왼손 ('비밀' G3·B3·E4)
+CHORD_TOP = 67         # 그래도 G4 아래만
+
+
+def split_hands(events: list[Event], tpb: int = 960, melody=None) -> tuple[list[Event], list[Event]]:
     """피아노 음을 오른손·왼손으로. 기본은 가운데 도(60)부터 오른손. 다만 60~63 음은 1박 안에 먼저 친 왼손 음
     (60 미만)에서 HAND_REACH 안이면 왼손 — 왼손 아르페지오 꼭대기의 도가 오른손 보표로 튀어 오르지 않게."""
     low = sorted((t, p) for t, _, ps in events for p in ps if p < PIANO_SPLIT)
     import bisect
     times = [t for t, _ in low]
 
+    if melody is None:
+        melody = {(t, ps[0]) for t, _, ps in piano_melody(events, tpb)}
+    lows_at: dict[int, int] = {}
+    for t, _, ps in events:
+        for p in ps:
+            if p < PIANO_SPLIT:
+                lows_at[t] = min(lows_at.get(t, 999), p)
+
     def left(t: int, p: int) -> bool:
         if p < PIANO_SPLIT:
+            return True
+        if p < CHORD_TOP and (t, p) not in melody and t in lows_at and p - lows_at[t] <= CHORD_REACH:
             return True
         if not (HAND_ZONE[0] <= p < HAND_ZONE[1]):
             return False
@@ -439,7 +455,7 @@ def piano_events(an: dict, level: str) -> list[Event]:
     raw = A.events(an, "piano")
     out: list[Event] = []
     for hand_ev in split_hands(raw, int(an.get("tpb", 960))):
-        ev = clean_strums(hand_ev, level)
+        ev = clean_strums(hand_ev, level, coarse_long=False)
         if level == "easy":
             ev = [(t, l, ps if len(ps) <= 4 else [ps[0], *ps[-3:]]) for t, l, ps in ev]
         out += ev

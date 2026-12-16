@@ -176,6 +176,8 @@ def score_piano(ref: dict, an: dict) -> dict:
     out = {"피아노": 100 * 2 * P * Rr / max(P + Rr, 1e-9), "_틀림": wrong}
     if ref.get("onsets"):
         out["피아노 박자"] = piano_rhythm(ref, an, t_of)
+        import rhythm as R     # 악보에 적힌 박자 (박자 정리 뒤): 정리가 16분음표를 8분 화음으로 뭉치면 여기서 떨어진다
+        out["악보 박자"] = piano_rhythm(ref, an, t_of, R.piano_events(an, "faithful"))
     return out
 
 
@@ -206,13 +208,14 @@ def score_piano_melody(ref: dict, mel_pages: list, an: dict) -> float:
     return 100 * 2 * P * Rr / max(P + Rr, 1e-9)
 
 
-def piano_rhythm(ref: dict, an: dict, t_of) -> float:
+def piano_rhythm(ref: dict, an: dict, t_of, events=None) -> float:
     """박자: 쪽마다 악보 음의 박 위치(쪽 첫 박 기준)와 채보 음의 박 위치가 ±RHYTHM_TOL 박 안이고 높이가 같은지.
     쪽마다 한 번 위치를 맞춘다(박 추적이 박을 하나 더하거나 빼도 그 뒤 쪽이 모두 틀리지 않게). F1.
     악보 인식이 박자를 망친 쪽(onsets 가 null)은 뺀다."""
     tpb = an["tpb"]
     scale = an.get("tempo_fix", 1.0) or 1.0          # 템포를 두 배로 고친 곡: 악보 4분음표 = 박 추적의 반 박
-    notes = [(t_of(t), t / tpb * scale, q) for t, _, p in (an.get("piano") or []) for q in (p if isinstance(p, list) else [p])]
+    src = an.get("piano") or [] if events is None else events
+    notes = [(t_of(t), t / tpb * scale, q) for t, _, p in src for q in (p if isinstance(p, list) else [p])]
     starts, beats_in = ref["starts"], ref["page_beats"]
     page_start = [sum(beats_in[:i]) for i in range(len(beats_in))]
     # 전체 위치 맞춤: 쪽 경계 시각으로 첫 쪽의 박 위치를 어림
