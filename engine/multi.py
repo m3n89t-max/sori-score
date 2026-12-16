@@ -118,3 +118,29 @@ def build(notes: list[list], grid) -> tuple[list, list, str]:
         fam = next((f for f, _, r in FAMILIES if n[3] in r), "strings")
         votes[fam] = votes.get(fam, 0) + n[1] - n[0]
     return melody, accomp, max(votes, key=votes.get) if votes else "strings"
+
+
+PIANO_CHORD = 10            # 두 손: 한 박에 이만큼까지
+
+
+def solo_piano(srcs, sung: bool) -> bool:
+    """피아노 혼자 치는 곡: 피아노 스템 Basic Pitch 대신 원음 전체를 다악기 모델로 (piano_events).
+    실측 '썸머'(히사이시 조) 피아노 영상 악보와 페이지별 음 비교: Basic Pitch F1 76% → YourMT3+ 85%."""
+    return not sung and set(srcs) == {"piano"}
+
+
+def piano_events(notes: list[list], grid) -> list:
+    """다악기 모델 음표 전부(드럼 제외) → 피아노 큰보표 이벤트 [(tick, 길이, [음...])], 같은 칸에서 시작하는 음은 화음."""
+    by: dict[int, dict[int, int]] = {}
+    for s, e, p, prog in notes:
+        if prog == DRUM or e <= s or not 21 <= p <= 108:
+            continue
+        t = grid.ticks(s)
+        by.setdefault(t, {})[int(p)] = max(by.get(t, {}).get(int(p), 0), max(GRID, grid.ticks(e) - t))
+    out = []
+    for t in sorted(by):
+        ps = sorted(by[t])
+        if len(ps) > PIANO_CHORD:
+            ps = [ps[0], *ps[-(PIANO_CHORD - 1):]]
+        out.append((t, int(np.median([by[t][p] for p in ps])) // GRID * GRID or GRID, ps))
+    return out

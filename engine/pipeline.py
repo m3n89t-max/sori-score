@@ -270,6 +270,13 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
             srcs = sorted(set(srcs) | {"lead"})
         stage("transcribing", "채보 (" + "·".join(STEM_KO[x] for x in srcs) + ") · 코드 추출"
               + (" · 가사" if "vocals" in srcs else ""))
+        if auto and multi.solo_piano(srcs, heard(levels, "vocals")):        # 피아노 독주: 원음 전체를 다악기 모델로
+            try:
+                if multi_model is None:
+                    raise RuntimeError("no multi-instrument model here")
+                notes, multi_by = multi_model(wav), "yourmt3-piano"
+            except Exception as e:  # noqa: BLE001 — 안 되면 피아노 스템 Basic Pitch
+                print(f"[pipeline] multi-instrument model skipped (piano): {e!r}", file=sys.stderr)
         if "lead" in srcs:
             try:                                 # 멜로디는 다악기 모델로 (베이스·드럼은 분리한 스템 그대로)
                 if multi_model is None:
@@ -280,8 +287,10 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device) if "guitar" in srcs else None
     # (GAPS 두 번째 기타 모델은 결과를 쓰는 곳이 없어 뺐다 — 변환 시간 단축. 비교용은 compare_models.py)
     lead_notes = notes if multi_by == "yourmt3-lead" else None
+    piano_notes = notes if multi_by == "yourmt3-piano" else None
     an = A.build(stems, raw_gp5, tab, srcs, mix=wav, device=device,
-                 multi_notes=None if lead_notes else notes, lead_notes=lead_notes)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
+                 multi_notes=None if (lead_notes or piano_notes) else notes, lead_notes=lead_notes,
+                 piano_notes=piano_notes)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
     if chord_sheet:                              # 코드 악보를 같이 올렸으면 그 코드로 (소리와 순서 맞춤)
         A.apply_sheet(an, chord_sheet)
     if lyrics_sheet:                             # 가사 악보를 같이 올렸으면 그 글자로 (받아 적은 가사 시각에 맞춤)

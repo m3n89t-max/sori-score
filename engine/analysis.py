@@ -34,7 +34,7 @@ SOURCES = ("vocals", "guitar", "bass", "drums", "piano")   # what a song can con
 
 def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, sources=None,
           mix: str | Path | None = None, device: str = "cpu", multi_notes: list | None = None,
-          lead_notes: list | None = None) -> dict:
+          lead_notes: list | None = None, piano_notes: list | None = None) -> dict:
     """sources: the parts the song has (subset of SOURCES). A stem that is not wanted, or whose file is missing
     (guitar solo: no separation), is simply empty. raw_gp5 None = no guitar: the beat grid then comes from the
     whole mix (mix). Vocals also get their lyrics (lyrics.py, Whisper) as "lyrics": [[tick, syllable], ...]."""
@@ -76,7 +76,11 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         melody = mel.to_line(fixed_notes, grid)
     bass = bass_events(str(stem("bass")), grid) if stem("bass") else []   # 저음 보강 (3-6): pYIN 옥타브 확인·빈 곳 채움
     drums = drum_events(str(stem("drums")), grid) if stem("drums") else []
-    piano = poly_events(str(stem("piano")), grid) if stem("piano") else []
+    if piano_notes and "piano" in want:          # 피아노 독주: 다악기 모델 음표 (multi.solo_piano)
+        import multi
+        piano = multi.piano_events(piano_notes, grid)
+    else:
+        piano = poly_events(str(stem("piano")), grid) if stem("piano") else []
     lead = None
     if lead_stem and not melody:
         import multi

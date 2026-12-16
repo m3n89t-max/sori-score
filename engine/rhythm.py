@@ -38,6 +38,8 @@ def tempo_scale(an: dict) -> float:
     off8 = sum(1 for t in onsets if t % 960) / len(onsets)       # 박 밖에서 시작하는 비율
     if tempo <= 95 and off16 >= 0.35:
         return 2.0
+    if tempo <= 80 and off16 >= 0.30:            # 아주 느리게 잡힌 곡은 조금 덜 16분이어도 절반 템포
+        return 2.0                               # ('썸머' 피아노: 77로 잡힘·16분 자리 31%, 영상 악보는 4마디에 16박 → 실제 약 155)
     if tempo >= 160 and off16 < 0.04 and off8 < 0.12:
         return 0.5
     return 1.0
