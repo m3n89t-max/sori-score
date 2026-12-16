@@ -403,7 +403,11 @@ def run_sheet(src: str | Path, workdir: str | Path, arrangement: str, instrument
         an = SI.build_sheet(sheet, src.name, sources)
         th.join()
         if sound.get("an"):
-            an = MG.merge(an, sound["an"])
+            try:
+                an = MG.merge(an, sound["an"])
+            except Exception as e:  # noqa: BLE001 — 합치기가 실패해도 읽은 악보는 살린다
+                print(f"[pipeline] merge failed: {e!r}", file=sys.stderr)
+                an["merged"] = {"ok": False, "reason": f"{type(e).__name__}: {e}"[:200]}
         else:
             an["merged"] = {"ok": False, "reason": sound.get("error", "소리 채보 없음")}
     else:

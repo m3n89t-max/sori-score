@@ -193,6 +193,8 @@ def warp(sheet: dict, sound: dict, scale: float, offset: int):
         else:
             j -= 1
     pairs.reverse()
+    if len(pairs) < 8:                         # 악보를 거의 다 건너뛴 짝짓기 = 못 맞춤
+        return None, 0.0
     sims = [1 - cost[x, y] for x, y in pairs if s_on[x] and a_on[y]]
     by: dict[int, list[int]] = {}
     for x, y in pairs:
