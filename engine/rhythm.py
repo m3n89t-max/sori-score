@@ -378,6 +378,31 @@ def melody_line(an: dict, level: str) -> list[Event]:
 PIANO_SPLIT = 60   # 큰보표: 가운데 도(60)부터 오른손 (score.py 와 같게)
 
 
+HAND_ZONE = (60, 62)   # 가운데 도·도#: 왼손이 바로 앞에서 아래 음을 쳤으면 왼손 (아르페지오 E3-C4-B3, '비밀' 2마디)
+HAND_REACH = 9         # 그 왼손 음에서 이만큼(장6도) 위까지
+
+
+def split_hands(events: list[Event], tpb: int = 960) -> tuple[list[Event], list[Event]]:
+    """피아노 음을 오른손·왼손으로. 기본은 가운데 도(60)부터 오른손. 다만 60~63 음은 1박 안에 먼저 친 왼손 음
+    (60 미만)에서 HAND_REACH 안이면 왼손 — 왼손 아르페지오 꼭대기의 도가 오른손 보표로 튀어 오르지 않게."""
+    low = sorted((t, p) for t, _, ps in events for p in ps if p < PIANO_SPLIT)
+    import bisect
+    times = [t for t, _ in low]
+
+    def left(t: int, p: int) -> bool:
+        if p < PIANO_SPLIT:
+            return True
+        if not (HAND_ZONE[0] <= p < HAND_ZONE[1]):
+            return False
+        i = bisect.bisect_left(times, t)
+        j = bisect.bisect_left(times, t - tpb)
+        return any(0 < p - q <= HAND_REACH for _, q in low[j:i])
+
+    rh = [(t, l, [p for p in ps if not left(t, p)]) for t, l, ps in events]
+    lh = [(t, l, [p for p in ps if left(t, p)]) for t, l, ps in events]
+    return [e for e in rh if e[2]], [e for e in lh if e[2]]
+
+
 def piano_events(an: dict, level: str) -> list[Event]:
     """피아노 파트(채보한 화음). 기타 스트럼과 같은 방법으로 박자를 정리하되 **손(보표)마다 따로**: 두 손을 한꺼번에
     정리하면 왼손 음이 오른손의 다음 16분음표에서 잘려 '8분음표 + 쉼표'로 적혔다('비밀'·'썸머' 왼손).
@@ -385,8 +410,8 @@ def piano_events(an: dict, level: str) -> list[Event]:
     import analysis as A
     raw = A.events(an, "piano")
     out: list[Event] = []
-    for hand in (lambda p: p >= PIANO_SPLIT, lambda p: p < PIANO_SPLIT):
-        ev = clean_strums([(t, l, [p for p in ps if hand(p)]) for t, l, ps in raw if any(hand(p) for p in ps)], level)
+    for hand_ev in split_hands(raw, int(an.get("tpb", 960))):
+        ev = clean_strums(hand_ev, level)
         if level == "easy":
             ev = [(t, l, ps if len(ps) <= 4 else [ps[0], *ps[-3:]]) for t, l, ps in ev]
         out += ev

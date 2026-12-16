@@ -232,11 +232,16 @@ def _decode(cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, tpb: int, stay
     T, labels = _templates()
     norm = cb / (np.linalg.norm(cb, axis=0, keepdims=True) + 1e-9)
     score = T @ norm                                                     # (24, n)
+    rel = cb / (cb.max(axis=0, keepdims=True) + 1e-9)                    # 그 박에서 가장 큰 음 대비 (0~1)
     for i, (root, quality) in enumerate(labels):
+        tones = [(root + s) % 12 for s in QUALITY_STEPS[quality]]
         if bass_pc is not None:
-            score[i] += 0.25 * bass_pc[root]
-        if {(root + s) % 12 for s in QUALITY_STEPS[quality]} <= key.scale:
+            score[i] += 0.25 * bass_pc[root]   # (3음·5음 베이스에 점수를 주면 C 베이스가 F 로 읽힘 — 자리바꿈은 이름에서만)
+        if set(tones) <= key.scale:
             score[i] += 0.08
+        fifth = tones[2]  # 5음이 조 밖이면 실제로 들려야 한다 ('비밀' E단조 B/D# 를 D#m 으로 — A# 이 안 들리는데 베이스 D# 만으로)
+        if root not in key.scale and fifth not in key.scale:   # 근음·5음 모두 조 밖일 때만 (부딸림화음 E7·A7, Bm7-5 는 그대로)
+            score[i] -= OUT_OF_KEY * np.clip(1 - rel[fifth] / OUT_HEARD, 0, 1)
 
     # beats with almost no sound -> no chord
     quiet = energy < 0.08 * (np.percentile(energy, 95) + 1e-9)
@@ -263,8 +268,28 @@ def _decode(cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, tpb: int, stay
         if seg.root >= 0:
             nxt = segs[i + 1] if i + 1 < len(segs) else None
             seg.name = extended_name(seg, norm[:, bs].mean(axis=1), key, nxt)
+            if bass_pc is not None:
+                seg.name = slash_name(seg, bass_pc[:, bs].mean(axis=1), key)
     segs = [s for s in segs if s.length > 0]
     return segs, key
+
+
+OUT_OF_KEY = 0.5                    # 근음·5음이 조 밖인 코드(D#m·C#m in E단조)의 5음이 안 들릴 때 깎는 값
+OUT_HEARD = 0.5                      # 그 박에서 가장 큰 음의 이만큼 들리면 '들림'
+SLASH = 1.6                          # 3음·5음 베이스가 근음 베이스의 이만큼 넘게 클 때만 'B/D#'
+
+
+def slash_name(seg: Segment, bass: np.ndarray, key: Key) -> str:
+    """베이스(가장 낮은 음역)가 근음이 아니라 3음·5음이면 'B/D#' 처럼 적는다 (피아노 곡의 내려가는 베이스 등)."""
+    base = seg.name or seg.label(key.flats)
+    if "/" in base:
+        return seg.name
+    third = (seg.root + (3 if seg.quality == "min" else 4)) % 12
+    fifth = (seg.root + 7) % 12
+    low = max((third, fifth), key=lambda pc: bass[pc])
+    if bass[low] > SLASH * bass[seg.root] and bass[low] >= 0.5 * bass.max():
+        return f"{base}/{(NAMES_FLAT if key.flats else NAMES_SHARP)[low]}"
+    return seg.name
 
 
 EXT_7 = 0.55          # 7음이 3화음 음들 평균의 이만큼 이상이면 7화음

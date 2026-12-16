@@ -9,7 +9,7 @@
   - `melody.py` 보컬 잡음 정리·옥타브 보정·멜로디 옥타브 자동 올림
   - 저음 보강 (3-6, `score.bass_events`): 베이스 스템은 Basic Pitch(문턱 낮춤, 25Hz 바닥) + pYIN f0 로 옥타브 확인(기본음을 못 잡아 한 옥타브 위로 적힌 음을 내림), pYIN 이 확실히 듣는데 Basic Pitch 가 놓친 구간은 음표로 채움. 범위 C1~C4. 피아노(`poly_events`)는 낮은 음에 가중치를 주고 화음의 가장 낮은 음은 늘 남김. 비교 스크립트 `engine/bass_compare.py --bass stems/bass.wav --analysis analysis.json`
   - `chords.py` 코드 추출(박마다 크로마 → 장·단3화음 + Viterbi) → 악보 위 코드 이름, 코드·조에 안 맞는 짧은 음 정리 (2-2)
-    - 코드 바뀜은 마디 첫 박·3박에서 쉽게, 2·4박에서는 거의 안 바뀜(`_viterbi`, STAY_BAR/HALF/WEAK). 베이스 스템이 조용하면(독주) 근음 힌트는 그 악기의 낮은 음역에서. 이름은 3화음을 정한 뒤 넓힘(`extended_name`): 딸림화음→으뜸화음은 V7(코드 악보 관례), 7음이 크게 들리면 7·maj7·m7·m7b5. 이름은 Segment.name 에 들어가고 quality 는 maj/min 그대로(반주 운지는 3화음). `clean_chords`: 3음 이상 화음에서 코드 밖 음은 온음 안 코드 음으로 옮김(맨 위 선율 음은 그대로). 실측 영상 악보 반마디 코드(이름까지): '고향의 봄' 56%→100%, '그 겨울의 찻집' 61%→84%
+    - 코드 바뀜은 마디 첫 박·3박에서 쉽게, 2·4박에서는 거의 안 바뀜(`_viterbi`, STAY_BAR/HALF/WEAK). 베이스 스템이 조용하면(독주) 근음 힌트는 그 악기의 낮은 음역에서. 이름은 3화음을 정한 뒤 넓힘(`extended_name`): 딸림화음→으뜸화음은 V7(코드 악보 관례), 7음이 크게 들리면 7·maj7·m7·m7b5. 베이스가 3음·5음이면 `slash_name`('A/C#'). 근음·5음 모두 조 밖이고 5음이 안 들리면 감점(OUT_OF_KEY, '비밀' D#m→B7). 임시표는 코드 이름 넣기 전에 마디마다(score.py) 이름은 Segment.name 에 들어가고 quality 는 maj/min 그대로(반주 운지는 3화음). `clean_chords`: 3음 이상 화음에서 코드 밖 음은 온음 안 코드 음으로 옮김(맨 위 선율 음은 그대로). 실측 영상 악보 반마디 코드(이름까지): '고향의 봄' 56%→100%, '그 겨울의 찻집' 61%→84%
   - `analysis.py` 채보 결과(박자·멜로디·기타 두 난이도·베이스·드럼·코드)를 `analysis.json` 하나로 저장 → 편곡은 이 파일만으로 다시 만듦. `sources`(곡에 있는 파트)로 없는 파트는 비움
   - `rhythm.py` 박자 정리 (3-1): 템포 절반·두 배 검사(`fix_tempo`, 저장·불러올 때 한 번), 틈 메우기·같은 음 합치기·난이도별 격자 양자화, 쉬운 버전 반주·베이스를 코드 진행으로 새로 씀(`strum_pattern`·`root_bass`), 음표 거의 없는 파트 제외(`parts_present`). 총보·중주·자유 편성은 모두 `melody_line`·`guitar_events`·`bass_line`·`drum_events`로 재료를 받는다
   - `balance.py` 멜로디 또렷하게 (3-7): 파트별 MIDI 세기(`LEVELS`, 화면 재생용 같은 규칙이 `web/src/lib/playback.ts` 에도 있음 — 같이 고칠 것), 새로 쓴 반주를 멜로디 아래로(`keep_under`). MIDI 는 `write_midi` 로 코드 이름을 넣기 **전에** 저장(넣은 뒤면 music21 이 코드 이름을 화음으로 소리 냄)
@@ -23,7 +23,7 @@
   - `orchestrate.py` 자유 편성 (2-3): 역할(melody/harmony/accomp/bass) × 악기 18종, `--parts` JSON
   - `score.py` 총보 생성 (곡에 있는 파트만: 보컬·기타·베이스·드럼 → MusicXML·MIDI, 정리된 기타 파트의 TAB GP5)
   - `ensemble.py` 기타/클래식기타 2·3·4중주 편곡 (`--parts`, `--instrument`, `--level`)
-  - 피아노 표기: `rhythm.piano_events` 는 손(PIANO_SPLIT=60)마다 따로 박자 정리, `score.add_ottava` 덧줄 많은 2박 넘는 구간에 8va(음은 실음, transposing=False), `chords.respell(score, key, segs, TPB)` 조 밖 음은 코드 음 이름 → CHROMATIC(#1 ♭3 #4 #5 ♭7)
+  - 피아노 표기: `rhythm.split_hands` 가운데 도(60)로 손을 나누되 C4·C#4 는 1박 안 앞선 왼손 음에서 장6도 안이면 왼손, `rhythm.piano_events` 는 손마다 따로 박자 정리, `score.add_ottava` 덧줄 많은 2박 넘는 구간에 8va(음은 실음, transposing=False), `chords.respell(score, key, segs, TPB)` 조 밖 음은 코드 음 이름 → CHROMATIC(#1 ♭3 #4 #5 ♭7)
   - `bench.py` 정답 묶음 자동 채점: `sample/bench/<곡>/`(meta.json 정답 = 영상 악보에서 옮긴 코드·멜로디·피아노 음·박 위치, audio, stems, analysis.json — 커밋 금지). `python engine/bench.py`(빠른, ~30초: 지금 chords.py 로 코드 다시 뽑기 + 편곡 오류 검사) / `--full`(Modal 에서 처음부터 채보) / `--song` / `-v`(틀린 코드). 결과는 `sample/bench/history.jsonl`, 지난번보다 2점 넘게 떨어지면 ▼·경고·종료 코드 1. **엔진을 고친 뒤 배포 전에 돌릴 것.** 새 곡 추가: 폴더 + meta.json
   - `playability.py` 연주 난이도 점검, `compare_models.py` 채보 모델 비교, `run_yourmt3.py`
   - `pipeline.py` 한 곡 처리 전체(ffmpeg→Demucs→Guitab→운지→악보→PDF; `--sources guitar`면 분리 생략), `modal_app.py` Modal 배포 정의

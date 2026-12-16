@@ -45,6 +45,7 @@ RHYTHM_TOL = 0.125   # 박 (32분음표)   # 점(%) — 이보다 많이 떨어�
 
 # ---------- 코드 ----------
 def parse_chord(name: str) -> tuple[int, str, str]:
+    name = name.split("/")[0]          # 'B/D#' 의 베이스는 비교에서 뺌
     m = re.match(r"([A-G])([#b]?)(.*)", name)
     root = (NOTE[m[1]] + (1 if m[2] == "#" else -1 if m[2] == "b" else 0)) % 12
     q = m[3]

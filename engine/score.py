@@ -432,8 +432,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         parts.append(build_part(v_name, v_inst, voc, clef.TrebleClef(), ts, end, ks=ks, lyrics=lyr))
     groups = []
     if pno:   # 큰보표: 가운데 도(60)부터 오른손
-        rh = [(t, l, [p for p in ps if p >= R.PIANO_SPLIT]) for t, l, ps in pno]
-        lh = [(t, l, [p for p in ps if p < R.PIANO_SPLIT]) for t, l, ps in pno]
+        rh, lh = R.split_hands(pno, TPB)
         ensemble = bool(an.get("lead")) and an.get("lead") != "melody"
         p_name = "합주" if ensemble else "피아노"
         ps_r = build_part(p_name, instrument.Piano(), [e for e in rh if e[2]], clef.TrebleClef(), ts, end, ks=ks,
@@ -461,13 +460,17 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     drop_empty_voices(score)
     add_ottava(score)
     balance.write_midi(score, out.with_suffix(".mid"))      # 3-7: 코드 이름을 넣기 전에 (넣은 뒤면 화음으로 울린다)
-    n_symbols = ch.add_symbols(score.parts[0], segs, ckey, TPB, end)   # after bars exist: into each bar
+    # 임시표는 코드 이름을 넣기 전에 (넣은 뒤면 'C#m' 의 G# 이 마디 안 임시표로 세어져 뒤의 G 에 ♮ 가 붙는다),
+    # 마디마다 따로 (앞 마디 D# 때문에 다음 마디 D 에 ♮ 를 붙이지 않게)
     for p in score.parts:
         for n in p.recurse().notes:
             for pt in getattr(n, "pitches", ()):
                 if pt.accidental is not None and pt.accidental.name == "natural":
                     pt.accidental = None
-        p.makeAccidentals(inPlace=True, overrideStatus=True, cautionaryNotImmediateRepeat=False)
+        for m in p.getElementsByClass(stream.Measure):
+            m.makeAccidentals(inPlace=True, overrideStatus=True, cautionaryNotImmediateRepeat=False,
+                              useKeySignature=True, searchKeySignatureByContext=True)
+    n_symbols = ch.add_symbols(score.parts[0], segs, ckey, TPB, end)   # after bars exist: into each bar
     drop_empty_voices(score)
     score.write("musicxml", fp=str(out.with_suffix(".musicxml")))
     tab_path = None
