@@ -88,11 +88,20 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
     : checkBars.length
       ? `영상과 비교해 볼 마디: ${checkBars.slice(0, 20).join(", ")}${checkBars.length > 20 ? ` 외 ${checkBars.length - 20}개` : ""} (박자가 딱 맞지 않게 읽혔습니다)`
       : null;
+  // 악보 + 소리 합치기(3-11): 영상 악보에 없던 것을 같은 영상의 소리에서 더했으면 알린다
+  const merged = (s.merged ?? null) as { ok?: boolean; added?: string[] } | null;
+  const ADDED_KO: Record<string, string> = { bass: "베이스", drums: "드럼", chords: "코드", tempo: "빠르기" };
+  const addedKo = merged?.ok ? (merged.added ?? []).map((a) => ADDED_KO[a]).filter(Boolean) : [];
+  const mergeNote = addedKo.length ? `악보에 없어 영상의 소리에서 채보해 더한 것: ${addedKo.join("·")}` : null;
+  const meterChanges = Array.isArray(s.meter_changes) ? s.meter_changes.length : 0;
+  const meterNote = meterChanges ? `곡 중간에 박자표가 바뀌는 곳 ${meterChanges}군데를 찾아 표시했습니다.` : null;
 
   return (
     <div className="mt-4 space-y-4">
       {summaryLine && <p className="text-xs text-muted">{summaryLine}</p>}
       {videoNote && <p className="text-xs text-muted">{videoNote}</p>}
+      {mergeNote && <p className="text-xs text-muted">{mergeNote}</p>}
+      {meterNote && <p className="text-xs text-muted">{meterNote}</p>}
 
       {/* 파트 탭 (총보는 전체 + 각 파트, 편곡은 각 기타 파트) */}
       {parts.length > 1 && (

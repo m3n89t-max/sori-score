@@ -345,6 +345,52 @@ def clean(strip: Strip):
     return page
 
 
+DIGIT_H = (0.6, 1.2)      # 손가락 번호 숫자: 높이(줄 간격 배수)
+DIGIT_W = 0.8             # 폭 상한 (온음표 머리 1.4, 코드 이름 글자 높이 1.35 넘음)
+DIGIT_FILL = (0.15, 0.75) # 잉크 비율 (음표 머리는 높이가 0.5칸 남짓이라 위 높이에서 이미 빠짐)
+TEXT_NEAR = 1.6           # 이 거리 안에 큰 글자(코드 이름)가 있으면 그 글자의 일부 ('Bm' 의 m)
+
+
+def erase_digits(image: Path, out: Path) -> int:
+    """악보 줄 그림에서 손가락 번호(작은 숫자)를 지운 사본. Audiveris 는 손가락 번호 '3' 을 셋잇단음표 표시로,
+    다른 숫자를 음표로 읽어 마디가 엉망이 된다 (영상 '뉴에이지 피아노' 72마디 중 36마디). 진짜 셋잇단 '3' 도 같은 크기라
+    함께 지워지므로 Audiveris 의 implicitTuplets(마디 길이로 셋잇단 찾기)를 켠다. 지운 숫자 수를 돌려준다."""
+    from PIL import Image
+    from scipy import ndimage as nd
+    im = np.array(Image.open(image).convert("L"))
+    ink = im < 128
+    s = OUT_SPACE
+    lab, _ = nd.label(ink, structure=np.ones((3, 3)))
+    boxes = nd.find_objects(lab)
+    big = []                                    # 코드 이름 같은 큰 글자
+    cand = []
+    for i, sl in enumerate(boxes):
+        if sl is None:
+            continue
+        h, w = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+        if 1.25 * s <= h <= 2.2 * s and w <= 2.0 * s:
+            big.append(sl)
+        if DIGIT_H[0] * s <= h <= DIGIT_H[1] * s and 0.2 * s <= w <= DIGIT_W * s:
+            fill = float((lab[sl] == i + 1).mean())
+            if DIGIT_FILL[0] <= fill <= DIGIT_FILL[1]:
+                cand.append((i + 1, sl))
+    n = 0
+    for k, sl in cand:
+        cy, cx = (sl[0].start + sl[0].stop) / 2, (sl[1].start + sl[1].stop) / 2
+        if any(abs((b[0].start + b[0].stop) / 2 - cy) < 0.8 * s and
+               min(abs(b[1].start - cx), abs(b[1].stop - cx)) < TEXT_NEAR * s for b in big):
+            continue
+        # 흐린 테두리까지: 2px 넓힌 자리에서 다른 기호의 잉크가 아닌 곳은 모두 흰색
+        y0, y1 = max(0, sl[0].start - 3), sl[0].stop + 3
+        x0, x1 = max(0, sl[1].start - 3), sl[1].stop + 3
+        own = nd.binary_dilation(lab[y0:y1, x0:x1] == k, iterations=2)
+        other = (lab[y0:y1, x0:x1] != 0) & (lab[y0:y1, x0:x1] != k)
+        im[y0:y1, x0:x1][own & ~other] = 255
+        n += 1
+    Image.fromarray(im).save(out, dpi=(300, 300))
+    return n
+
+
 def extract(video: str | Path, out_dir: str | Path, fps: float = FPS) -> list[Strip]:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -458,7 +504,9 @@ def join(strips: list[Strip], files: list[Path | None]) -> dict:
     check: list[int] = []
     unread, bpm, tick, bar_no = 0, None, 0, 0
     typical = 0                                   # 못 읽은 줄도 자리는 비워 둔다
+    times: list[list[float]] = []                 # 줄마다 [시작 틱, 끝 틱, 화면에 나온 처음 초, 마지막 초] — 소리와 맞출 때 (merge.py)
     for s, f in zip(strips, files):
+        tick0 = tick
         sc = None
         if f is not None:
             try:
@@ -472,6 +520,7 @@ def join(strips: list[Strip], files: list[Path | None]) -> dict:
                 bar_no += 1
                 check.append(bar_no)
                 tick += int(round(beats_per_bar * TPB))
+            times.append([tick0, tick, float(s.t0), float(s.t1)])
             continue
         names.update(p.partName or "" for p in staves)
         ks = [k.sharps for k in sc.recurse().getElementsByClass(m21key.KeySignature)]
@@ -528,6 +577,7 @@ def join(strips: list[Strip], files: list[Path | None]) -> dict:
                     parts[i].append((tick + min(at, size - TPB // 8), max(TPB // 8, int(round(float(n.quarterLength) * k * TPB))), ps))
             bars_by_len[beats_per_bar] += 1
             tick += size
+        times.append([tick0, tick, float(s.t0), float(s.t1)])
     if not any(parts):
         raise RuntimeError("영상 속 악보를 읽지 못했습니다")
     import sheet_import as SI
@@ -548,7 +598,7 @@ def join(strips: list[Strip], files: list[Path | None]) -> dict:
             "chords": chords, "num_beats": int(round(num_beats)), "tempo": int(round(bpm)), "key": key, "piano": piano,
             "written_tempo": True,
             "info": {"video": True, "systems": len(strips), "unread_systems": unread, "bars": bar_no, "check_bars": check,
-                     "mixed_meter": len(bars_by_len) > 1}}
+                     "mixed_meter": len(bars_by_len) > 1, "times": times}}
 
 
 def read(video: str | Path, work: str | Path) -> dict:
@@ -558,7 +608,18 @@ def read(video: str | Path, work: str | Path) -> dict:
     strips = extract(video, work / "strips")
     if not strips:
         raise RuntimeError("영상에서 악보를 찾지 못했습니다")
-    files = SI.recognize_each([s.image for s in strips], work / "omr")
+    plain = work / "omr_in"                   # 손가락 번호를 지운 사본으로 읽는다 (8va 선 찾기는 원래 그림으로)
+    plain.mkdir(parents=True, exist_ok=True)
+    inputs = []
+    for s in strips:
+        dst = plain / s.image.name
+        try:
+            erase_digits(s.image, dst)
+        except Exception as e:  # noqa: BLE001
+            print(f"[video_sheet] digit erase skipped: {e!r}")
+            dst = s.image
+        inputs.append(dst)
+    files = SI.recognize_each(inputs, work / "omr")
     if sum(f is not None for f in files) < 0.5 * len(strips):
         raise RuntimeError("영상 속 악보가 흐려서 절반 넘게 읽지 못했습니다")
     return join(strips, files)

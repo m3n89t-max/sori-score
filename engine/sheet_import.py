@@ -101,6 +101,100 @@ def recognize(src: Path, out_dir: Path, pages: list[Path] | None = None, timeout
 
 
 # ---------- readers --------------------------------------------------------------------------------------------
+def _beam_groups(els: list) -> list[list]:
+    """한 성부의 음표·쉼표를 빔 묶음으로 (빔 없는 것은 하나씩)."""
+    groups, cur = [], []
+    for e in els:
+        types = e.beams.getTypes() if not e.isRest and e.beams else []
+        first = types[0] if types else None
+        if first in ("start",) or (first is None and not cur):
+            if cur:
+                groups.append(cur)
+            cur = [e]
+            if first is None:
+                groups.append(cur)
+                cur = []
+        elif first in ("continue", "partial"):
+            cur.append(e)
+        elif first == "stop":
+            cur.append(e)
+            groups.append(cur)
+            cur = []
+        else:                                   # 빔 없음, 묶음 중간에 끼면 끊고 따로
+            if cur:
+                groups.append(cur)
+                cur = []
+            groups.append([e])
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def _voice_len(v) -> float:
+    return float(v.highestTime)
+
+
+def repair_tuplets(score) -> int:
+    """악보 인식이 손가락 번호 '3' 을 셋잇단음표 표시로 읽은 것을 되돌린다 (영상 '뉴에이지 피아노': 8분음표 왼손이 1/3박).
+    진짜 셋잇단음표는 빔 하나에 음 3개(또는 6개)로 묶인다. 박자표 길이와 마디 길이가 다를 때만, 그 크기가 아닌 빔 묶음의
+    셋잇단을 풀어 보고 마디 길이가 박자표와 딱 맞으면 받아들인다. 고친 마디 수를 돌려준다."""
+    from music21 import stream
+    fixed = 0
+    for part in score.parts:
+        for m in part.getElementsByClass(stream.Measure):
+            try:
+                target = float(m.barDuration.quarterLength)
+            except Exception:  # noqa: BLE001
+                continue
+            voices = list(m.voices) or [m]
+            if abs(max(_voice_len(v) for v in voices) - target) < 0.01:
+                continue
+            changed = False
+            for v in voices:
+                els = list(v.notesAndRests)
+                if not any(e.duration.tuplets for e in els) or abs(_voice_len(v) - target) < 0.01:
+                    continue
+                # 이어 붙은 성부만 (중간에 빈 곳·겹침이 있으면 손대지 않음)
+                pos, contiguous = (els[0].offset if els else 0), True
+                for e in els:
+                    if abs(float(e.offset) - float(pos)) > 0.01:
+                        contiguous = False
+                        break
+                    pos = e.offset + e.quarterLength
+                if not contiguous:
+                    continue
+                start = float(els[0].offset)
+                for attempt in ("groups", "all"):
+                    plan = []
+                    for g in _beam_groups(els):
+                        tup = [e for e in g if e.duration.tuplets]
+                        if not tup:
+                            continue
+                        if attempt == "groups" and len(g) in (3, 6) and len(tup) == len(g):
+                            continue                # 진짜 셋잇단 모양
+                        plan += tup
+                    if not plan:
+                        continue
+                    ids = {id(e) for e in plan if e.duration.tuplets[0].tupletMultiplier() == 2 / 3}
+                    if not ids:
+                        continue
+                    new_len = {id(e): (e.quarterLength * 3 / 2 if id(e) in ids else e.quarterLength) for e in els}
+                    total = start + sum(float(x) for x in new_len.values())
+                    if abs(total - target) < 0.01:
+                        t = start
+                        for e in els:
+                            ql = new_len[id(e)]
+                            if id(e) in ids:
+                                e.duration.tuplets = ()
+                                e.duration.quarterLength = ql
+                            v.setElementOffset(e, t)
+                            t += float(ql)
+                        changed = True
+                        break
+            fixed += changed
+    return fixed
+
+
 def _key_from_name(name: str):
     """'GMajor' / 'EFlatMinor' (pyguitarpro) or 'E-' / 'c#' (music21) -> (pc, mode) or None."""
     import chords as ch

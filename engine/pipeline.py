@@ -226,7 +226,8 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
         level: str = "easy", title: str = "소리악보", device: str = "cuda", progress: Progress = _noop,
         parts: list[dict] | None = None, chord_sheet: list[str] | None = None,
         sources: list[str] | None = None, pages: list[Path] | None = None, lyrics_sheet: str | None = None,
-        multi_model: Callable[[Path], list] | None = None, video_score: bool = False) -> dict:
+        multi_model: Callable[[Path], list] | None = None, video_score: bool = False,
+        analysis_only: bool = False) -> dict:
     """Returns {"files": {name: path}, "summary": {...}, "timings": {stage: seconds}}.
 
     sources: None (or all four of the old vocals/guitar/bass/drums) = 자동: 악기를 나눈 뒤 실제로 들리는 악기만
@@ -234,12 +235,13 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     그 밖의 목록은 사용자가 고른 그대로. 박자는 기타가 있으면 기타에서, 없으면 원음 전체에서 뽑는다.
     pages: extra photos of the same sheet (3-4), when src is a photo.
     multi_model: wav -> 음표 목록, 합주곡(3-8)용 다악기 모델 (Modal 이 넘겨준다). 없거나 실패하면 Basic Pitch.
+    analysis_only: 채보 결과(analysis)까지만 만들고 {"analysis": an} 을 돌려준다 (영상 악보와 합칠 때, 3-11).
     """
     _check(arrangement, level, parts)
     if video_score and Path(src).suffix.lower() in VIDEO_EXT:    # 영상 속 악보 그대로 (3-9). 못 읽으면 소리로
         try:
             return run_sheet(src, workdir, arrangement, instrument, level, title, progress, parts, chord_sheet, sources,
-                             None, lyrics_sheet)
+                             None, lyrics_sheet, device=device, multi_model=multi_model)
         except Exception as e:  # noqa: BLE001
             print(f"[pipeline] score on screen not readable, using the sound: {e!r}", file=sys.stderr)
             res = run(src, workdir, arrangement, instrument, level, title, device, progress, parts, chord_sheet, sources,
@@ -322,6 +324,8 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
         import lyrics as L
         L.apply_sheet(an, lyrics_sheet)
     A.save(an, out / "analysis.json")
+    if analysis_only:
+        return {"analysis": an}
     fixed_gp5 = tab / f"guitar_{level}.gp5"
 
     stage("arranging", arrange_label(arrangement, parts))
@@ -359,9 +363,12 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
 
 def run_sheet(src: str | Path, workdir: str | Path, arrangement: str, instrument: str, level: str, title: str,
               progress: Progress = _noop, parts: list[dict] | None = None, chord_sheet: list[str] | None = None,
-              sources: list[str] | None = None, pages: list[Path] | None = None, lyrics_sheet: str | None = None) -> dict:
+              sources: list[str] | None = None, pages: list[Path] | None = None, lyrics_sheet: str | None = None,
+              device: str = "cuda", multi_model: Callable[[Path], list] | None = None) -> dict:
     """Sheet music in (3-4): MusicXML/MIDI/GP5, or PDF/photos read by Audiveris -> analysis.json -> arrangement.
-    No audio stages; the stage names are kept so the web progress bar works (it relabels them for sheet jobs)."""
+    No audio stages; the stage names are kept so the web progress bar works (it relabels them for sheet jobs).
+    영상 속 악보(3-9)는 악보를 읽는 동안 같은 영상의 소리도 채보해(다른 스레드, GPU) 악보에 없는 베이스·드럼·빠르기·
+    코드를 더한다 (merge.py, 3-11). 소리 채보가 안 되거나 박을 못 맞추면 악보만으로."""
     import analysis as A
     import sheet_import as SI
     src, work = Path(src), Path(workdir)
@@ -375,11 +382,30 @@ def run_sheet(src: str | Path, workdir: str | Path, arrangement: str, instrument
         timings[name] = time.time()
 
     if src.suffix.lower() in VIDEO_EXT:
+        import threading
+
+        import merge as MG
         import video_sheet as VS
-        stage("extracting", "영상 속 악보 읽기")
+        sound: dict = {}
+
+        def hear():                             # 같은 영상의 소리 채보 (악보 읽기와 동시에)
+            try:
+                sound["an"] = run(src, work / "sound", "score", instrument, level, title, device,
+                                  multi_model=multi_model, analysis_only=True)["analysis"]
+            except Exception as e:  # noqa: BLE001 — 소리는 덤: 실패해도 악보는 그대로
+                sound["error"] = f"{type(e).__name__}: {e}"[:200]
+                print(f"[pipeline] sound transcription for merge failed: {e!r}", file=sys.stderr)
+        th = threading.Thread(target=hear, daemon=True)
+        th.start()
+        stage("extracting", "영상 속 악보 읽기 · 소리 채보")
         sheet = VS.read(src, work)
-        stage("transcribing", "음표·코드 정리")
+        stage("transcribing", "음표·코드 정리 · 악보와 소리 맞추기")
         an = SI.build_sheet(sheet, src.name, sources)
+        th.join()
+        if sound.get("an"):
+            an = MG.merge(an, sound["an"])
+        else:
+            an["merged"] = {"ok": False, "reason": sound.get("error", "소리 채보 없음")}
     else:
         if src.suffix.lower() in IMAGE_EXT:
             stage("extracting", "악보 읽기 (Audiveris)")
@@ -417,7 +443,7 @@ def run_sheet(src: str | Path, workdir: str | Path, arrangement: str, instrument
     return {"files": {k: str(v) for k, v in files.items()},
             "summary": {**summary, "arrangement": arrangement, "instrument": instrument, "level": level,
                         "origin": "sheet", "sheet": an.get("sheet"), "sources": an["sources"],
-                        "chord_sheet": an.get("chord_sheet")},
+                        "chord_sheet": an.get("chord_sheet"), "merged": an.get("merged")},
             "timings": secs}
 
 
