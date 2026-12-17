@@ -167,7 +167,7 @@ def cache():
 
 
 @app.function(image=image, volumes={"/vol": vol}, gpu="T4", cpu=4.0, memory=16384, timeout=3600)
-def real_eval(checkpoint: str = "weights/guitab_e25.safetensors", names: str = "") -> dict:
+def real_eval(checkpoint: str = "weights/guitab_e25.safetensors", names: str = "", decoding: str = "") -> dict:
     """실제 곡(영상 TAB 정답, data/real/<이름>.json)에서 원음·기타 스템 채보의 음높이 F1·줄+프렛 F1 (±50ms)."""
     _link()
     import json
@@ -181,6 +181,9 @@ def real_eval(checkpoint: str = "weights/guitab_e25.safetensors", names: str = "
     ck = Path(ROOT) / checkpoint
     fetch(ck)
     model = load_model(str(ck), "cuda")
+    if decoding:                              # 시험: 음 뽑기 설정 덮어쓰기 (JSON)
+        model.decoding = {**model.decoding, **json.loads(decoding)}
+        print("decoding", model.decoding, flush=True)
     real = Path(ROOT) / "data/real"
     out = {}
     for name in [n for n in names.split(",") if n] or sorted(p.stem for p in real.glob("*.json")):
