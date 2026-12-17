@@ -35,6 +35,7 @@ export const ORCH_INSTRUMENTS = {
   guitar: "기타",
   classical: "클래식기타",
   ukulele: "우쿨렐레",
+  gayageum: "가야금",
   violin: "바이올린",
   viola: "비올라",
   cello: "첼로",

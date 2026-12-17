@@ -41,11 +41,13 @@ def features(an: dict) -> dict:
 
 
 def choose(an: dict, family: str) -> str:
-    """곡에 어울리는 반주법. family: guitar | ukulele | piano | mono."""
+    """곡에 어울리는 반주법. family: guitar | ukulele | piano | gayageum | mono."""
     f = features(an)
     bpm, bpb = f["bpm"], f["beats_per_bar"]
     if family == "mono":                       # 한 음 악기: 느리면 코드 음을 하나씩, 아니면 길게
         return "arpeggio" if bpm < 100 else "block"
+    if family == "gayageum":                   # 뜯는 악기: 줄을 하나씩, 빠른 곡은 낮은 줄 + 위 화음
+        return "boomchick" if bpm >= (110 if bpb == 3 else 120) else "arpeggio"
     if f["picked"] is not None:                # 원곡 기타가 있으면 그 주법을 따른다
         if f["picked"] >= 0.6 and f["onsets_per_beat"] >= 1.2:
             return "arpeggio"
@@ -76,7 +78,7 @@ def voicing(seg: ch.Segment, family: str, level: str, lo: int = 40, hi: int = 83
     if family == "ukulele":
         import fretted
         return fretted.shape_pitches(r, seg.quality) or sorted(_fold(r + 60 + s, 60, 76) for s in (0, third, 7))
-    if family == "piano":                      # 왼손 펼친 화음: 근음 - 5도 - 옥타브 - 10도
+    if family in ("piano", "gayageum"):        # 펼친 화음: 근음 - 5도 - 옥타브 - 10도
         b = _fold(r + 36, 41, 52)
         return [b, b + 7, b + 12, b + 12 + third]
     # 한 음 악기: 음역 가운데쯤의 근음·3음·5음·옥타브

@@ -8,7 +8,7 @@ import { DrumMachine, Soundfont } from "smplr";
  * 서버로 보내는 것은 없다. 악기 소리 샘플은 처음 재생할 때 공개 샘플 저장소에서 받아 브라우저가 캐시한다.
  */
 
-// General MIDI 프로그램 번호 → 사운드폰트 악기 이름 (0~79, 나머지는 피아노)
+// General MIDI 프로그램 번호 → 사운드폰트 악기 이름 (0~79 와 107, 나머지는 피아노)
 const GM = [
   "acoustic_grand_piano", "bright_acoustic_piano", "electric_grand_piano", "honkytonk_piano", "electric_piano_1",
   "electric_piano_2", "harpsichord", "clavinet", "celesta", "glockenspiel", "music_box", "vibraphone", "marimba",
@@ -23,7 +23,8 @@ const GM = [
   "tenor_sax", "baritone_sax", "oboe", "english_horn", "bassoon", "clarinet", "piccolo", "flute", "recorder",
   "pan_flute", "blown_bottle", "shakuhachi", "whistle", "ocarina",
 ];
-const soundfontName = (program: number) => GM[program] ?? GM[0];
+// 107 고토: 가야금 파트의 소리 (GM 에 가야금이 없다, engine/orchestrate.py _gayageum)
+const soundfontName = (program: number) => (program === 107 ? "koto" : GM[program] ?? GM[0]);
 
 type Instrument = ReturnType<typeof Soundfont>;
 type Drums = ReturnType<typeof DrumMachine>;

@@ -48,11 +48,18 @@ class Inst:
     lo: int              # sounding range (MIDI)
     hi: int
     poly: bool = False   # can play chords
-    family: str = "mono"  # mono | piano | guitar | ukulele
+    family: str = "mono"  # mono | piano | guitar | ukulele | gayageum
 
 
 def _classical():
     return ensemble._classical()
+
+
+def _gayageum():
+    """music21·GM 에 가야금이 없어 소리는 가장 가까운 고토(GM 107), 이름은 가야금."""
+    inst = m21i.Koto()
+    inst.instrumentName, inst.instrumentAbbreviation = "Gayageum", "Gyg."
+    return inst
 
 
 CATALOG: dict[str, Inst] = {
@@ -60,6 +67,8 @@ CATALOG: dict[str, Inst] = {
     "guitar": Inst("기타", m21i.AcousticGuitar, clef.Treble8vbClef, 40, 83, True, "guitar"),
     "classical": Inst("클래식기타", _classical, clef.Treble8vbClef, 40, 83, True, "guitar"),
     "ukulele": Inst("우쿨렐레", m21i.Ukulele, clef.TrebleClef, 60, 81, True, "ukulele"),
+    # 25현 가야금: 곡의 조에 맞춘 7음 조율. 다장조 기본 조율이 E2~A5(25줄), 내림표 조에서는 맨 윗줄이 Ab5
+    "gayageum": Inst("가야금", _gayageum, clef.TrebleClef, 40, 80, True, "gayageum"),
     "violin": Inst("바이올린", m21i.Violin, clef.TrebleClef, 55, 93),
     "viola": Inst("비올라", m21i.Viola, clef.AltoClef, 48, 81),
     "cello": Inst("첼로", m21i.Violoncello, clef.BassClef, 36, 72),
@@ -145,6 +154,8 @@ def _split(seg: ch.Segment, step_beats: int, beats_per_bar: int):
 # ---------- role content (sounding pitch) --------------------------------------------------------------------
 def _upper(inst: Inst) -> tuple[int, int]:
     """Range for a melody / harmony voice (piano: the right hand)."""
+    if inst.family == "gayageum":            # 오른손이 뜯는 가운데~높은 줄
+        return 55, inst.hi
     return (55, 88) if inst.family == "piano" else (inst.lo, inst.hi)
 
 
@@ -183,6 +194,23 @@ def bass_part(an, segs, scale, inst: Inst, level: str, beats_per_bar: int):
     return out
 
 
+def on_strings(events, segs, scale):
+    """가야금 반주: 줄은 곡의 조(7음)로 맞춰져 있다. 조 밖 음은 왼손으로 줄을 눌러야 하는데 반주는 두 손으로 뜯으므로,
+    근음이 아닌 조 밖 음은 같은 코드의 가장 가까운 조 안 음으로 바꾼다 (A단조의 E 코드: G# -> B)."""
+    out = []
+    for t, length, ps in events:
+        seg = ch.at(segs, t)
+        new = set()
+        for p in ps:
+            if seg and p % 12 not in scale and p % 12 != seg.root:
+                near = [p + d for d in (-1, 1, -2, 2, -3, 3, -4, 4, -5, 5)
+                        if (p + d) % 12 in seg.pcs and (p + d) % 12 in scale]
+                p = near[0] if near else p
+            new.add(p)
+        out.append((t, length, sorted(new)))
+    return out
+
+
 def accomp_part(an, segs, line, inst: Inst, level: str, beats_per_bar: int, has_bass: bool, lo=None, hi=None,
                 style: str = "auto", style_at=None):
     lo = inst.lo if lo is None else lo
@@ -195,7 +223,10 @@ def accomp_part(an, segs, line, inst: Inst, level: str, beats_per_bar: int, has_
     if not mono_block and (style != "auto" or style_at or not transcribed):
         gtr_tr = A.events(an, "guitar", "faithful") if R.parts_present(an).get("guitar") else []
         density = R.strum_density(gtr_tr, beats_per_bar) if gtr_tr and level != "easy" else None
-        return balance.keep_under(AC.write(segs, an, family, level, style, style_at, density, lo, hi), line, lo)   # 3-7
+        written = AC.write(segs, an, family, level, style, style_at, density, lo, hi)
+        if family == "gayageum":
+            written = on_strings(written, segs, ch.Key(*an["key"]).scale)
+        return balance.keep_under(written, line, lo)   # 3-7
     if inst.family == "guitar":
         gtr = R.guitar_events(an, level, segs)   # easy: chord-pattern strums, faithful: cleaned transcription
         gtr, _ = ch.clean_chords(gtr, segs, ch.Key(*an["key"]).scale)
@@ -354,7 +385,11 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
         numbered[name_inst] = numbered.get(name_inst, 0) + 1
         num = f" {numbered[name_inst]}" if counts[name_inst] > 1 else ""
         label = f"{inst.ko}{num} ({ROLE_KO[p['role']]})"
-        m21parts.append(build_part(label, inst.make(), ev, inst.clef(), ts, end))
+        clef_cls = inst.clef
+        if inst.family == "gayageum" and ev:     # 반주·베이스(낮은 줄)는 낮은음자리표: 멜로디와 나란히 큰보표처럼 읽힌다
+            pitches = [x for e in ev for x in e[2]]
+            clef_cls = clef.BassClef if sum(pitches) / len(pitches) < 60 else clef.TrebleClef
+        m21parts.append(build_part(label, inst.make(), ev, clef_cls(), ts, end))
 
     m21parts[0].insert(0, m21tempo.MetronomeMark(number=bpm))
 

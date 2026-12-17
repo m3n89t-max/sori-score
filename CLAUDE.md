@@ -24,7 +24,7 @@
   - `edits.py` 악보 부분 수정 (3-3): 대화에서 온 수정 목록(set_pitch·delete_note·transpose·clear·simplify·set_chord·remove_part·set_tempo, 파트는 역할 이름, 마디는 악보에 보이는 번호)을 `score.py`·`ensemble.py`·`orchestrate.py` 가 만들기 직전에 적용. `bar_offset`(rhythm.py)로 편성마다 마디 번호를 맞춤. 결과에 `<out>_parts.json`(역할별 음표·코드)을 써서 화면이 AI 에게 악보를 글로 읽어 줌(`web/src/lib/score-text.ts`)
   - `accomp.py` 반주법 (3-5): strum·arpeggio·block·boomchick, auto 는 원곡 기타 주법(한 번에 1~2음 비율)·박자·빠르기로 고름(`choose`). 자유 편성 parts 의 반주 `style`, 편집 `set_style`(마디 범위), 총보 쉬운 버전 기타 반주. 기타 중주(ensemble.py)에는 적용 안 됨
   - `fretted.py` 자유 편성의 기타·우쿨렐레 TAB(GP5, 우쿨렐레 코드 운지표)
-  - `orchestrate.py` 자유 편성 (2-3): 역할(melody/harmony/accomp/bass) × 악기 18종, `--parts` JSON
+  - `orchestrate.py` 자유 편성 (2-3): 역할(melody/harmony/accomp/bass) × 악기 19종, `--parts` JSON. 가야금은 25현(다장조 E2~A5, 7음 조율): 반주의 조 밖 음은 근음만 남기고 조 안 코드 음으로(`on_strings`), 낮은 파트는 낮은음자리표, 소리는 고토(GM 107, 화면은 playback.ts)
   - `score.py` 총보 생성 (곡에 있는 파트만: 보컬·기타·베이스·드럼 → MusicXML·MIDI, 정리된 기타 파트의 TAB GP5)
   - `ensemble.py` 기타/클래식기타 2·3·4중주 편곡 (`--parts`, `--instrument`, `--level`)
   - 멜로디·반주 구분: 피아노 곡 멜로디는 `rhythm.piano_melody`(MEL_GAP·MEL_HOLD·MEL_FLOOR) — 편곡 멜로디 악기(`melody_line`)와 총보 오른손 두 성부(`score.two_voice_part`, 멜로디 꼬리 위·반주 꼬리 아래, 반주 쉼표 숨김)에 같은 규칙. bench `melody_pages`(악보 오른손 맨 윗음)로 채점
