@@ -18,6 +18,8 @@ from pathlib import Path
 import numpy as np
 
 TUNING = {1: 64, 2: 59, 3: 55, 4: 50, 5: 45, 6: 40}   # 줄 번호(1=높은 E) → 개방현 음
+CLEAN_SHARE = 0.999   # 학습 구간: 마디의 기둥을 모두 소리에서 찾음
+MIN_SPAN = 4.0       # 학습 구간 최소 길이(초)
 SKIP_COL = 0.25      # 기둥을 짝 없이 두는 값 (초 단위 거리와 같은 눈금)
 SKIP_PEAK = 0.03     # 봉우리를 건너뛰는 값 (꾸밈음·울림 등 TAB 에 없는 어택)
 MAX_DIST = 0.6       # 기대 시각과 이보다 멀면 짝짓지 않음
@@ -111,6 +113,7 @@ def labels(an: dict, stem: str | None = None) -> dict:
     audio = Audio(stem) if stem else None
     peaks = audio.peaks if audio else None
     notes, matched, total = [], 0, 0
+    spans = []                                   # 마디마다 [시작, 끝, 맞춘 비율]
     for bar, evs in sorted(bars.items()):
         a = (bar - 1) * measure
         ta, tb = sec(a), sec(a + measure)
@@ -124,6 +127,7 @@ def labels(an: dict, stem: str | None = None) -> dict:
         else:
             got = expect
         when = dict(zip(cols, got))
+        spans.append([ta, tb, sum(g is not None for g in got) / max(len(got), 1)])
         for t, l, frets in evs:
             on = when[t]
             total += 1
@@ -138,7 +142,17 @@ def labels(an: dict, stem: str | None = None) -> dict:
                 notes.append([round(on, 4), round(on + dur, 4), int(s), int(f)])
     notes.sort(key=lambda n: n[0])
     known = [n for n in notes if n[2] is not None]
-    return {"notes": notes, "bars": len(bars), "matched_share": round(matched / max(total, 1), 3),
+    # 학습용 구간: 모든 기둥을 소리에서 찾은 마디가 이어진 곳만 (빈 정답 = "음 없음"으로 배우지 않게)
+    keep, cur = [], None
+    for ta, tb, share in spans:
+        if share >= CLEAN_SHARE and cur and ta - cur[1] < 0.3:
+            cur[1] = tb
+        elif share >= CLEAN_SHARE:
+            cur = [ta, tb]; keep.append(cur)
+        else:
+            cur = None
+    keep = [[round(a, 3), round(b, 3)] for a, b in keep if b - a >= MIN_SPAN]
+    return {"notes": notes, "train_spans": keep, "bars": len(bars), "matched_share": round(matched / max(total, 1), 3),
             "known_notes": len(known), "span": [round(notes[0][0], 2), round(notes[-1][1], 2)] if notes else None}
 
 
@@ -151,7 +165,8 @@ def main():
     res = labels(json.loads(Path(a.analysis).read_text(encoding="utf-8")), a.stem)
     Path(a.out).write_text(json.dumps(res), encoding="utf-8")
     print(f"{len(res['notes'])} notes ({res['known_notes']} timed), {res['bars']} bars, "
-          f"matched {res['matched_share']:.0%}, span {res['span']}")
+          f"matched {res['matched_share']:.0%}, span {res['span']}, "
+          f"train {sum(b - a for a, b in res['train_spans']):.0f}s in {len(res['train_spans'])} spans")
 
 
 if __name__ == "__main__":
