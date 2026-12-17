@@ -290,8 +290,8 @@ def read_image(img: np.ndarray, beats: float = 4.0, learned: dict | None = None,
         notes = []
         for (x, frets), p, ln in zip(cols, pos, lengths):
             ps = sorted({TUNING[s] + f for s, f in frets if 0 <= f <= 24})
-            if ps:
-                notes.append((p, ln or 0.5, ps))
+            if ps:                               # 네 번째: (줄 1~6, 프렛) — 학습 정답(줄까지)용
+                notes.append((p, ln or 0.5, ps, sorted({(s + 1, f) for s, f in frets if 0 <= f <= 24})))
         out.append((_bar_number(ink, a, b, L, d), notes))
     return out
 

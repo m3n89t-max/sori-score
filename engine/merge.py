@@ -354,6 +354,8 @@ def merge(sheet: dict, sound: dict) -> dict:
         if moved:
             sheet["chords"] = moved            # 조는 악보의 조표 그대로
             added.append("chords")
+    if callable(offset):
+        info["time_map"] = time_map(offset, sound, end)
     tempo = int(round(sound["grid"]["tempo"] / scale))
     if 30 <= tempo <= 300:
         g = sheet["grid"]
@@ -371,7 +373,35 @@ def merge(sheet: dict, sound: dict) -> dict:
     return sheet
 
 
-REPAIR_SIM = 0.5          # 악보 마디와 소리 마디의 음 성분 닮음이 이보다 낮으면 악보를 잘못 읽은 것
+def time_map(to_sheet, sound: dict, end: int) -> list[list]:
+    """악보 박마다 [악보 틱, 원음에서의 초]. 박 짝짓기(소리 틱 → 악보 틱)를 뒤집은 것.
+    악보 음을 원음 시각에 놓을 때(학습 정답 만들기·원음과 함께 재생) 쓴다."""
+    gb = np.asarray(sound["grid"]["beats"], float)
+    origin = int(sound["grid"].get("origin", 0))
+    if len(gb) < 2:
+        return []
+    period = float(np.median(np.diff(gb)))
+    idx = np.arange(len(gb))
+
+    def sec(x: float) -> float:
+        k = x / TPB + origin
+        if k < 0:
+            return float(gb[0] + k * period)
+        if k > len(gb) - 1:
+            return float(gb[-1] + (k - len(gb) + 1) * period)
+        return float(np.interp(k, idx, gb))
+    xs = np.arange(-origin * TPB, (len(gb) - origin + 8) * TPB, TPB / 8)
+    ys = np.maximum.accumulate(np.array([float(to_sheet(x)) for x in xs]))
+    out = []
+    for b in range(0, end // TPB + 1):
+        tick = b * TPB
+        if tick < ys[0] or tick > ys[-1]:
+            continue
+        out.append([tick, round(sec(float(np.interp(tick, ys, xs))), 3)])
+    return out
+
+
+REPAIR_SIM = 0.5         # 악보 마디와 소리 마디의 음 성분 닮음이 이보다 낮으면 악보를 잘못 읽은 것
 
 
 def _bar_chroma(events, lo: int, hi: int) -> np.ndarray:

@@ -409,6 +409,29 @@ def add_ottava(score) -> int:
     return count
 
 
+
+def write_xml(score, path) -> None:
+    """MusicXML 로 저장. 악보에서 옮긴 음(영상 TAB 의 셋잇단 등)이 music21 이 적을 수 없는 길이 조합이면
+    16분·셋잇단 격자로, 그래도 안 되면 16분 격자로 맞춰 다시 쓴다 (예전엔 이 오류로 영상 악보 전체를 버렸다)."""
+    from music21.musicxml.xmlObjects import MusicXMLExportException
+    for divisors in (None, (4, 3), (4,)):
+        try:
+            if divisors:
+                print(f"[score] inexpressible durations: quantize to {divisors}", flush=True)
+                for p in score.parts:
+                    for m in p.getElementsByClass(stream.Measure):
+                        m.quantize(divisors, processOffsets=True, processDurations=True, inPlace=True, recurse=True)
+                # 격자에 맞추며 생긴 아주 짧은 조각(2048분음표 등)은 지운다
+                for el in list(score.recurse().notesAndRests):
+                    if 0 < el.quarterLength < 1 / 16 or el.duration.type in ("inexpressible", "2048th", "1024th",
+                                                                             "512th", "256th", "128th"):
+                        el.activeSite.remove(el)
+            score.write("musicxml", fp=str(path))
+            return
+        except MusicXMLExportException:
+            if divisors == (4,):
+                raise
+
 def build_score(an: dict, level: str, out, title="소리악보", edits: list[dict] | None = None) -> dict:
     """Write <out>.musicxml, <out>.mid and <out>_tab.gp5 (full score) from analysis.json data.
 
@@ -550,7 +573,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
                               useKeySignature=True, searchKeySignatureByContext=True)
     n_symbols = ch.add_symbols(score.parts[0], segs, ckey, TPB, end)   # after bars exist: into each bar
     drop_empty_voices(score)
-    score.write("musicxml", fp=str(out.with_suffix(".musicxml")))
+    write_xml(score, out.with_suffix(".musicxml"))
     tab_path = None
     if gtr:   # TAB that matches the staff (the Guitab tab is at the raw rhythm / old tempo)
         tab_path = out.with_name(out.name + "_tab.gp5")

@@ -1142,12 +1142,18 @@ def cleanup():
 
 
 # ---------- 개발용: 로컬 파일 하나 돌려보기 ----------------------------------------------------------------------
-@app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=TIMEOUT)
+@app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=3600)   # modal run 시험용: 영상 악보(TAB) 긴 영상
 def transcribe(audio: bytes, filename: str, arrangement: str = "score", instrument: str = "guitar",
-               level: str = "easy", title: str | None = None, parts: list | None = None, video_score: bool = False) -> dict:
-    """파일 바이트를 받아 끝까지 처리하고 결과 파일을 바이트로 돌려준다 (modal run 용)."""
+               level: str = "easy", title: str | None = None, parts: list | None = None, video_score: bool = False,
+               sources: list | None = None, force_tab: bool = False) -> dict:
+    """파일 바이트를 받아 끝까지 처리하고 결과 파일을 바이트로 돌려준다 (modal run 용).
+    force_tab: 영상 악보를 TAB(줄·프렛)으로 읽는다 — 학습 정답 만들기용 (video_sheet.read)."""
+    import os
     import sys
     import tempfile
+
+    if force_tab:
+        os.environ["SORI_FORCE_TAB"] = "1"
 
     sys.path.insert(0, REMOTE_ENGINE)
     import pipeline
@@ -1157,14 +1163,15 @@ def transcribe(audio: bytes, filename: str, arrangement: str = "score", instrume
     src.write_bytes(audio)
     res = pipeline.run(src, work, arrangement, instrument, level, title or Path(filename).stem, device=_device(),
                        progress=lambda s, p, m: print(f"[{p:3d}%] {s}: {m}", flush=True), parts=parts,
-                       multi_model=_multi_model, video_score=video_score)
+                       multi_model=_multi_model, video_score=video_score, sources=sources)
     return {"summary": res["summary"], "timings": res["timings"],
             "files": {name: Path(p).read_bytes() for name, p in res["files"].items()}}
 
 
 @app.local_entrypoint()
 def transcribe_local(audio: str, arrangement: str = "score", instrument: str = "guitar", level: str = "easy",
-                     out: str = "out", parts: str = "", video_score: bool = False):
+                     out: str = "out", parts: str = "", video_score: bool = False, sources: str = "",
+                     force_tab: bool = False):
     """로컬 음원 하나를 Modal에서 돌리고 결과를 ./out/<곡 이름>/ 에 저장."""
     import json
     import time
@@ -1172,7 +1179,8 @@ def transcribe_local(audio: str, arrangement: str = "score", instrument: str = "
     src = Path(audio)
     t0 = time.time()
     res = transcribe.remote(src.read_bytes(), src.name, arrangement, instrument, level, src.stem,
-                            json.loads(parts) if parts else None, video_score)
+                            json.loads(parts) if parts else None, video_score,
+                            sources.split(",") if sources else None, force_tab)
     dst = Path(out) / src.stem
     dst.mkdir(parents=True, exist_ok=True)
     ext = {"musicxml": ".musicxml", "midi": ".mid", "pdf": ".pdf", "tab_pdf": "_tab.pdf", "gp5": ".gp5",
@@ -1181,3 +1189,204 @@ def transcribe_local(audio: str, arrangement: str = "score", instrument: str = "
         (dst / f"{arrangement}_{level}{ext[name]}").write_bytes(data)
     print(json.dumps({"summary": res["summary"], "timings": res["timings"]}, ensure_ascii=False, indent=1))
     print(f"저장: {dst}  (총 {time.time() - t0:.0f}초)")
+
+
+# ---------- 기타 채보 모델 비교 (시험용) ----------------------------------------------------------------------------
+@app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=TIMEOUT)
+def guitar_models(audio: bytes, filename: str) -> dict:
+    """한 곡을 여러 기타 채보 방법으로 받아 적어 {이름: [[시작 초, 끝 초, 음], ...]} 로 돌려준다."""
+    import subprocess
+    import sys
+    import tempfile
+
+    sys.path.insert(0, REMOTE_ENGINE)
+    import multi
+    import pipeline
+    import pretty_midi
+
+    dev = _device()
+    work = Path(tempfile.mkdtemp(prefix="gm_"))
+    src = work / filename
+    src.write_bytes(audio)
+    wav = pipeline.extract_audio(src, work / "audio.wav")
+    stems = pipeline.separate(wav, work / "stems", dev)
+    gtr = stems / "guitar.wav"
+    out = {}
+
+    def bp(path):
+        return [n[:3] for n in multi.basic_pitch_notes(str(path))]
+
+    def gaps(path, name):
+        mid = pipeline.transcribe_guitar_gaps(path, work / f"{name}.mid", dev)
+        if mid and Path(mid).exists():
+            pm = pretty_midi.PrettyMIDI(str(mid))
+            out[name] = sorted([float(n.start), float(n.end), int(n.pitch)] for i in pm.instruments for n in i.notes)
+
+    try:
+        from guitab.inference import transcribe_file
+        from guitab.paths import DEFAULT_CHECKPOINT
+        r = transcribe_file(str(DEFAULT_CHECKPOINT), str(gtr), dev, {}, None)
+        r = r[0] if isinstance(r, tuple) else r
+        out["guitab_stem"] = sorted([float(n["onset"]), float(n["offset"]), int(n["pitch"])] for n in r)
+    except Exception as e:  # noqa: BLE001
+        print("guitab failed", e)
+    gaps(gtr, "gaps_stem")
+    gaps(wav, "gaps_mix")
+    out["bp_stem"] = bp(gtr)
+    try:
+        flac = work / "m.flac"
+        for name, path in (("ymt3_mix", wav), ("ymt3_stem", gtr)):
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(path), "-ac", "1", "-ar", "16000", str(flac)],
+                           check=True)
+            out[name] = transcribe_multi.remote(flac.read_bytes())
+    except Exception as e:  # noqa: BLE001
+        print("ymt3 failed", e)
+    return out
+
+
+@app.local_entrypoint()
+def guitar_models_local(audio: str, out: str = "models.json"):
+    import json
+    src = Path(audio)
+    res = guitar_models.remote(src.read_bytes(), src.name)
+    Path(out).write_text(json.dumps(res), encoding="utf-8")
+    print({k: len(v) for k, v in res.items()})
+
+
+# ---------- 학습 자료: GuitarSet 기타 + 노래 섞기 → Demucs 기타 스템 (실제 입력과 같은 소리) -----------------------------
+train_volume = modal.Volume.from_name("sori-train", create_if_missing=True)
+
+
+@app.function(image=image, gpu=GPU, cpu=8.0, memory=32768, timeout=6 * 3600, volumes={"/train": train_volume})
+def stem_set(vocals: dict, test_vocals: list, seed: int = 0, demucs_only_share: float = 0.2) -> dict:
+    """GuitarSet 모든 곡에 노래(다른 곡에서 Demucs 로 뽑은 목소리)를 섞고 다시 Demucs 로 기타만 뽑아
+    /train/data/custom/ 에 Guitab 사용자 자료 형식(22.05 kHz flac + [시작, 끝, 줄(1=높은 E), 프렛])으로 저장.
+    test_vocals 에 든 목소리는 평가(선수 05)에만, 나머지는 학습·검증에만 쓴다."""
+    import csv
+    import json
+    import random
+    import sys
+
+    import numpy as np
+    import soundfile as sf
+    import librosa
+
+    sys.path.insert(0, REMOTE_ENGINE)
+    import pipeline
+    from guitab.guitarset import string_notes
+    from guitab.guitar import STRINGS
+
+    dev = _device()
+    rng = random.Random(seed)
+    work = Path("/tmp/stemset")
+    work.mkdir(exist_ok=True)
+    sr = 44100
+    # 1) 노래 목소리 뽑기
+    voice = {}
+    for name, data in vocals.items():
+        src = work / name
+        src.write_bytes(data)
+        wav = pipeline.extract_audio(src, work / f"{Path(name).stem}_in.wav")
+        st = pipeline.separate(wav, work / f"{Path(name).stem}_stems", dev)
+        v, _ = librosa.load(str(st / "vocals.wav"), sr=sr, mono=True)
+        # 노래하는 부분만 이어 붙임 (0.5초 칸 에너지)
+        hop = sr // 2
+        frames = [v[i:i + hop] for i in range(0, len(v) - hop, hop)]
+        e = np.array([np.sqrt((f ** 2).mean()) for f in frames])
+        keep = [f for f, x in zip(frames, e) if x > 0.25 * np.percentile(e, 90)]
+        voice[name] = np.concatenate(keep) if keep else v
+        print(name, "voice seconds", round(len(voice[name]) / sr), flush=True)
+    train_v = [n for n in voice if n not in test_vocals] or list(voice)
+    test_v = [n for n in voice if n in test_vocals] or list(voice)
+
+    rows = list(csv.DictReader(open("/train/data/guitarset.csv")))
+    mixdir = work / "mix"
+    mixdir.mkdir(exist_ok=True)
+    meta = {}
+    for r in rows:
+        sid = r["sample_id"]
+        g, _ = librosa.load(f"/train/data/guitarset/audio_mic/{sid}_mic.wav", sr=sr, mono=True)
+        test = r["split"] == "test"
+        pool = test_v if test else train_v
+        v = voice[rng.choice(pool)]
+        off = rng.randrange(0, max(1, len(v) - len(g)))
+        seg = v[off:off + len(g)]
+        seg = np.pad(seg, (0, len(g) - len(seg)))
+        only = (not test) and rng.random() < demucs_only_share
+        ratio = 0.0 if only else rng.uniform(0.6, 2.0)            # 노래 RMS / 기타 RMS
+        gr = np.sqrt((g ** 2).mean()) + 1e-9
+        vr = np.sqrt((seg ** 2).mean()) + 1e-9
+        mix = g + seg * (ratio * gr / vr)
+        mix = mix / max(1e-9, np.abs(mix).max()) * 0.9
+        sf.write(mixdir / f"{sid}.wav", mix, sr)
+        meta[sid] = {"split": r["split"], "ratio": round(ratio, 2)}
+    # 2) 한꺼번에 Demucs
+    files = sorted(mixdir.glob("*.wav"))
+    out = work / "sep"
+    for i in range(0, len(files), 40):
+        pipeline._sh([sys.executable, "-m", "demucs", "-n", "htdemucs_6s", "-d", dev, "-o", str(out),
+                      *[str(f) for f in files[i:i + 40]]])
+        print("demucs", min(i + 40, len(files)), "/", len(files), flush=True)
+    # 3) Guitab 사용자 자료 형식으로 저장
+    cd = Path("/train/data/custom")
+    (cd / "audio").mkdir(parents=True, exist_ok=True)
+    (cd / "labels").mkdir(parents=True, exist_ok=True)
+    (cd / "test_audio").mkdir(parents=True, exist_ok=True)
+    sel, summ = [], []
+    for sid, m in meta.items():
+        stem = out / "htdemucs_6s" / sid / "guitar.wav"
+        y, _ = librosa.load(str(stem), sr=22050, mono=True)
+        song = f"gsv_{sid}"
+        notes = [[on, off, STRINGS[col], fret] for on, off, col, fret in string_notes(f"/train/data/guitarset/annotation/{sid}.jams")
+                 if 0 <= fret <= 24]
+        (cd / "labels" / f"{song}.json").write_text(json.dumps({"notes": notes}))
+        if m["split"] == "test":
+            sf.write(cd / "test_audio" / f"{song}.flac", y, 22050)
+            continue
+        sf.write(cd / "audio" / f"{song}.flac", y, 22050)
+        sel.append({"songId": song, "split": "ss_validation" if m["split"] == "validation" else "ss_train"})
+        summ.append({"songId": song, "status": "ok"})
+    with open(cd / "selection.csv", "w", newline="") as h:
+        w = csv.DictWriter(h, fieldnames=["songId", "split"]); w.writeheader(); w.writerows(sel)
+    with open(cd / "labels_summary.csv", "w", newline="") as h:
+        w = csv.DictWriter(h, fieldnames=["songId", "status"]); w.writeheader(); w.writerows(summ)
+    (cd / "stemset_meta.json").write_text(json.dumps(meta))
+    train_volume.commit()
+    return {"tracks": len(meta), "train": sum(1 for s in sel if s["split"] == "ss_train")}
+
+
+@app.local_entrypoint()
+def stem_set_local(vocals: str, test: str = ""):
+    """--vocals a.wav,b.mp3,...  --test b.mp3 (평가에만 쓸 목소리)"""
+    files = {Path(p).name: Path(p).read_bytes() for p in vocals.split(",")}
+    print(stem_set.remote(files, [Path(p).name for p in test.split(",") if p]))
+
+
+@app.function(image=image, gpu=GPU, cpu=4.0, memory=16384, timeout=3600, volumes={"/train": train_volume})
+def real_prep(name: str, audio: bytes, filename: str) -> list:
+    """실제 곡 채점용 소리: 원음과 Demucs 기타 스템을 /train/data/real/<이름>_{mix,stem}.flac (22.05 kHz 모노)."""
+    import sys
+    import tempfile
+
+    import librosa
+    import soundfile as sf
+
+    sys.path.insert(0, REMOTE_ENGINE)
+    import pipeline
+    work = Path(tempfile.mkdtemp())
+    src = work / filename
+    src.write_bytes(audio)
+    wav = pipeline.extract_audio(src, work / "a.wav")
+    stems = pipeline.separate(wav, work / "stems", _device())
+    out = Path("/train/data/real")
+    out.mkdir(parents=True, exist_ok=True)
+    for kind, p in (("mix", wav), ("stem", stems / "guitar.wav")):
+        y, _ = librosa.load(str(p), sr=22050, mono=True)
+        sf.write(out / f"{name}_{kind}.flac", y, 22050)
+    train_volume.commit()
+    return sorted(x.name for x in out.iterdir())
+
+
+@app.local_entrypoint()
+def real_prep_local(name: str, audio: str):
+    print(real_prep.remote(name, Path(audio).read_bytes(), Path(audio).name))

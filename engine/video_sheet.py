@@ -13,6 +13,7 @@ overlays (lyrics, note names) are dropped because print is black.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ MIN_SEEN = 3             # 이만큼 보여야 진짜 악보 줄 (화면 넘김 
 GONE = 3                 # 이만큼 안 보이면 끝난 줄 (다시 나오면 다시 연주한 것)
 SAME = 0.80              # 같은 줄로 보는 닮음(잉크 상관)
 KEEP_OBS = 15            # 중간값에 쓰는 장면 수
+TAB_CHECK = 30.0         # 오선 줄이 화면에 나온 시간이 이보다 짧으면 TAB 줄도 찾아 더 오래 보인 쪽으로 읽음
 OUT_SPACE = 20.0         # 내보내는 그림의 줄 간격(px) — Audiveris 가 잘 읽는 크기 (300dpi 안팎)
 PAD = 9                  # 보표 위아래로 남기는 여백(줄 간격의 배수) — 덧줄·8va 표시가 들어갈 자리
 MIN_SPACE = 5.0          # 줄 간격이 이보다 좁으면 흐려서 못 읽는다
@@ -286,6 +288,8 @@ def follow(video: str | Path, fps: float = FPS, tab: bool = False) -> list[Strip
     done: list[Strip] = []
     for t, rgb in frames(video, fps):
         systems = find_systems(rgb)
+        if tab:                                   # 오선+TAB 한 단(레슨 영상)에서도 TAB 보표만 따로 (위아래 경계는 이웃 보표)
+            systems = [[q] for q in sorted((q for sy in systems for q in sy), key=lambda q: q.top)]
         used: set[int] = set()
         for i, sysm in enumerate(systems):
             if any(s.lines != want for s in sysm):
@@ -611,7 +615,7 @@ def join(strips: list[Strip], files: list[Path | None]) -> dict:
 
 
 def _overlaps(notes: list, beats: float) -> bool:
-    on = sorted({(p, ln) for p, ln, _ in notes})
+    on = sorted({(n[0], n[1]) for n in notes})
     if not on:
         return False
     if on[-1][0] + on[-1][1] > beats + 1e-6:
@@ -628,6 +632,7 @@ def tab_join(strips: list[Strip]) -> dict:
     beats = 4.0
     read = tab_read.read_files([s.image for s in strips], beats)
     events: list = []
+    fretted: list = []                           # [틱, 길이, [[줄, 프렛], ...], 마디] — 학습 정답용
     check: list[int] = []
     times: list[list[float]] = []
     measure = int(beats * TPB)
@@ -654,8 +659,11 @@ def tab_join(strips: list[Strip]) -> dict:
             tick = (bar_no - 1) * measure
             if _overlaps(notes, beats):         # 음이 겹치거나 마디를 넘침 = 길이를 잘못 읽음 (모자람은 쉼표·벤드 되돌림)
                 check.append(bar_no)
-            for p, ln, ps in notes:
-                events.append((tick + int(round(p * TPB)), max(TPB // 8, int(round(ln * TPB))), ps))
+            for p, ln, ps, *frets in notes:
+                t, l = tick + int(round(p * TPB)), max(TPB // 8, int(round(ln * TPB)))
+                events.append((t, l, ps))
+                if frets:
+                    fretted.append([t, l, [list(x) for x in frets[0]], bar_no])
         if first is not None:
             times.append([(first - 1) * measure, bar_no * measure, float(s.t0), float(s.t1)])
     tick = bar_no * measure
@@ -668,18 +676,27 @@ def tab_join(strips: list[Strip]) -> dict:
             "num_beats": int(beats), "tempo": int(round(bpm)), "key": None, "piano": False, "tab": True,
             "written_tempo": True,
             "info": {"video": True, "tab": True, "systems": len(strips), "unread_systems": sum(not b for b in read),
-                     "bars": bar_no, "check_bars": check, "mixed_meter": False, "times": times}}
+                     "bars": bar_no, "check_bars": check, "mixed_meter": False, "times": times,
+                     "frets": fretted}}
 
 
 def read(video: str | Path, work: str | Path) -> dict:
     """Score video -> sheet dict. Raises RuntimeError when there is no readable score on screen."""
     import sheet_import as SI
     work = Path(work)
-    strips = extract(video, work / "strips")
-    if not strips:
-        tabs = extract(video, work / "tab_strips", tab=True)      # 오선 없이 TAB 만 있는 기타 악보 영상
+    if os.environ.get("SORI_FORCE_TAB"):          # 학습 정답 만들기: 오선+TAB 영상도 TAB(줄·프렛)으로 읽는다
+        tabs = extract(video, work / "tab_strips", tab=True)
         if tabs:
             return tab_join(tabs)
+    strips = extract(video, work / "strips")
+    shown = sum(s.t1 - s.t0 for s in strips)
+    if shown < TAB_CHECK:
+        # 오선 없이 TAB 만 있는 기타 악보 영상. 오선이 잠깐 보이는 장면(악보 표지·다른 그림)만 있으면 TAB 이 더 오래
+        # 보이므로 TAB 으로 읽는다 ('꿈꾸던 어른이 되었나요' 영상: 오선 11초, TAB 200초)
+        tabs = extract(video, work / "tab_strips", tab=True)
+        if tabs and sum(s.t1 - s.t0 for s in tabs) > 2 * shown:
+            return tab_join(tabs)
+    if not strips:
         raise RuntimeError("영상에서 악보를 찾지 못했습니다")
     plain = work / "omr_in"                   # 손가락 번호를 지운 사본으로 읽는다 (8va 선 찾기는 원래 그림으로)
     plain.mkdir(parents=True, exist_ok=True)
