@@ -400,6 +400,48 @@ def transcribe_multi(flac: bytes) -> list:
                   for i in pm.instruments for n in i.notes)
 
 
+# 관리자 시험 엔진: MuScriptor (Kyutai·Mirelo, 코드 MIT, 가중치 CC BY-NC 4.0 = 비상업, 권리 있는 음원만).
+# 가중치는 사용 조건에 동의한 계정으로 PC 에서 받아 Volume sori-muscriptor/<크기>/ 에 올려 둔다 (커밋·공개 금지, Modal 에 토큰 없음).
+# 관리자 티켓으로 engine=muscriptor 를 보낸 곡만: 원음 전체 → 박자 맞춘 MIDI → 악보 파일 입력과 같은 길(sheet_import).
+MUSCRIPTOR_VERSION = "0.4.0"
+muscriptor_volume = modal.Volume.from_name("sori-muscriptor", create_if_missing=True)
+muscriptor_image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .apt_install("ffmpeg", "libsndfile1")
+    .pip_install(f"muscriptor=={MUSCRIPTOR_VERSION}")
+)
+
+
+@app.function(image=muscriptor_image, gpu=GPU, cpu=2.0, memory=16384, timeout=1200,
+              volumes={"/weights": muscriptor_volume})
+def transcribe_muscriptor(flac: bytes, variant: str = "medium") -> bytes:
+    """16 kHz 모노 소리(FLAC) → 박자표·마디선이 든 MIDI (음표는 박자 격자에 맞춤)."""
+    import tempfile
+
+    import torch
+    from muscriptor import TranscriptionModel
+    from muscriptor.utils.midi import ExportOptions
+
+    src = Path(tempfile.mkdtemp()) / "in.flac"
+    src.write_bytes(flac)
+    model = TranscriptionModel.load_model(f"/weights/{variant}/model.safetensors",
+                                          device="cuda" if torch.cuda.is_available() else "cpu")
+    midi, _ = model.transcribe_and_postprocess(str(src), export=ExportOptions(quantize=True))
+    return midi
+
+
+def _muscriptor_midi(src: Path, work: Path) -> Path:
+    """원음 → MuScriptor MIDI 파일 (pipeline.run 이 악보 파일로 받는다)."""
+    import subprocess
+    work.mkdir(parents=True, exist_ok=True)
+    flac = work / "muscriptor_in.flac"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-vn", "-ac", "1", "-ar", "16000", str(flac)],
+                   check=True, timeout=300)
+    out = work / "muscriptor.mid"
+    out.write_bytes(transcribe_muscriptor.remote(flac.read_bytes()))
+    return out
+
+
 def _multi_model(wav) -> list:
     """pipeline.run 에 넘기는 다악기 모델: 원음을 작게 줄여 위 함수로 보낸다."""
     import subprocess
@@ -458,6 +500,9 @@ def process_job(job_id: str) -> dict:
 
     try:
         work = Path("/tmp") / f"job_{job_id}"
+        if st.get("engine") == "muscriptor":              # 관리자 시험 엔진
+            progress("transcribing", 10, "MuScriptor 로 채보 중 (관리자 시험)")
+            src = _muscriptor_midi(src, work / "muscriptor")
         res = pipeline.run(src, work, st.get("arrangement", "score"), st.get("instrument", "guitar"),
                            st.get("level", "easy"), st.get("title", "소리악보"), device=device, progress=progress,
                            parts=st.get("parts"), chord_sheet=st.get("chord_sheet"), sources=st.get("sources"),
@@ -730,7 +775,7 @@ def api():
 
     @web.post("/tickets", dependencies=[Depends(auth)])
     def create_ticket(quota_id: str | None = Query(default=None), plan: str = Query(default="full"),
-                      user: str | None = Query(default=None)):
+                      user: str | None = Query(default=None), admin: bool = Query(default=False)):
         """브라우저 직접 업로드용 1회용 티켓 (Next.js 서버만 발급 요청).
         plan=member: 회원 — 곡 수는 Next.js 가 Supabase 에서 이미 차감했으므로 여기선 검사하지 않는다.
         plan=preview: 비회원 맛보기 — 기기·IP(quota_id) 당 하루 PREVIEW_DAILY 곡, 결과는 앞부분 악보만.
@@ -745,7 +790,7 @@ def api():
             raise HTTPException(429, msg, headers={"X-Quota-Resets-At": str(quota["resets_at"])})
         ticket = secrets.token_urlsafe(24)
         status_dict[f"ticket:{ticket}"] = {"created_at": _now(), "quota_id": quota_id, "plan": plan, "user": user,
-                                           "limit": limit}
+                                           "limit": limit, "admin": admin}   # admin: Next.js 가 관리자 계정에만 붙인다
         return {"ticket": ticket, "expires_in": TICKET_SECONDS, "quota": quota}
 
     @web.post("/jobs")
@@ -754,18 +799,23 @@ def api():
                          parts: str | None = Form(None), chord_sheet: str | None = Form(None),
                          sources: str | None = Form(None), pages: list[UploadFile] = File(default=[]),
                          lyrics_sheet: str | None = Form(None), video_score: bool = Form(False),
+                         engine: str | None = Form(None),
                          authorization: str | None = Header(default=None),
                          x_upload_ticket: str | None = Header(default=None)):
         if authorization and is_server(authorization):
-            ticket_info = {}
+            ticket_info = {"admin": True}
         elif x_upload_ticket:
             ticket_info = consume_ticket(x_upload_ticket)
             ticket_info["ticket"] = x_upload_ticket
         else:
             raise HTTPException(401, "Authorization: Bearer <token> 또는 X-Upload-Ticket 이 필요합니다")
         try:
+            if engine not in (None, "", "default", "muscriptor"):
+                raise HTTPException(400, "engine 은 default 또는 muscriptor")
+            if engine == "muscriptor" and not ticket_info.get("admin"):
+                raise HTTPException(403, "MuScriptor 는 관리자 시험용입니다")
             return await _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info,
-                                     sources, pages, lyrics_sheet, video_score)
+                                     sources, pages, lyrics_sheet, video_score, engine)
         except HTTPException:
             if ticket_info.get("plan") == "member":   # 회원 곡을 되돌릴 수 있게 실패한 티켓으로 남긴다
                 status_dict[f"ticket:{ticket_info['ticket']}"] = {**ticket_info, "failed": True, "created_at": _now()}
@@ -840,7 +890,7 @@ def api():
         return size
 
     async def _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info, sources=None,
-                          pages=None, lyrics_sheet=None, video_score=False):
+                          pages=None, lyrics_sheet=None, video_score=False, engine=None):
         qid = ticket_info.get("quota_id") if ticket_info.get("plan") != "member" else None
         if qid and quota_state(qid, ticket_info.get("limit"))["remaining"] <= 0:   # 티켓을 여러 장 받아 두고 쓰는 경우
             raise HTTPException(429, "오늘 사용량을 모두 썼습니다. 내일 다시 시도해 주세요")
@@ -859,6 +909,7 @@ def api():
         if ext not in ALLOWED_EXT and not is_sheet:
             raise HTTPException(400, f"지원 형식: {', '.join(sorted(ALLOWED_EXT | SHEET_EXT | IMAGE_EXT))}")
         on_screen = bool(video_score) and ext in VIDEO_EXT        # 영상 속 악보 그대로 (3-9)
+        engine = "muscriptor" if engine == "muscriptor" and not is_sheet and not on_screen else None
         pages = [p for p in (pages or []) if p.filename]
         if pages and ext not in IMAGE_EXT:
             raise HTTPException(400, "여러 장은 악보 사진일 때만 올릴 수 있습니다")
@@ -899,6 +950,7 @@ def api():
                     parts=part_list, chord_sheet=sheet, sources=srcs, lyrics_sheet=lyr, quota_id=ticket_info.get("quota_id"),
                     plan=ticket_info.get("plan", "full"), user=ticket_info.get("user"),
                     origin="sheet" if is_sheet or on_screen else "audio", video_score=on_screen, pages=len(page_files) + 1,
+                    engine=engine,
                     eta_seconds=video_score_eta(duration) if on_screen else (90 if ext in IMAGE_EXT else 30) if is_sheet else int(duration * SPEED_RATIO["gpu" if GPU else "cpu"]))
         counted = ticket_info.get("quota_id") and ticket_info.get("plan") != "member"
         if counted:

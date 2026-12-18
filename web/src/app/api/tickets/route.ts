@@ -18,6 +18,7 @@ export async function POST(req: Request) {
   const who = await caller(req);
   let plan: "full" | "member" | "preview" = "full";
   let credits: number | null = null;
+  let isAdmin = false;
 
   if (who?.userId) {
     const { data, error } = await who.db.rpc("use_credit", {
@@ -31,6 +32,7 @@ export async function POST(req: Request) {
     }
     plan = "member";
     const { data: admin } = await who.db.rpc("is_admin");
+    isAdmin = Boolean(admin);
     credits = admin ? null : (data as number);   // 관리자는 곡 수를 쓰지 않는다 (무제한)
   } else if (who) {
     plan = "preview";
@@ -42,6 +44,7 @@ export async function POST(req: Request) {
   };
   const qs = new URLSearchParams({ quota_id: quotaId, plan });
   if (who?.userId) qs.set("user", who.userId);
+  if (isAdmin) qs.set("admin", "true");   // 관리자 시험 기능(MuScriptor 엔진)을 쓸 수 있는 티켓
   let upstream: Response;
   try {
     upstream = await fetch(`${serverEnv.transcribeApiUrl}/tickets?${qs}`, {

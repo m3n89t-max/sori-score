@@ -173,6 +173,16 @@ export async function deleteSound(apiUrl: string, jobId: string, accessKey: stri
   if (!res.ok && res.status !== 404) throw new ApiError(await readError(res, "원곡 소리를 지우지 못했습니다"), res.status);
 }
 
+/** 관리자 시험 엔진 (계정 상자의 스위치). 관리자가 아니면 서버가 거절하므로 화면에서도 관리자에게만 보인다. */
+export const TEST_ENGINE_KEY = "sori.testEngine";
+export function testEngine(): "muscriptor" | null {
+  try {
+    return localStorage.getItem(TEST_ENGINE_KEY) === "muscriptor" ? "muscriptor" : null;
+  } catch {
+    return null;
+  }
+}
+
 /** 2) 티켓으로 변환 서버에 파일을 직접 올린다. 진행률 콜백은 0~1. */
 export function uploadJob(
   apiUrl: string,
@@ -192,6 +202,7 @@ export function uploadJob(
   if (opts.lyricsSheet) form.append("lyrics_sheet", opts.lyricsSheet);
   if (opts.sources?.length) form.append("sources", JSON.stringify(opts.sources));
   if (opts.videoScore) form.append("video_score", "true");
+  if (testEngine() === "muscriptor") form.append("engine", "muscriptor");   // 관리자 시험 (서버가 관리자 티켓만 받음)
   for (const p of opts.pages ?? []) form.append("pages", p, p.name);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
