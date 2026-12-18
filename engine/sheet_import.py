@@ -43,6 +43,20 @@ _VOICE_WORDS = ("voice", "vocal", "sing", "lead", "melody", "보컬", "멜로디
 
 
 # ---------- OMR (PDF / photo -> MusicXML) -----------------------------------------------------------------------
+
+def _drum_midi(x) -> int:
+    """드럼 음 하나 → GM 번호. MIDI 에서 읽으면 storedInstrument.percMapPitch, MusicXML 은 적힌 자리(displayPitch 는
+    music21 에서 함수다 — 값처럼 읽으면 'function' object has no attribute 'midi'). 모르면 스네어(38)."""
+    pm = getattr(getattr(x, "storedInstrument", None), "percMapPitch", None)
+    if isinstance(pm, int):
+        return pm
+    dp = getattr(x, "displayPitch", None)
+    try:
+        dp = dp() if callable(dp) else dp
+        return int(dp.midi)
+    except Exception:  # noqa: BLE001
+        return 38
+
 def pages_to_pdf(images: list[Path], pdf: Path) -> Path:
     """Several photos of one song -> one PDF, so Audiveris reads them as one book (one MusicXML)."""
     from PIL import Image, ImageOps
@@ -255,11 +269,10 @@ def _read_music21(path: Path) -> dict:
                 ps = [n.pitch.midi]
             elif isinstance(n, note.Unpitched):
                 perc = True
-                dp = getattr(n, "displayPitch", None)
-                ps = [dp.midi if dp is not None else 38]
+                ps = [_drum_midi(n)]
             elif isinstance(n, percussion.PercussionChord):
                 perc = True
-                ps = sorted({getattr(x, "displayPitch", None).midi if getattr(x, "displayPitch", None) else 38 for x in n.notes})
+                ps = sorted({_drum_midi(x) for x in n.notes})
             else:
                 continue
             if ps:
