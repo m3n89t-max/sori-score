@@ -131,7 +131,16 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     line = mel.apply_shift(line, k, hi, 52)
     line, moved_v = ch.snap_line(line, segs, scale, max_len=2 * GRID)
     gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
-    accomp, bass, harmony = arrange(gtr, line, parts, level, scale)
+    import voices as VC
+    heard = None
+    if VC.wanted(an, level, [instrument]):      # 원곡 충실: 들린 음을 그대로 성부로 나눈다 (화음 선율을 짓지 않음)
+        vs, heard = VC.heard_parts(an, parts, level, segs, lo, hi, measure, off)
+        if R.parts_present(an)["vocals"]:
+            vs[0] = line                          # 노래 멜로디는 위에서 옥타브·코드 맞춘 것
+        line = vs[0]
+        harmony, accomp, bass = (vs[1], vs[2], vs[3]) if parts == 4 else ([], vs[1], vs[2] if parts == 3 else [])
+    else:
+        accomp, bass, harmony = arrange(gtr, line, parts, level, scale)
 
     line, accomp, bass, harmony = ([(t + off, l, p) for t, l, p in ev if t + off >= 0]
                                    for ev in (line, accomp, bass, harmony))
@@ -148,7 +157,12 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
 
     name, inst_cls, clef_cls = INSTRUMENTS[instrument]
     ts = measure.time_signatures()
-    if parts == 4:
+    if heard:                                     # 들린 그대로 나눈 성부: 높은 순서
+        staves = [("1 (멜로디)", line)] + [(str(i + 2), ev) for i, ev in enumerate(
+            [harmony, accomp] if parts == 4 else [accomp])] + ([(f"{parts} (베이스)", bass)] if parts >= 3 else [])
+        roles_named = [("melody", 1)] + ([("harmony", 2), ("accomp", 3)] if parts == 4 else [("accomp", 2)]) \
+            + ([("bass", parts)] if parts >= 3 else [])
+    elif parts == 4:
         staves = [("1 (멜로디)", line), ("2 (화음 선율)", harmony), ("3 (반주)", accomp), ("4 (베이스)", bass)]
         roles_named = [("melody", 1), ("harmony", 2), ("accomp", 3), ("bass", 4)]
     else:
@@ -185,7 +199,7 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     E.write_parts(parts_path, {r: ev for r, ev in roles.items() if r in {q for q, _ in roles_named}}, segs, ckey, measure, bpm)
     return {"key": str(ckey), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
             "snapped": {"melody": moved_v, "guitar_dropped": dropped_g}, "parts_json": str(parts_path),
-            "edits": E.describe(edits),
+            "edits": E.describe(edits), "as_heard": heard,
             "tempo": bpm, "time_signature": f"{grid.num_beats}/4", "melody_octave_shift": k,
             "vocal_noise_removed": quiet + dropped, "octave_slips_fixed": moved, "melody_notes": len(line),
             "harmony_notes": len(harmony), "accomp_events": len(accomp), "bass_notes": len(bass),

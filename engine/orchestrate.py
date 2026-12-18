@@ -306,7 +306,19 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     # 1) content per requested (role, instrument), sounding pitch
     content: list[tuple[dict, list]] = []
     mel_ref = melody
-    for p in parts:
+    import voices as VC
+    heard = None
+    if VC.wanted(an, level, [p["instrument"] for p in parts]):
+        # 같은 기타 여러 대 + 원곡 충실: 들린 음을 높이 순서로 나눈다 (멜로디 > 화음 선율 > 반주 > 베이스 순서로 자리)
+        order = sorted(range(len(parts)), key=lambda i: (ROLES.index(parts[i]["role"]), i))
+        vs, heard = VC.heard_parts(an, len(parts), level, segs, 40, 83, measure, off)
+        evs: list = [None] * len(parts)
+        for rank, i in enumerate(order):
+            evs[i] = vs[rank]
+        if R.parts_present(an)["vocals"] and parts[order[0]]["role"] == "melody":
+            evs[order[0]] = melody_part(melody, CATALOG[parts[order[0]]["instrument"]], level)
+        content = [(p, ev) for p, ev in zip(parts, evs)]
+    for p in ([] if heard else parts):
         inst = CATALOG[p["instrument"]]
         if p["role"] == "melody":
             ev = melody_part(melody, inst, level)
@@ -448,7 +460,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     return {"arrangement": "custom", "parts": parts, "tab_gp5": str(tab_path) if tab_path else None, "description": describe(parts), "key": str(key),
             "parts_json": str(parts_path), "edits": E.describe(edits),
             "tempo": bpm, "time_signature": f"{bpb}/4", "measures": R.bar_number(measure, end) - 1, "chord_symbols": n_symbols,
-            "chords": ch.to_json(segs, key, TPB),
+            "chords": ch.to_json(segs, key, TPB), "as_heard": heard,
             "notes": {f"{ROLE_KO[p['role']]} {CATALOG[p['instrument']].ko}": sum(len(e[2]) for e in ev)
                       for p, ev in content}}
 
