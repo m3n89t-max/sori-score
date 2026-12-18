@@ -275,6 +275,10 @@ def _decode(cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, tpb: int, stay
             seg.name = extended_name(seg, norm[:, bs].mean(axis=1), key, nxt)
             if bass_pc is not None:
                 seg.name = slash_name(seg, bass_pc[:, bs].mean(axis=1), key)
+    for seg, bs in zip(segs, spans):                   # 후보 (AI 검토 review.py 가 애매한 구간만 다시 고른다)
+        m = score[:, bs].mean(axis=1)
+        top = np.argsort(-m)[:3]
+        seg.alts = [[int(labels[i][0]), labels[i][1], round(float(m[i]), 4)] for i in top]
     segs = [s for s in segs if s.length > 0]
     return segs, key
 

@@ -127,6 +127,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         "lyrics": lyr,
         "chords": [[s.tick, s.length, s.root, s.quality] + ([s.name] if s.name else []) for s in segs],
         "key": [key.tonic, key.mode],
+        "chord_alts": [getattr(s, "alts", []) for s in segs],   # 코드마다 후보 3개 [근음, 장·단, 점수] (review.py)
     }
     rhythm.fix_tempo(an)      # 3-1: half/double tempo check, applied to every part at once
     rhythm.fix_sections(an)   # 곡 중간 빠르기 바뀜: 16분투성이 구간만 두 배로 (한 빠르기로 잡힌 박자 추적 보정)

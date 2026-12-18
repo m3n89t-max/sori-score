@@ -158,6 +158,7 @@ image = (
     .env({"SORI_GPU": _gpu_env, "ALLOWED_ORIGINS": _origins_env})
     # PDF 악보를 쪽마다 그림으로 (sheet_import.pdf_pages)
     .pip_install("pypdfium2==4.30.0")
+    .pip_install("anthropic==2.22.0")
     .add_local_dir(str(ENGINE_DIR), remote_path=REMOTE_ENGINE,
                    ignore=["__pycache__", "*.pyc", "weights", "*.wav", "*.mp3"])
 )
@@ -452,7 +453,12 @@ def _multi_model(wav) -> list:
 
 
 # ---------- 변환 작업 (GPU) -------------------------------------------------------------------------------------
-@app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=TIMEOUT, volumes={"/data": jobs_volume})
+# ANTHROPIC_API_KEY: 애매한 코드 AI 검토 (review.py). Modal secret sori-score-claude 를 만든 뒤 SORI_CLAUDE=1 로 배포하면 켜진다
+_claude = [modal.Secret.from_name("sori-score-claude")] if os.environ.get("SORI_CLAUDE") == "1" else []
+
+
+@app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=TIMEOUT, volumes={"/data": jobs_volume},
+              secrets=_claude)
 def process_job(job_id: str) -> dict:
     """Volume의 jobs/<id>/input.* 을 처리해 jobs/<id>/out/ 에 결과를 쓰고 상태를 갱신한다."""
     import shutil

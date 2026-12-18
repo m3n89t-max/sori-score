@@ -342,6 +342,13 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
                  piano_notes=piano_notes, words=words)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
     if chord_sheet:                              # 코드 악보를 같이 올렸으면 그 코드로 (소리와 순서 맞춤)
         A.apply_sheet(an, chord_sheet)
+    elif os.environ.get("ANTHROPIC_API_KEY"):    # 소리로 애매한 코드만 Claude 가 화성 흐름으로 고른다 (review.py)
+        try:
+            import review
+            review.chords(an)
+        except Exception as e:  # noqa: BLE001 — 검토는 덤: 실패하면 들은 그대로
+            print(f"[pipeline] ai review skipped: {e!r}", file=sys.stderr)
+            an["ai_review"] = {"error": f"{type(e).__name__}"[:80]}
     if lyrics_sheet:                             # 가사 악보를 같이 올렸으면 그 글자로 (받아 적은 가사 시각에 맞춤)
         import lyrics as L
         L.apply_sheet(an, lyrics_sheet)
@@ -377,7 +384,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     return {"files": {k: str(v) for k, v in files.items()},
             "summary": {**summary, "fingering": an["fingering"].get(level, {}), "arrangement": arrangement,
                         "chord_sheet": an.get("chord_sheet"), "sources": srcs, "detected": auto and levels is not None,
-                        "filled": {k: v.get("notes", 0) for k, v in (an.get("filled") or {}).items()}, "stem_levels": levels, "multi": multi_by, "lead": an.get("lead"), "lyrics": len(an.get("lyrics") or []), "lyrics_sheet": an.get("lyrics_sheet"),
+                        "filled": {k: v.get("notes", 0) for k, v in (an.get("filled") or {}).items()}, "ai_review": an.get("ai_review"), "stem_levels": levels, "multi": multi_by, "lead": an.get("lead"), "lyrics": len(an.get("lyrics") or []), "lyrics_sheet": an.get("lyrics_sheet"),
                         "tempo_fix": an.get("tempo_fix", 1.0),
                         "instrument": instrument, "level": level},
             "timings": secs}

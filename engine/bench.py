@@ -104,6 +104,7 @@ def rechord(an: dict, stems: Path) -> dict:
     out = dict(an)
     out["chords"] = [[s.tick, s.length, s.root, s.quality] + ([s.name] if s.name else []) for s in segs]
     out["key"] = [key.tonic, key.mode]
+    out["chord_alts"] = [getattr(s, "alts", []) for s in segs]
     return out
 
 
