@@ -19,6 +19,8 @@ GRID = 240           # 16th
 UNIT = {"easy": 480, "faithful": 240}          # 양자화 격자: 쉬운 버전 8분, 원곡 충실 16분
 LONG = {"easy": 2 * 480, "faithful": 3 * 240}  # 이 길이부터는 한 단계 굵은 격자(4분 / 8분)에 맞춘다
 
+import numpy as np
+
 Event = tuple[int, int, list[int]]
 
 
@@ -87,6 +89,137 @@ def fix_tempo(an: dict) -> float:
     if g.get("meters"):          # 박자표 바뀜: 두 배면 한 마디가 두 마디로(4/4 한 마디 = 새 4박 두 마디와 같은 규칙)
         g["meters"] = [[b * 2, k, n * 2] for b, k, n in g["meters"]] if s == 2.0 else []
     return s
+
+
+# ---------- 곡 중간 빠르기 바뀜 (구간마다 두 배) ------------------------------------------------------------
+SEC_BARS = 8          # 이만큼(마디) 넘게 이어진 구간만
+SEC_OFF16 = 0.40      # 구간에서 16분 자리(박의 1·3 칸) 시작 비율이 이만큼 넘고
+SEC_REST = 0.30       # 나머지 곡은 이보다 낮아야 (정말 빠르기가 바뀐 것: '보헤미안 랩소디' 록 부분 0.43 대 나머지 0.2)
+SEC_MAX_BPM = 95      # 박자 추적이 잡은 그 구간 빠르기가 이 아래일 때만 두 배로
+
+
+def _onsets_for_tempo(an: dict) -> list[int]:
+    mel = [] if an.get("lead") == "melody" else an["melody"]
+    ons = [t for t, _, _ in mel] + [t for t, _, _ in an["guitar"]["easy"]]
+    if not an["guitar"]["easy"]:
+        ons += [t for t, _, _ in an.get("piano", [])]
+    return sorted(ons)
+
+
+def fast_sections(an: dict) -> list[tuple[int, int]]:
+    """두 배로 적어야 할 구간 [(시작 마디, 끝 마디)) — 0부터 센 주 박자 마디(박자표 바뀜 구간도 늘 이 마디선으로
+    돌아온다). 겹치는 박자표 바뀜은 fix_sections 가 없앤다(반 빠르기로 잡힌 박에서 잘못 본 3/4 이기 쉽다)."""
+    g = an["grid"]
+    if an.get("origin") == "sheet":
+        return []
+    bar = g["num_beats"] * TPB
+    ons = _onsets_for_tempo(an)
+    if len(ons) < 80:
+        return []
+    nb = max(ons) // bar + 1
+    n = np.zeros(nb)
+    off = np.zeros(nb)
+    for t in ons:
+        if t >= 0:
+            n[t // bar] += 1
+            off[t // bar] += bool(t % 480)
+    beats = np.asarray(g["beats"], float)
+    o, k = int(g["origin"]), int(g["num_beats"])
+
+    def bpm(a: int, b: int) -> float:
+        i0, i1 = o + a * k, min(len(beats) - 1, o + b * k)
+        return 60.0 / float(np.median(np.diff(beats[i0:i1 + 1]))) if i1 - i0 >= 2 else 999.0
+    hot = np.zeros(nb, bool)
+    for a in range(0, nb - SEC_BARS + 1):
+        w = slice(a, a + SEC_BARS)
+        if n[w].sum() >= 3 * SEC_BARS and off[w].sum() / n[w].sum() >= SEC_OFF16:
+            hot[w] = True
+    out, a = [], 0
+    while a < nb:
+        if not hot[a]:
+            a += 1
+            continue
+        b = a
+        while b < nb and hot[b]:
+            b += 1
+        while a < b and (n[a] == 0 or off[a] / n[a] < SEC_REST):      # 가장자리는 정말 16분이 많은 마디부터·까지
+            a += 1
+        while b > a and (n[b - 1] == 0 or off[b - 1] / n[b - 1] < SEC_REST):
+            b -= 1
+        if b - a >= SEC_BARS and bpm(a, b) <= SEC_MAX_BPM:
+            out.append((a, b))
+        a = max(b, a + 1)
+    rest = np.ones(nb, bool)
+    for a, b in out:
+        rest[a:b] = False
+    if not out or not rest.any() or off[rest].sum() / max(n[rest].sum(), 1) >= SEC_REST:
+        return []
+    return out
+
+
+def fix_sections(an: dict) -> list:
+    """fast_sections 구간을 두 배로 적는다(제자리, 한 번만). 박 사이에 박을 넣고 그 구간 음표 자리·길이를 두 배로,
+    뒤는 그만큼 민다. 빠르기 표시는 an["grid"]["tempos"] = [[tick, bpm], ...]."""
+    if "tempo_sections" in an:
+        return an["tempo_sections"]
+    secs = fast_sections(an)
+    an["tempo_sections"] = [list(x) for x in secs]
+    if not secs:
+        return []
+    g = an["grid"]
+    bar = g["num_beats"] * TPB
+    spans = [(a * bar, b * bar) for a, b in secs]
+
+    def mt(t: int) -> int:
+        shift = 0
+        for ta, tb in spans:
+            if t >= tb:
+                shift += tb - ta
+            elif t >= ta:
+                return t + shift + (t - ta)
+        return t + shift
+
+    def ml(t: int, l: int) -> int:
+        return max(GRID, _snap(mt(t + l) - mt(t)))
+
+    def ev(lst):
+        return [[_snap(mt(int(t))), ml(int(t), int(l)), ps] for t, l, ps in lst]
+    for k in ("melody", "bass", "drums", "piano"):
+        if an.get(k):
+            an[k] = ev(an[k])
+    an["guitar"] = {lvl: ev(lst) for lvl, lst in an["guitar"].items()}
+    if an.get("piano_left"):
+        an["piano_left"] = [[_snap(mt(int(t))), p] for t, p in an["piano_left"]]
+    if an.get("lyrics"):
+        an["lyrics"] = [[mt(int(t)), x] for t, x in an["lyrics"]]
+    an["chords"] = [[_snap(mt(int(c[0]))), ml(int(c[0]), int(c[1]))] + list(c[2:]) for c in an["chords"]]
+    beats, o = list(g["beats"]), int(g["origin"])
+    new = []
+    for i, x in enumerate(beats):
+        new.append(x)
+        t = (i - o) * TPB
+        if i + 1 < len(beats) and any(ta <= t < tb for ta, tb in spans):
+            new.append((x + beats[i + 1]) / 2)
+    g["beats"] = new
+    if g.get("meters"):        # 겹친 박자표 바뀜은 없애고, 나머지는 자리만 옮긴다
+        g["meters"] = [[mt(b * TPB) // TPB, k, n] for b, k, n in g["meters"]
+                       if not any(b * TPB < tb and (b + k * n) * TPB > ta for ta, tb in spans)]
+    base = int(g["tempo"])
+    tempos, prev = [], None
+    for ta, tb in spans:
+        if prev is None and ta > 0:
+            tempos.append([0, base])
+        tempos += [[mt(ta), base * 2], [mt(tb), base]]
+        prev = tb
+    g["tempos"] = tempos if tempos and tempos[0][0] == 0 else [[0, base]] + tempos
+    return an["tempo_sections"]
+
+
+def tempo_marks(an: dict, bpm: int, off: int = 0) -> list[tuple[float, int]]:
+    """악보에 넣을 빠르기 표시 [(4분음표 단위 자리, bpm)]. bpm: 맨 앞 빠르기(사용자가 바꿨으면 그 값) — 비율대로 따라간다."""
+    tempos = an["grid"].get("tempos") or [[0, an["grid"]["tempo"]]]
+    base = tempos[0][1] or bpm
+    return [((t + off) / TPB, int(round(b * bpm / base))) for t, b in tempos]
 
 
 def _snap(t: int, unit: int = GRID) -> int:

@@ -391,7 +391,8 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
             clef_cls = clef.BassClef if sum(pitches) / len(pitches) < 60 else clef.TrebleClef
         m21parts.append(build_part(label, inst.make(), ev, clef_cls(), ts, end))
 
-    m21parts[0].insert(0, m21tempo.MetronomeMark(number=bpm))
+    for q, b in R.tempo_marks(an, bpm, off):     # 곡 중간 빠르기 바뀜 (rhythm.fix_sections)
+        m21parts[0].insert(q, m21tempo.MetronomeMark(number=b))
 
     score = stream.Score()
     md = metadata.Metadata(title=title)

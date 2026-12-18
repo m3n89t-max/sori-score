@@ -154,7 +154,8 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
         staves = [("1 (멜로디)", line), ("2 (반주)", accomp)] + ([("3 (베이스)", bass)] if parts == 3 else [])
         roles_named = [("melody", 1), ("accomp", 2)] + ([("bass", 3)] if parts == 3 else [])
     m21parts = [build_part(f"{name} {r}", inst_cls(), ev, clef_cls(), ts, end, ks=ks) for r, ev in staves]
-    m21parts[0].insert(0, m21tempo.MetronomeMark(number=bpm))
+    for q, b in R.tempo_marks(an, bpm, off):     # 곡 중간 빠르기 바뀜 (rhythm.fix_sections)
+        m21parts[0].insert(q, m21tempo.MetronomeMark(number=b))
     segs = ch.shifted(segs, off)
 
     md = metadata.Metadata(title=title)

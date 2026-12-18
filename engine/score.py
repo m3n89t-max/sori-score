@@ -548,7 +548,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         parts.append(build_part("베이스", instrument.ElectricBass(), bas, clef.Bass8vbClef(), ts, end, ks=ks))
     if drm:
         parts.append(build_part("드럼", instrument.UnpitchedPercussion(), drm, clef.PercussionClef(), ts, end, drums=True))
-    parts[0].insert(0, m21tempo.MetronomeMark(number=bpm))
+    for q, b in R.tempo_marks(an, bpm, off):     # 곡 중간 빠르기 바뀜 (rhythm.fix_sections)
+        parts[0].insert(q, m21tempo.MetronomeMark(number=b))
     segs = ch.shifted(segs, off)
     for p in parts:
         score.insert(0, p)
