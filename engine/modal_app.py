@@ -46,7 +46,7 @@ ENGINE_DIR = Path(__file__).parent          # engine/ (이 파일이 있는 폴�
 REMOTE_ENGINE = "/root/engine"
 TIMEOUT = 20 * 60                           # 곡 하나 최대 20분
 
-MAX_BYTES = 50 * 1024 * 1024                # 업로드 제한: 50MB
+MAX_BYTES = 300 * 1024 * 1024               # 업로드 제한: 300MB
 MAX_SECONDS = 10 * 60                       # 업로드 제한: 10분
 VIDEO_EXT = {".mp4", ".mov", ".webm"}                    # 영상 속 악보 읽기(3-9) — pipeline.VIDEO_EXT 안의 것만
 ALLOWED_EXT = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".mp4", ".mov", ".webm", ".3gp"}  # web/src/lib/site.ts 와 같게
@@ -313,7 +313,7 @@ def link_error_message(stderr: str) -> str:
     if "Video unavailable" in s or "404" in s or "not found" in s.lower():
         return "링크의 영상·음원을 찾지 못했습니다. 주소를 확인해 주세요"
     if "max-filesize" in s or "File is larger" in s:
-        return "링크의 음원이 50MB 를 넘습니다"
+        return "링크의 음원이 300MB 를 넘습니다"
     if "Unsupported URL" in s:
         return "지원하지 않는 링크입니다. 유튜브·비메오·사운드클라우드·구글드라이브·드롭박스 또는 음원 파일 주소를 주세요"
     tail = s.strip().splitlines()[-1] if s.strip() else ""
@@ -350,7 +350,7 @@ def fetch_link_audio(url: str, dst_dir: Path) -> dict:
         raise RuntimeError(link_error_message(dl.stderr))
     if path.stat().st_size > MAX_BYTES:
         path.unlink(missing_ok=True)
-        raise RuntimeError("링크의 음원이 50MB 를 넘습니다")
+        raise RuntimeError("링크의 음원이 300MB 를 넘습니다")
     if duration <= 0:   # 직접 파일 주소는 메타데이터에 길이가 없을 수 있다 → 받은 뒤 ffprobe 로
         p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
                            capture_output=True, text=True, timeout=60)
@@ -879,13 +879,13 @@ def api():
         return {"revoked": status_dict.pop(f"ticket:{ticket}", None) is not None}
 
     async def _save_upload(file, ext: str, dst: Path) -> int:
-        """50MB 제한: 스트리밍으로 받으며 넘으면 바로 중단"""
+        """300MB 제한: 스트리밍으로 받으며 넘으면 바로 중단"""
         size = 0
         with dst.open("wb") as f:
             while chunk := await file.read(1024 * 1024):
                 size += len(chunk)
                 if size > MAX_BYTES:
-                    raise HTTPException(400, "파일은 50MB 이하만 올릴 수 있습니다")
+                    raise HTTPException(400, "파일은 300MB 이하만 올릴 수 있습니다")
                 f.write(chunk)
         return size
 

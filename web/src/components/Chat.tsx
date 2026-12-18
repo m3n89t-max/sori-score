@@ -437,7 +437,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
     }
     if (isScoreFile(f.name)) {   // 악보 파일 (3-4): 길이 없음, 바로 편곡 재료
       if (f.size > UPLOAD_LIMITS.maxBytes) {
-        setError(`파일이 ${fmtBytes(f.size)} 입니다. 50MB 이하만 올릴 수 있습니다.`);
+        setError(`파일이 ${fmtBytes(f.size)} 입니다. ${UPLOAD_LIMITS.maxBytes / 1024 / 1024}MB 이하만 올릴 수 있습니다.`);
         return;
       }
       setFile({ file: f, duration: null, score: true });
@@ -449,7 +449,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
       return;
     }
     if (f.size > UPLOAD_LIMITS.maxBytes) {
-      setError(`파일이 ${fmtBytes(f.size)} 입니다. 50MB 이하만 올릴 수 있습니다.`);
+      setError(`파일이 ${fmtBytes(f.size)} 입니다. ${UPLOAD_LIMITS.maxBytes / 1024 / 1024}MB 이하만 올릴 수 있습니다.`);
       return;
     }
     // 브라우저 녹음(MediaRecorder) 파일은 길이 정보가 없어 읽히지 않으므로 잰 시간을 그대로 쓴다
@@ -671,7 +671,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
           type="button"
           onClick={() => inputRef.current?.click()}
           aria-label="음원·동영상 또는 코드 악보 올리기"
-          title="음원·동영상(mp3·wav·m4a·aac·ogg·flac·mp4·mov·webm, 10분·50MB 이하)과 코드 악보(사진·PDF·txt)를 올릴 수 있습니다"
+          title="음원·동영상(mp3·wav·m4a·aac·ogg·flac·mp4·mov·webm, 10분·300MB 이하)과 코드 악보(사진·PDF·txt)를 올릴 수 있습니다"
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line text-xl text-muted transition hover:border-accent hover:text-accent-ink"
         >
           +

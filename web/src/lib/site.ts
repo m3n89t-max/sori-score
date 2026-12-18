@@ -84,7 +84,7 @@ export type Level = (typeof LEVELS)[number]["value"];
 
 /** 업로드 제한 (변환 서버와 같은 값) */
 export const UPLOAD_LIMITS = {
-  maxBytes: 50 * 1024 * 1024,
+  maxBytes: 300 * 1024 * 1024,
   maxSeconds: 10 * 60,
   // 휴대폰 녹음(.aac·.ogg·.opus·.3gp·.webm)과 무손실(.flac)도 받는다. ffmpeg 가 소리로 바꾼다.
   accept: [".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".mp4", ".mov", ".webm", ".3gp"],

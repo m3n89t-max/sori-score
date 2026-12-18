@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 const FAQ = [
   {
     q: "어떤 음원을 올릴 수 있나요?",
-    a: "mp3·wav·m4a·aac·ogg·flac 음원(휴대폰 녹음 포함)과 mp4·mov·webm 동영상(소리만 추출)을 올릴 수 있습니다. 한 파일에 10분·50MB 이하입니다. 저작권이 있는 음원은 본인에게 권리가 있거나 허락을 받은 것만 올려 주세요.",
+    a: "mp3·wav·m4a·aac·ogg·flac 음원(휴대폰 녹음 포함)과 mp4·mov·webm 동영상(소리만 추출)을 올릴 수 있습니다. 한 파일에 10분·300MB 이하입니다. 저작권이 있는 음원은 본인에게 권리가 있거나 허락을 받은 것만 올려 주세요.",
   },
   {
     q: "링크로도 변환할 수 있나요?",
@@ -100,7 +100,7 @@ export default function AboutPage() {
           <div className="rounded-xl border border-line bg-paper p-4">
             <div className="text-sm font-medium">입력 · 출력 형식</div>
             <ul className="mt-2 space-y-1 text-sm text-muted">
-              <li>입력: mp3, wav, m4a, mp4, mov (10분·50MB 이하)</li>
+              <li>입력: mp3, wav, m4a, mp4, mov (10분·300MB 이하)</li>
               <li>출력: MusicXML, MIDI, PDF, TAB PDF, GP5</li>
               <li>편곡: 피아노·현악·관악·기타 등 18가지 악기, 1~6파트</li>
             </ul>

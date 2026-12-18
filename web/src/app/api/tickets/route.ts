@@ -5,7 +5,7 @@ import { caller, creditError } from "@/lib/server-auth";
 
 /**
  * 업로드 티켓 발급. 브라우저는 이 티켓으로 변환 서버에 파일을 직접 올린다
- * (Vercel Route Handler 는 본문 4.5MB 제한이 있어 50MB 음원을 중계할 수 없다).
+ * (Vercel Route Handler 는 본문 4.5MB 제한이 있어 300MB 음원을 중계할 수 없다).
  * 서버 토큰은 여기서만 쓰이고 브라우저에는 가지 않는다.
  *
  * - 회원(로그인 토큰): Supabase 에서 남은 곡 1개를 먼저 차감(use_credit) → plan=member 티켓. 업로드가 실패하면
