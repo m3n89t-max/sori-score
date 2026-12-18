@@ -27,6 +27,7 @@
   - `fretted.py` 자유 편성의 기타·우쿨렐레 TAB(GP5, 우쿨렐레 코드 운지표)
   - `orchestrate.py` 자유 편성 (2-3): 역할(melody/harmony/accomp/bass) × 악기 19종, `--parts` JSON. 가야금은 25현(다장조 E2~A5, 7음 조율): 반주의 조 밖 음은 근음만 남기고 조 안 코드 음으로(`on_strings`), 낮은 파트는 낮은음자리표, 소리는 고토(GM 107, 화면은 playback.ts)
   - `score.py` 총보 생성 (곡에 있는 파트만: 보컬·기타·베이스·드럼 → MusicXML·MIDI, 정리된 기타 파트의 TAB GP5)
+  - 인쇄용 PDF (`score.print_version`): 총보는 화면용 MusicXML 과 따로 `<이름>_print.musicxml` 을 써서 PDF 를 만든다(`pipeline.render_pdf` 가 있으면 그것으로) — 기타 파트 아래 TAB 보표(`tab_part`, 줄·프렛은 `fretted.fret_events`, music21 이 화음 음마다 못 써서 `_tab_numbers` 가 XML 에 <string>·<fret>·staff-tuning 을 넣음), 가장 바쁜 파트가 마디당 8음 넘으면 한 줄 4마디. 기타 악보는 울리던 같은 음을 16분 안에 또 잡은 음을 뺀다(`rhythm.drop_retriggers`)
   - `ensemble.py` 기타/클래식기타 2·3·4중주 편곡 (`--parts`, `--instrument`, `--level`)
   - 멜로디·반주 구분: 피아노 곡 멜로디는 `rhythm.piano_melody`(MEL_GAP·MEL_HOLD·MEL_FLOOR) — 편곡 멜로디 악기(`melody_line`)와 총보 오른손 두 성부(`score.two_voice_part`, 멜로디 꼬리 위·반주 꼬리 아래, 반주 쉼표 숨김)에 같은 규칙. bench `melody_pages`(악보 오른손 맨 윗음)로 채점
   - 피아노 표기: `rhythm.split_hands` 가운데 도(60)로 손을 나누되 C4·C#4 는 1박 안 앞선 왼손 음에서 장6도 안이면 왼손, G4 아래 멜로디 아닌 음이 같은 순간 왼손 음에서 한 옥타브 안이면 왼손(왼손 화음), 피아노는 길게 울린 음도 16분 격자(`clean_strums(coarse_long=False)`), `rhythm.piano_events` 는 손마다 따로 박자 정리, `score.add_ottava` 덧줄 많은 2박 넘는 구간에 8va(음은 실음, transposing=False), `chords.respell(score, key, segs, TPB)` 조 밖 음은 코드 음 이름 → CHROMATIC(#1 ♭3 #4 #5 ♭7)

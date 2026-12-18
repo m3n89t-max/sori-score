@@ -209,7 +209,16 @@ def _check(arrangement: str, level: str, parts: list[dict] | None) -> None:
 
 
 def render_pdf(musicxml: Path, pdf: Path) -> Path:
-    """MuseScore 3 CLI, headless."""
+    """MuseScore 3 CLI, headless. 인쇄용(<이름>_print.musicxml: 기타 TAB 보표·한 줄 4마디, score.print_version)이
+    있으면 그것으로, 안 되면 화면용으로."""
+    printed = musicxml.with_name(musicxml.stem + "_print.musicxml")
+    if printed.exists():
+        try:
+            _sh(["mscore3", "-o", str(pdf), str(printed)], env={"QT_QPA_PLATFORM": "offscreen"}, timeout=600)
+            if pdf.exists() and pdf.stat().st_size > 0:
+                return pdf
+        except Exception as e:  # noqa: BLE001
+            print(f"[pipeline] print version pdf failed: {e!r}", file=sys.stderr)
     _sh(["mscore3", "-o", str(pdf), str(musicxml)], env={"QT_QPA_PLATFORM": "offscreen"}, timeout=600)
     return pdf
 

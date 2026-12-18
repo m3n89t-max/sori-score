@@ -411,6 +411,112 @@ def add_ottava(score) -> int:
 
 
 
+# ---------- 인쇄용 악보 (PDF): 기타 아래 TAB 보표 + 음 많은 곡은 한 줄 4마디 ---------------------------------
+TAB_ID = "TAB"
+DENSE_NOTES = 8       # 가장 바쁜 파트가 마디마다 평균 이만큼 넘게 치면 한 줄(system)에 PRINT_BARS 마디
+PRINT_BARS = 4
+
+
+def tab_part(gtr, level: str, ts, end_tick: int):
+    """기타 음(실음)과 같은 박자의 TAB 보표. 돌려주는 값: (파트, {틱: {음높이: (줄, 프렛)}})."""
+    import fretted
+    fr = fretted.fret_events(gtr, level, fretted.GUITAR)
+    evs, frets = [], {}
+    for t, l, sf in fr:
+        ps = [fretted.GUITAR[s_ - 1] + f for s_, f in sf]
+        frets[t] = {p: (s_, f) for p, (s_, f) in zip(ps, sf)}
+        evs.append((t, l, sorted(set(ps))))
+    inst = instrument.AcousticGuitar()
+    part = build_part(TAB_ID, inst, evs, clef.TabClef(), ts, end_tick)
+    part.insert(0, layout.StaffLayout(staffLines=6))
+    return part, frets
+
+
+def _tab_numbers(xml: Path, frets: dict[int, dict[int, tuple[int, int]]]) -> None:
+    """music21 은 화음 안 음마다 줄·프렛을 내보내지 못한다: 쓴 MusicXML 의 TAB 보표 음에 <string>·<fret> 을 넣고
+    6줄 조율(staff-tuning)을 적는다. 이어진 음(붙임줄)은 앞 음의 줄·프렛."""
+    import bisect
+    import xml.etree.ElementTree as ET
+    text = xml.read_text(encoding="utf-8")
+    head = text[:text.index("<score-partwise")]
+    root = ET.fromstring(text[len(head):])
+    pid = next((sp.get("id") for sp in root.iter("score-part") if (sp.findtext("part-name") or "") == TAB_ID), None)
+    part = next((p for p in root.iter("part") if p.get("id") == pid), None)
+    if part is None:
+        return
+    starts = sorted(frets)
+    STEP = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+    div, cur, onset = 1, 0, 0
+    for m in part.iter("measure"):
+        for el in list(m):
+            if el.tag == "attributes":
+                if el.findtext("divisions"):
+                    div = int(el.findtext("divisions"))
+                sd = el.find("staff-details")
+                if sd is not None and sd.find("staff-tuning") is None:
+                    for i, p in enumerate(reversed([64, 59, 55, 50, 45, 40])):   # 6번 줄(E2)부터
+                        tu = ET.SubElement(sd, "staff-tuning", line=str(i + 1))
+                        n_ = ["C", "C", "D", "D", "E", "F", "F", "G", "G", "A", "A", "B"][p % 12]
+                        ET.SubElement(tu, "tuning-step").text = n_
+                        ET.SubElement(tu, "tuning-octave").text = str(p // 12 - 1)
+            elif el.tag == "backup":
+                cur -= int(el.findtext("duration") or 0)
+            elif el.tag == "forward":
+                cur += int(el.findtext("duration") or 0)
+            elif el.tag == "note":
+                d = int(el.findtext("duration") or 0)
+                if el.find("chord") is None:
+                    onset = cur
+                    cur += d
+                pt = el.find("pitch")
+                if pt is None:
+                    continue
+                midi = (int(pt.findtext("octave")) + 1) * 12 + STEP[pt.findtext("step")] + int(float(pt.findtext("alter") or 0))
+                tick = onset * TPB // div
+                i = bisect.bisect_right(starts, tick) - 1
+                sf = None
+                while i >= 0 and sf is None:          # 붙임줄로 이어진 음: 그 음을 시작한 자리까지 거슬러
+                    sf = frets[starts[i]].get(midi)
+                    i -= 1
+                if sf is None:
+                    continue
+                no = el.find("notations")
+                if no is None:
+                    no = ET.SubElement(el, "notations")
+                tech = ET.SubElement(no, "technical")
+                ET.SubElement(tech, "string").text = str(sf[0])
+                ET.SubElement(tech, "fret").text = str(sf[1])
+    xml.write_text(head + ET.tostring(root, encoding="unicode"), encoding="utf-8")
+
+
+def print_version(score, path: Path, tab=None) -> Path:
+    """PDF 용 MusicXML (화면용 MusicXML 은 그대로). tab: (tab_part 결과) 이면 맨 아래 기타 다음에 TAB 보표."""
+    import copy as _copy
+    parts = list(score.parts)
+    busiest = 0.0
+    for p in parts:
+        ms = list(p.getElementsByClass(stream.Measure))
+        counts = [len(m.recurse().notes) for m in ms]
+        full = [c for c in counts if c]
+        if full:
+            busiest = max(busiest, sum(full) / len(full))
+    added = None
+    if tab is not None:
+        tp, frets = tab
+        tp = tp.makeNotation()
+        score.insert(0, tp)
+        added = tp
+    if busiest > DENSE_NOTES:
+        for i, m in enumerate(score.parts[0].getElementsByClass(stream.Measure)):
+            if i and i % PRINT_BARS == 0:
+                m.insert(0, layout.SystemLayout(isNew=True))
+    write_xml(score, path)
+    if added is not None:
+        _tab_numbers(path, tab[1])
+        score.remove(added)
+    return path
+
+
 def write_xml(score, path) -> None:
     """MusicXML 로 저장. 악보에서 옮긴 음(영상 TAB 의 셋잇단 등)이 music21 이 적을 수 없는 길이 조합이면
     16분·셋잇단 격자로, 그래도 안 되면 16분 격자로 맞춰 다시 쓴다 (예전엔 이 오류로 영상 악보 전체를 버렸다)."""
@@ -579,6 +685,12 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     n_symbols = ch.add_symbols(score.parts[0], segs, ckey, TPB, end, keys)   # after bars exist: into each bar
     drop_empty_voices(score)
     write_xml(score, out.with_suffix(".musicxml"))
+    try:                     # 인쇄용(PDF): 기타 아래 TAB 보표, 음 많은 곡은 한 줄 4마디 — 안 되면 화면용으로 PDF
+        guitar_staff = gtr and not ((an.get("sheet") or {}).get("video") and voc)
+        print_version(score, out.with_name(out.name + "_print.musicxml"),
+                      tab_part(gtr, level, ts, end) if guitar_staff else None)
+    except Exception as e:  # noqa: BLE001
+        print(f"[score] print version skipped: {e!r}", flush=True)
     tab_path = None
     if gtr:   # TAB that matches the staff (the Guitab tab is at the raw rhythm / old tempo)
         tab_path = out.with_name(out.name + "_tab.gp5")
