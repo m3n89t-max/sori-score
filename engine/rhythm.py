@@ -219,7 +219,13 @@ def tempo_marks(an: dict, bpm: int, off: int = 0) -> list[tuple[float, int]]:
     """악보에 넣을 빠르기 표시 [(4분음표 단위 자리, bpm)]. bpm: 맨 앞 빠르기(사용자가 바꿨으면 그 값) — 비율대로 따라간다."""
     tempos = an["grid"].get("tempos") or [[0, an["grid"]["tempo"]]]
     base = tempos[0][1] or bpm
-    return [((t + off) / TPB, int(round(b * bpm / base))) for t, b in tempos]
+    marks: list[tuple[float, int]] = []
+    for t, b in tempos:              # 앞의 빈 마디를 잘라 낸 곡(off<0)은 그 앞 빠르기가 1마디 첫 자리로
+        q = max(0.0, (t + off) / TPB)
+        if marks and marks[-1][0] >= q:
+            marks.pop()
+        marks.append((q, int(round(b * bpm / base))))
+    return marks
 
 
 def _snap(t: int, unit: int = GRID) -> int:
