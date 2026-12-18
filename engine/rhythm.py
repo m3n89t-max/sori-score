@@ -742,10 +742,28 @@ def piano_events(an: dict, level: str) -> list[Event]:
     return sorted(out, key=lambda e: (e[0], e[2][0]))
 
 
+RETRIGGER = 240       # 울리던 같은 음을 이만큼(16분) 안에 또 친 것은 한 음 (기타 채보가 한 음을 두 번 잡음)
+
+
+def drop_retriggers(ev: list[Event], gap: int = RETRIGGER) -> list[Event]:
+    """같은 높이 음이 아직 울리는 동안 gap 안에 다시 시작하면 뺀다. 정답 TAB 'Canon Rock' 기타 F1 68.2→70.5
+    (정밀 60→68, 재현 80→74), Songscription '보헤미안 랩소디' 와의 일치는 그대로. 8분까지 넓히면 둘 다 나빠졌다."""
+    out, last = [], {}
+    for t, l, ps in sorted(ev, key=lambda e: e[0]):
+        keep = [p for p in ps if not (p in last and t - last[p][0] <= gap and last[p][0] + last[p][1] >= t)]
+        for p in ps:
+            last[p] = (t, l)
+        if keep:
+            out.append((t, l, keep))
+    return out
+
+
 def guitar_events(an: dict, level: str, segs) -> list[Event]:
     """기타 파트. 쉬운 버전이고 보컬이 있으면 코드 진행으로 새로 쓴 반주, 아니면 정리한 채보."""
     import analysis as A
     gtr = A.events(an, "guitar", level)
+    if an.get("origin") != "sheet":
+        gtr = drop_retriggers(gtr)
     if not gtr:                       # 반주 기타가 없으면(리드시트 악보, 기타 없는 곡) 코드로 반주를 쓴다
         return strum_pattern(segs, an["grid"]["num_beats"], 1.0)
     if level == "easy" and parts_present(an)["vocals"]:
