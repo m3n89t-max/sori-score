@@ -38,3 +38,5 @@ sample/
 # 파이프라인 로컬 실행 결과 (modal run → out/, pipeline.py → work/)
 out/
 work/
+
+.vercel
