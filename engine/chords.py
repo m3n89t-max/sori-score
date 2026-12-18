@@ -442,24 +442,130 @@ def _chord_names(seg: "Segment", flats: bool) -> dict[int, str]:
         return {}
 
 
-def respell(score, key: Key, segs: list["Segment"] | None = None, tpb: int = 960) -> None:
+# ---------- 곡 중간 조 바뀜 ------------------------------------------------------------------------------
+KEY_MIN_BARS = 8      # 이만큼(마디) 넘게 이어진 구간만 조표를 바꾼다
+KEY_WINDOW = 4        # 마디마다 앞뒤 이만큼(마디)의 음으로 조를 본다
+KEY_SWITCH = 2.5      # 조를 바꾸는 값(비터비): 클수록 덜 바뀐다
+KEY_TONIC = 0.1      # 으뜸화음 덤
+KEY_HOME = 0.05       # 곡의 조에 주는 덤 (마디마다 음 비율로)
+KEY_MARGIN = 0.12     # 바꾼 조의 음계에 드는 음 비율이 원래 조보다 이만큼 넘게 높아야
+KEY_SHORT = (4, 0.2)  # 짧은 구간(이 마디 수부터)은 차이가 이만큼 커야 ('보헤미안 랩소디' 내림가장조 5마디: 0.87 대 0.48)
+
+
+def key_sections(events, key: Key, measure, segs: list["Segment"] | None = None) -> list[tuple[int, Key]]:
+    """악보에 적을 조 [(시작 틱, 조)] — 첫째는 늘 (0, key). 마디마다 음(길이로 무게)이 어느 조표의 음계에 드는지 보고
+    8마디 넘게 다른 조표가 확실히 맞는 구간만 바꾼다. 같은 조표의 장·단조(나란한조)는 바꾸지 않는다."""
+    import rhythm as R
+    ev = [(t, l, ps) for t, l, ps in events if ps and t >= 0]
+    if not ev:
+        return [(0, key)]
+    n = R.bar_number(measure, max(t for t, _, _ in ev))
+    hist = np.zeros((n + 1, 12))
+    for t, l, ps in ev:
+        b = R.bar_number(measure, t) - 1
+        for p in ps:
+            hist[b, p % 12] += min(l, 4 * 960)
+    major = lambda k: Key(k, "major")                       # noqa: E731
+    home = key.tonic if key.mode == "major" else (key.tonic + 3) % 12
+    fit = np.zeros((n + 1, 12))
+    for b in range(n + 1):
+        w = hist[max(0, b - KEY_WINDOW // 2):b + KEY_WINDOW // 2 + 1].sum(axis=0)
+        tot = w.sum()
+        for k in range(12):
+            fit[b, k] = sum(w[pc] for pc in major(k).scale) / tot if tot else (1.0 if k == home else 0.0)
+    if segs:                            # 으뜸화음(장조 I 또는 나란한조 vi)이 들리는 조에 덤 (Ab·Eb 처럼 음 하나 차이일 때)
+        tonic = np.zeros((n + 1, 12))
+        for sg in segs:
+            if sg.root < 0:
+                continue
+            k = sg.root if sg.quality == "maj" else (sg.root + 3) % 12 if sg.quality == "min" else None
+            if k is None:
+                continue
+            b = R.bar_number(measure, max(sg.tick, 0)) - 1
+            if 0 <= b <= n:
+                tonic[b, k] += sg.length
+        for b in range(n + 1):
+            w = tonic[max(0, b - KEY_WINDOW // 2):b + KEY_WINDOW // 2 + 1].sum(axis=0)
+            if w.sum():
+                fit[b] += KEY_TONIC * w / w.sum()
+    # 비터비: 조표 12개, 처음은 곡의 조
+    score = fit * 10
+    score[:, home] += KEY_HOME * 10       # 비슷하면 곡의 조 (가장조 곡의 버금딸림 구간을 라장조로 적지 않게)
+    D = score[0] - np.where(np.arange(12) == home, 0, KEY_SWITCH)
+    back = np.zeros((n + 1, 12), int)
+    for b in range(1, n + 1):
+        stay = D
+        move = D.max() - KEY_SWITCH
+        back[b] = np.where(stay >= move, np.arange(12), int(D.argmax()))
+        D = np.maximum(stay, move) + score[b]
+    path = [int(D.argmax())]
+    for b in range(n, 0, -1):
+        path.append(int(back[b, path[-1]]))
+    path = path[::-1]
+    runs, a = [], 0
+    for b in range(1, n + 2):
+        if b == n + 1 or path[b] != path[a]:
+            runs.append((a, b, path[a]))
+            a = b
+    keep = []
+    for a, b, k in runs:
+        gain = fit[a:b, k].mean() - fit[a:b, home].mean()
+        if k != home and ((b - a >= KEY_MIN_BARS and gain >= KEY_MARGIN) or (b - a >= KEY_SHORT[0] and gain >= KEY_SHORT[1])):
+            keep.append((a, b, k))
+    out = [(0, key)]
+    for a, b, k in keep:
+        tonic, mode = k, "major"
+        if segs:                                          # 단조인지: 그 구간 코드에 단조 으뜸화음이 더 많으면
+            lo, hi = R.bar_start(measure, a + 1), R.bar_start(measure, b + 1)
+            maj = sum(s.length for s in segs if lo <= s.tick < hi and s.root == k and s.quality == "maj")
+            mnr = sum(s.length for s in segs if lo <= s.tick < hi and s.root == (k + 9) % 12 and s.quality == "min")
+            if mnr > maj:
+                tonic, mode = (k + 9) % 12, "minor"
+        out += [(R.bar_start(measure, a + 1), Key(tonic, mode)), (R.bar_start(measure, b + 1), key)]
+    clean = []
+    for t, k in out:                     # 바로 이어진 구간: 되돌아가는 표시는 빼고 다음 조로
+        if clean and clean[-1][0] == t:
+            clean[-1] = (t, k)
+        else:
+            clean.append((t, k))
+    return [x for i, x in enumerate(clean) if i == 0 or str(x[1]) != str(clean[i - 1][1])]
+
+
+def key_at(keys: list[tuple[int, Key]] | None, key: Key, tick: int) -> Key:
+    k = key
+    for t, x in keys or ():
+        if t <= tick:
+            k = x
+    return k
+
+
+def respell(score, key: Key, segs: list["Segment"] | None = None, tpb: int = 960,
+            keys: list[tuple[int, Key]] | None = None) -> None:
     """음 이름을 조에 맞춘다: 조 안의 음은 그 조의 이름으로 (내림가장조의 61 은 C# 이 아니라 Db). 높이는 그대로.
     조 밖 음은 그 자리 코드의 이름(segs 가 있으면), 아니면 CHROMATIC 관례."""
     from music21 import interval, pitch as m21pitch
-    k = key.m21()
-    names = {p.pitchClass: p.name for p in k.pitches}
-    major = k if key.mode == "major" else k.relative
-    tonic = m21pitch.Pitch(major.tonic.name)
-    for deg, iv in CHROMATIC.items():
-        pc = (tonic.pitchClass + deg) % 12
-        names.setdefault(pc, tonic.transpose(interval.Interval(iv)).name)
-    cache: dict[int, dict[int, str]] = {}
+
+    def table(key: Key) -> dict[int, str]:
+        k = key.m21()
+        names = {p.pitchClass: p.name for p in k.pitches}
+        major = k if key.mode == "major" else k.relative
+        tonic = m21pitch.Pitch(major.tonic.name)
+        for deg, iv in CHROMATIC.items():
+            pc = (tonic.pitchClass + deg) % 12
+            names.setdefault(pc, tonic.transpose(interval.Interval(iv)).name)
+        return names
+    tables: dict[str, dict[int, str]] = {}
+    cache: dict[tuple, dict[int, str]] = {}
+    home = key
     for n in score.recurse().notes:
         chord_names = {}
+        tick = int(round(float(n.getOffsetInHierarchy(score)) * tpb))
+        key = key_at(keys, home, tick)          # 곡 중간 조 바뀜(key_sections): 그 자리의 조로
+        names = tables.setdefault(str(key), table(key))
         if segs:
-            seg = at(segs, int(round(float(n.getOffsetInHierarchy(score)) * tpb)))
+            seg = at(segs, tick)
             if seg is not None and seg.root >= 0:
-                chord_names = cache.setdefault(id(seg), _chord_names(seg, key.flats))
+                chord_names = cache.setdefault((id(seg), key.flats), _chord_names(seg, key.flats))
         for p in getattr(n, "pitches", ()):
             pc = p.pitchClass
             want = names.get(pc) if pc in key.scale else chord_names.get(pc) or names.get(pc)
@@ -473,7 +579,23 @@ def shifted(segs: list[Segment], off: int) -> list[Segment]:
     return [Segment(s.tick + off, s.length, s.root, s.quality, s.name) for s in segs if s.tick + off >= 0]
 
 
-def add_symbols(part, segs: list[Segment], key: Key, tpb: int, end_tick: int) -> int:
+_LETTER = {n: i for i, n in enumerate(NAMES_SHARP)} | {n: i for i, n in enumerate(NAMES_FLAT)}
+
+
+def spell_name(name: str, flats: bool) -> str:
+    """코드 이름의 근음·베이스 음 철자를 조에 맞춘다 ('G#maj7/D#' → 내림표 조에서 'Abmaj7/Eb'). 나머지는 그대로."""
+    names = NAMES_FLAT if flats else NAMES_SHARP
+    if len(name) < 2 or name[1] not in "#b":      # 근음이 흰 건반이면 그대로 ('A/C#' 의 C# 은 A 코드의 3음)
+        return name
+
+    def one(m):
+        pc = _LETTER.get(m.group(0))
+        return names[pc] if pc is not None else m.group(0)
+    return re.sub(r"(?:^|(?<=/))[A-G][#b]?", one, name)
+
+
+def add_symbols(part, segs: list[Segment], key: Key, tpb: int, end_tick: int,
+                keys: list[tuple[int, Key]] | None = None) -> int:
     """Put chord names above a music21 part (MusicXML <harmony>, shown by MuseScore and Verovio)."""
     from music21 import duration, harmony, stream
     measures = list(part.getElementsByClass(stream.Measure))
@@ -481,11 +603,12 @@ def add_symbols(part, segs: list[Segment], key: Key, tpb: int, end_tick: int) ->
     for s in segs:
         if s.root < 0 or s.tick >= end_tick:
             continue
-        root = (NAMES_FLAT if key.flats else NAMES_SHARP)[s.root].replace("b", "-")
+        flats = key_at(keys, key, s.tick).flats
+        root = (NAMES_FLAT if flats else NAMES_SHARP)[s.root].replace("b", "-")
         cs = None
         if s.name:                                   # chord-sheet name: G7, C/E, F#m7 ...
             try:
-                cs = harmony.ChordSymbol(_m21_figure(s.name))
+                cs = harmony.ChordSymbol(_m21_figure(spell_name(s.name, flats) if keys else s.name))
             except Exception:  # noqa: BLE001 — unusual spelling: fall back to the triad
                 cs = None
         if cs is None:

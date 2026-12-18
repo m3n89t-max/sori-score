@@ -302,8 +302,9 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
     part.insert(0, clef_obj)
     for t_sig, sig in ([(0, ts)] if isinstance(ts, str) else ts):   # ts: "4/4" 또는 [(틱, "3/4"), ...] (rhythm.Bars)
         part.insert(t_sig / TPB, meter.TimeSignature(sig))
-    if ks is not None and not drums:
-        part.insert(0, key.KeySignature(ks.sharps))
+    if ks is not None and not drums:      # ks: 조 하나 또는 [(틱, 조)] (곡 중간 조 바뀜, chords.key_sections)
+        for t_k, k in (ks if isinstance(ks, list) else [(0, ks)]):
+            part.insert(t_k / TPB, key.KeySignature(k.sharps))
     events = sorted(e for e in events if e[0] >= 0)
     for i, (t, length, ps) in enumerate(events):
         nxt = events[i + 1][0] if i + 1 < len(events) else end_tick
@@ -505,7 +506,10 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     end = R.bar_start(measure, R.bar_number(measure, end) + 1)
     bpm = E.tempo(edits, grid.tempo)
 
-    ks = ckey.m21()   # the key the chords were extracted in (chord names match)
+    # the key the chords were extracted in (chord names match) + 곡 중간 조 바뀜 (악보에서 옮긴 곡은 적힌 조표 그대로라 안 함)
+    keys = ch.key_sections(voc + gtr + pno + bas, ckey, measure, ch.shifted(segs, off)) \
+        if not as_written and an.get("origin") != "sheet" else [(0, ckey)]
+    ks = [(t, k.m21()) for t, k in keys]
     md = metadata.Metadata(title=title)
     md.composer = "소리악보 자동 채보" + (" · 쉬운 버전" if level == "easy" else " · 원곡 충실")
     score = stream.Score()
@@ -557,7 +561,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         score.insert(0, g)
     if len(parts) > 1 and not groups:
         score.insert(0, layout.StaffGroup(parts, symbol="bracket"))
-    ch.respell(score, ckey, segs, TPB)
+    ch.respell(score, ckey, segs, TPB, keys)
     score = score.makeNotation()
     drop_empty_voices(score)
     add_ottava(score)
@@ -572,7 +576,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         for m in p.getElementsByClass(stream.Measure):
             m.makeAccidentals(inPlace=True, overrideStatus=True, cautionaryNotImmediateRepeat=False,
                               useKeySignature=True, searchKeySignatureByContext=True)
-    n_symbols = ch.add_symbols(score.parts[0], segs, ckey, TPB, end)   # after bars exist: into each bar
+    n_symbols = ch.add_symbols(score.parts[0], segs, ckey, TPB, end, keys)   # after bars exist: into each bar
     drop_empty_voices(score)
     write_xml(score, out.with_suffix(".musicxml"))
     tab_path = None
@@ -592,6 +596,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
             "snapped": {"vocal": moved_v, "bass": moved_b, "guitar_dropped": dropped_g},
             "vocal_octave_shift": k, "tempo": bpm, "time_signature": f"{bpb}/4",
             "meter_changes": [list(r) for r in measure.runs],
+            "key_changes": [[R.bar_number(measure, t), str(k)] for t, k in keys[1:]],
             "measures": R.bar_number(measure, end) - 1,
             "notes": {"vocal": len(voc), "guitar": sum(len(e[2]) for e in gtr), "bass": len(bas),
                       "piano": sum(len(e[2]) for e in pno),

@@ -143,7 +143,8 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     end = R.bar_start(measure, R.bar_number(measure, max(e[0] + e[1] for e in allev)) + 1)
     bpm = E.tempo(edits, grid.tempo)
 
-    ks = ckey.m21()   # the key the chords were extracted in (chord names match)
+    keys = ch.key_sections(allev, ckey, measure, ch.shifted(segs, off))   # 곡 중간 조 바뀜
+    ks = [(t, k.m21()) for t, k in keys]
 
     name, inst_cls, clef_cls = INSTRUMENTS[instrument]
     ts = measure.time_signatures()
@@ -165,13 +166,13 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     for p in m21parts:
         score.insert(0, p)
     score.insert(0, layout.StaffGroup(m21parts, symbol="bracket"))
-    ch.respell(score, ckey, segs, TPB)
+    ch.respell(score, ckey, segs, TPB, keys)
     score = score.makeNotation()
     import balance
     out = Path(out)
     drop_empty_voices(score)
     balance.write_midi(score, out.with_suffix(".mid"))      # 3-7: 코드 이름을 넣기 전에 (넣은 뒤면 화음으로 울린다)
-    n_symbols = ch.add_symbols(score.parts[0], segs, ckey, TPB, end)   # after bars exist: into each bar
+    n_symbols = ch.add_symbols(score.parts[0], segs, ckey, TPB, end, keys)   # after bars exist: into each bar
     for p in score.parts:
         for n in p.recurse().notes:
             for pt in getattr(n, "pitches", ()):

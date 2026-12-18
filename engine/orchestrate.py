@@ -403,16 +403,17 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     for g in groups:
         score.insert(0, g)
     from music21 import key as m21key
-    ks = key.m21()
+    keys = ch.key_sections(allev, key, measure, segs)   # 곡 중간 조 바뀜
     for p in score.parts:
         if not any(isinstance(c, clef.PercussionClef) for c in p.getElementsByClass(clef.Clef)):
-            p.insert(0, m21key.KeySignature(ks.sharps))
-    ch.respell(score, key, segs, TPB)
+            for t_k, k in keys:
+                p.insert(t_k / TPB, m21key.KeySignature(k.m21().sharps))
+    ch.respell(score, key, segs, TPB, keys)
     score = score.makeNotation()
     out = Path(out)
     drop_empty_voices(score)
     balance.write_midi(score, out.with_suffix(".mid"))      # 3-7: sounding pitch, before the chord names (they would sound)
-    n_symbols = ch.add_symbols(score.parts[0], segs, key, TPB, end)   # after bars exist: into each bar
+    n_symbols = ch.add_symbols(score.parts[0], segs, key, TPB, end, keys)   # after bars exist: into each bar
     drop_empty_voices(score)
     score.atSoundingPitch = True                                   # everything above was built at sounding pitch
     for p in score.parts:
