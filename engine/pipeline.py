@@ -368,7 +368,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     return {"files": {k: str(v) for k, v in files.items()},
             "summary": {**summary, "fingering": an["fingering"].get(level, {}), "arrangement": arrangement,
                         "chord_sheet": an.get("chord_sheet"), "sources": srcs, "detected": auto and levels is not None,
-                        "stem_levels": levels, "multi": multi_by, "lead": an.get("lead"), "lyrics": len(an.get("lyrics") or []), "lyrics_sheet": an.get("lyrics_sheet"),
+                        "filled": {k: v.get("notes", 0) for k, v in (an.get("filled") or {}).items()}, "stem_levels": levels, "multi": multi_by, "lead": an.get("lead"), "lyrics": len(an.get("lyrics") or []), "lyrics_sheet": an.get("lyrics_sheet"),
                         "tempo_fix": an.get("tempo_fix", 1.0),
                         "instrument": instrument, "level": level},
             "timings": secs}

@@ -129,6 +129,13 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         "key": [key.tonic, key.mode],
     }
     rhythm.fix_tempo(an)      # 3-1: half/double tempo check, applied to every part at once
+    try:                      # 3-13: 소리는 울리는데 음표가 빠진 박을 곡의 흐름대로 채운다 (fill.py)
+        import fill
+        fill.measure(an, stems, mix)
+        fill.apply(an)
+    except Exception as e:  # noqa: BLE001 — 채우기는 덤: 실패해도 들린 그대로의 악보는 만든다
+        import sys
+        print(f"[analysis] fill skipped: {e!r}", file=sys.stderr)
     return an
 
 
