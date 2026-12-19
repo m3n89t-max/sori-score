@@ -51,6 +51,13 @@ def strength(p: np.ndarray) -> tuple[float, float]:
     return float(f[2]), float(f[3])
 
 
+def by_section(env: np.ndarray, beats: np.ndarray) -> tuple[float, float]:
+    """MIN_BEATS 박 구간마다 잰 strength 의 가운데값. 추적이 중간에 반 박 밀리면 곡 전체 평균에서는 앞뒤가 서로 지운다
+    ('이루어질 수 없는 사랑': 같은 곡도 추적이 4/4 로 나온 날은 드럼 8.2→4.7, 베이스 4.6→2.7 로 떨어져 6/8 을 놓쳤다)."""
+    rows = [strength(pulse(env, beats[i: i + MIN_BEATS + 1])) for i in range(0, len(beats) - MIN_BEATS, MIN_BEATS)]
+    return tuple(np.median(rows or [strength(pulse(env, beats))], axis=0))
+
+
 def _sources(stems: Path) -> dict:
     """들리는 드럼·베이스 스템 {이름: 소리}."""
     ys = {n: _load(stems, n) for n in ("drums", "bass", "vocals", "guitar", "piano", "other")}
@@ -65,7 +72,7 @@ def detect(heard: dict, beats) -> bool:
     if len(beats) < MIN_BEATS or not heard:
         return False
     for n, y in heard.items():
-        triple, beat = strength(pulse(_flux(y, *((150, 8000) if n == "drums" else (30, 400))), beats))
+        triple, beat = by_section(_flux(y, *((150, 8000) if n == "drums" else (30, 400))), beats)
         if triple < MIN_PULSE or triple < OVER_BEAT * beat:
             return False
     return True

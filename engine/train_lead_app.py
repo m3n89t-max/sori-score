@@ -238,11 +238,18 @@ def infer(ck: str, files: list) -> tuple[str, dict]:
     import torch
     from huggingface_hub import hf_hub_download
     from piano_transcription_inference.models import Regress_onset_offset_frame_velocity_CRNN as Net
-    sd = torch.load(ck if ck.startswith("/vol") else hf_hub_download("xavriley/midi-transcription-models", ck),
-                    map_location="cpu", weights_only=False)
-    sd = sd.get("model", sd)
+    def weights(name):
+        sd = torch.load(name if name.startswith("/vol") else hf_hub_download("xavriley/midi-transcription-models", name),
+                        map_location="cpu", weights_only=False)
+        sd = sd.get("model", sd)
+        return sd.get("note_model", sd)
     net = Net(frames_per_second=FPS, classes_num=88)
-    print(ck, net.load_state_dict(sd.get("note_model", sd), strict=False), flush=True)
+    first, *more = ck.split("@")                           # "가중치@다른 가중치@비율": 둘을 섞은 것 (비율 = 첫째 몫)
+    sd = weights(first)
+    if more:
+        base, a = weights(more[0]), float(more[1])
+        sd = {k: a * v + (1 - a) * base[k] if k in base and v.is_floating_point() else v for k, v in sd.items()}
+    print(ck, net.load_state_dict(sd, strict=False), flush=True)
     net = net.cuda().eval()
     out, hop = {}, SEG / 2
     for f in files:
@@ -272,6 +279,33 @@ def infer(ck: str, files: list) -> tuple[str, dict]:
         out[f] = sorted(notes)
         print(ck, f, len(notes), flush=True)
     return ck, out
+
+
+models = modal.Volume.from_name("sori-models", create_if_missing=True)
+
+
+@app.function(image=image, volumes={"/vol": vol, "/models": models}, cpu=2.0, memory=8192, timeout=600)
+def publish(kind: str, first: str, base: str = "", share: float = 1.0, note: str = ""):
+    """고른 가중치를 엔진이 읽는 자리(/models/<kind>.pth, kind: lead|guitar)에. base 를 주면 share 만큼 섞는다."""
+    import json
+    import torch
+    from huggingface_hub import hf_hub_download
+
+    def weights(name):
+        sd = torch.load(name if name.startswith("/vol") else hf_hub_download("xavriley/midi-transcription-models", name),
+                        map_location="cpu", weights_only=False)
+        sd = sd.get("model", sd)
+        return sd.get("note_model", sd)
+    sd = weights(first)
+    if base:
+        b = weights(base)
+        sd = {k: share * v + (1 - share) * b[k] if k in b and v.is_floating_point() else v for k, v in sd.items()}
+    out = Path("/models")
+    torch.save({"model": {k: v.clone() for k, v in sd.items()}}, out / f"{kind}.tmp")
+    (out / f"{kind}.tmp").replace(out / f"{kind}.pth")
+    (out / f"{kind}.json").write_text(json.dumps({"first": first, "base": base, "share": share, "note": note}, ensure_ascii=False))
+    models.commit()
+    print(kind, len(sd), (out / f"{kind}.pth").stat().st_size >> 20, "MB", flush=True)
 
 
 # ---------- 학습 ---------------------------------------------------------------------------------------------------
@@ -308,6 +342,14 @@ def _mix(y, rng, task: str):
     g = np.array([rng.uniform(-5, 7), rng.uniform(-9, 3), rng.uniform(-8, 3), rng.uniform(-10, 4)], np.float32)
     if task == "guitar":
         g = np.array([rng.uniform(-14, 0), rng.uniform(-2, 6), rng.uniform(-14, 0), rng.uniform(-14, 0)], np.float32)
+    if task == "guitar" and rms[1] > 1e-3 and rng.random() < 0.45:     # 일그러진 전자기타: 앰프 + 스피커 통
+        d = np.tanh(y[1] / rms[1] * 10 ** rng.uniform(0.0, 1.3) + rng.uniform(-0.2, 0.2))
+        f = np.fft.rfft(d)
+        hz = np.fft.rfftfreq(len(d), 1 / SR)
+        f *= (hz / (hz + rng.uniform(60, 140))) / (1 + (hz / rng.uniform(3000, 6000)) ** 4)
+        y = y.copy()
+        y[1] = np.fft.irfft(f, len(d))
+        rms[1] = y[1].std() + 1e-6
     live = rms > 1e-3
     w = np.where(live, 10 ** (g / 20) / rms, 0)
     if rng.random() < 0.35:                                   # 베이스·드럼을 뺀 입력도 배우게
@@ -366,8 +408,16 @@ def train(name: str, task: str = "lead", init: str = "guitar-gaps.pth", steps: i
     scaler = torch.amp.GradScaler("cuda")
     dropout = torch.nn.functional.dropout                            # 모델 코드의 inplace dropout 은 혼합 정밀도와 부딪친다
     torch.nn.functional.dropout = lambda x, p=0.5, training=True, inplace=False: dropout(x, p, training, False)
+    sigmoid = torch.sigmoid                                          # 16비트에서는 확신한 틀린 음이 정확히 1 이 되어 고칠 신호가 사라진다(gtr1 이 무너진 까닭)
+
+    def full_sigmoid(x):
+        with torch.autocast("cuda", enabled=False):
+            return sigmoid(x.float())
+    torch.sigmoid = full_sigmoid
     with torch.autocast("cuda", dtype=torch.float16):                # 자료를 옮기기 전에 한 번 돌려 본다 (메모리·오류)
-        t = sum(v.float().mean() for v in net(torch.randn(batch, int(SEG * SR), device="cuda") * 0.1).values())
+        o = net(torch.randn(batch, int(SEG * SR), device="cuda") * 0.1)
+        assert all(v.dtype == torch.float32 for v in o.values()), {k: v.dtype for k, v in o.items()}
+        t = sum(v.mean() for v in o.values())
     scaler.scale(t).backward()
     net.zero_grad(set_to_none=True)
     print("시험 통과, 메모리", round(torch.cuda.max_memory_allocated() / 2 ** 30, 1), "GB", flush=True)
@@ -417,7 +467,16 @@ def train(name: str, task: str = "lead", init: str = "guitar-gaps.pth", steps: i
             vset.append((_mix(np.asarray(y[:, a: a + int(SEG * SR)], np.float32) / 32767, vrng, task),
                          [n for n in notes if t0 + 0.05 <= n[0] < t0 + SEG - 0.1], t0))
 
+    ema = {k: v.detach().clone() for k, v in net.state_dict().items()}
+
     def check() -> dict:
+        now = {k: v.detach().clone() for k, v in net.state_dict().items()}
+        net.load_state_dict(ema)                                     # 검증과 저장은 가중치 평균으로
+        s = _check()
+        net.load_state_dict(now)
+        return s
+
+    def _check() -> dict:
         net.eval()
         score = {}
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16):
@@ -457,10 +516,17 @@ def train(name: str, task: str = "lead", init: str = "guitar-gaps.pth", steps: i
         opt.zero_grad(set_to_none=True)
         scaler.scale(loss).backward()
         scaler.unscale_(opt)
-        torch.nn.utils.clip_grad_norm_(net.parameters(), 3.0)
+        torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
         scaler.step(opt)
         scaler.update()
         sched.step()
+        with torch.no_grad():
+            keep = min(0.999, step / (step + 10))
+            for k, v in net.state_dict().items():
+                if v.is_floating_point():
+                    ema[k].lerp_(v, 1 - keep)
+                else:
+                    ema[k].copy_(v)
         if step % 100 == 0:
             agg = [round(float(v), 5) for v in ls]
             print(step, agg, f"{(time.time() - t) / 100:.2f}s/step", flush=True)
@@ -469,7 +535,7 @@ def train(name: str, task: str = "lead", init: str = "guitar-gaps.pth", steps: i
             s = check()
             log.append([step, s])
             print("검증", step, s, flush=True)
-            torch.save({"model": net.state_dict()}, run / "last.pth")
+            torch.save({"model": ema}, run / "last.pth")
             if max(s.values()) > best:
                 best = max(s.values())
                 shutil.copy(run / "last.pth", run / "best.pth")

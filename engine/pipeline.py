@@ -96,7 +96,9 @@ def duration_seconds(wav: Path) -> float:
 def separate(wav: Path, out_dir: Path, device: str) -> Path:
     """Demucs htdemucs_6s -> out_dir/{vocals,guitar,bass,drums,other,piano}.wav"""
     tmp = out_dir / "_demucs"
-    _sh([sys.executable, "-m", "demucs", "-n", "htdemucs_6s", "-d", device, "-o", str(tmp), str(wav)])
+    # Demucs 는 소리를 무작위로 조금 밀어 넣고 나눈다 → 씨앗을 고정해야 같은 곡이 늘 같은 악보가 된다
+    run = "import random, torch; random.seed(0); torch.manual_seed(0); from demucs.separate import main; main()"
+    _sh([sys.executable, "-c", run, "-n", "htdemucs_6s", "-d", device, "-o", str(tmp), str(wav)])
     produced = next(tmp.glob("htdemucs_6s/*"))
     out_dir.mkdir(parents=True, exist_ok=True)
     for f in produced.glob("*.wav"):
@@ -175,6 +177,10 @@ def transcribe_guitar_gaps(guitar_wav: Path, out_mid: Path, device: str) -> Path
 def guitar_notes(guitar_wav: Path, out_dir: Path, device: str) -> list | None:
     """기타 음표 [[시작 초, 끝 초, 음], ...]. 영상 TAB 정답 5곡 모두에서 Guitab 보다 나았다 (2026-12-19, 정답 시각을 믿을 수
     있는 마디의 음표 F1 평균 69.6 -> 74.3, '아드린느' 89.0 -> 94.8). 못 쓰거나 아무것도 못 들으면 None → Guitab."""
+    import crnn
+    ours = crnn.guitar(guitar_wav, device)             # 우리가 다듬은 모델 (가중치가 있을 때만)
+    if ours:
+        return ours
     mid = transcribe_guitar_gaps(guitar_wav, out_dir / "gaps.mid", device)
     if not mid or not Path(mid).exists():
         return None
@@ -351,6 +357,11 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
                 notes, multi_by = multi_model(wav), "yourmt3-lead"
             except Exception as e:  # noqa: BLE001 — 안 되면 other 스템을 Basic Pitch 로
                 print(f"[pipeline] multi-instrument model skipped (lead): {e!r}", file=sys.stderr)
+        if "lead" in srcs:                       # 멜로디 전용 모델이 있으면 그 음으로 (crnn.py)
+            import crnn
+            ours = crnn.lead(stems, device)
+            if ours:
+                notes, multi_by = ours, "yourmt3-lead"
     gtr_notes = guitar_notes(stems / "guitar.wav", tab, device) if "guitar" in srcs else None
     raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device) if "guitar" in srcs and not gtr_notes else None
     lead_notes = notes if multi_by == "yourmt3-lead" else None

@@ -189,6 +189,7 @@ multi_image = (
 # 작업 파일(입력·결과)은 Volume, 작업 상태는 Dict(빠른 조회) + Volume 의 jobs/<id>/status.json(영구 보관).
 # Modal Dict 항목은 7일 동안 읽기·쓰기가 없으면 사라지므로, Dict 에 없으면 status.json 에서 되살린다.
 jobs_volume = modal.Volume.from_name("sori-score-jobs", create_if_missing=True)
+models_volume = modal.Volume.from_name("sori-models", create_if_missing=True)   # 우리가 다듬은 가중치 (crnn.py), 읽기만
 status_dict = modal.Dict.from_name("sori-score-status", create_if_missing=True)
 api_secret = modal.Secret.from_name("sori-score")   # TRANSCRIBE_API_TOKEN
 JOBS_ROOT = Path("/data/jobs")
@@ -457,8 +458,8 @@ def _multi_model(wav) -> list:
 _claude = [modal.Secret.from_name("sori-score-claude")] if os.environ.get("SORI_CLAUDE") == "1" else []
 
 
-@app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=TIMEOUT, volumes={"/data": jobs_volume},
-              secrets=_claude)
+@app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=TIMEOUT,
+              volumes={"/data": jobs_volume, "/models": models_volume.read_only()}, secrets=_claude)
 def process_job(job_id: str) -> dict:
     """Volume의 jobs/<id>/input.* 을 처리해 jobs/<id>/out/ 에 결과를 쓰고 상태를 갱신한다."""
     import shutil
@@ -1200,7 +1201,8 @@ def cleanup():
 
 
 # ---------- 개발용: 로컬 파일 하나 돌려보기 ----------------------------------------------------------------------
-@app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=3600)   # modal run 시험용: 영상 악보(TAB) 긴 영상
+@app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=3600,
+              volumes={"/models": models_volume.read_only()})   # modal run 시험용: 영상 악보(TAB) 긴 영상
 def transcribe(audio: bytes, filename: str, arrangement: str = "score", instrument: str = "guitar",
                level: str = "easy", title: str | None = None, parts: list | None = None, video_score: bool = False,
                sources: list | None = None, force_tab: bool = False) -> dict:
