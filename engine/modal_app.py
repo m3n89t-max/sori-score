@@ -444,7 +444,8 @@ def transcribe_multi(flac: bytes) -> list:
 
 # 관리자 시험 엔진: MuScriptor (Kyutai·Mirelo, 코드 MIT, 가중치 CC BY-NC 4.0 = 비상업, 권리 있는 음원만).
 # 가중치는 사용 조건에 동의한 계정으로 PC 에서 받아 Volume sori-muscriptor/<크기>/ 에 올려 둔다 (커밋·공개 금지, Modal 에 토큰 없음).
-# 관리자 티켓으로 engine=muscriptor 를 보낸 곡만: 원음 전체 → 박자 맞춘 MIDI → 악보 파일 입력과 같은 길(sheet_import).
+# 관리자 티켓으로 engine=muscriptor 를 보낸 곡만. 피아노 독주는 들은 음만 받아 우리 박자 위에 적고(짐노페디 1번: 박 자리까지
+# 맞은 음 26% → 95%), 나머지는 박자 맞춘 MIDI → 악보 파일 입력과 같은 길(sheet_import).
 MUSCRIPTOR_VERSION = "0.4.0"
 muscriptor_volume = modal.Volume.from_name("sori-muscriptor", create_if_missing=True)
 muscriptor_image = (
@@ -456,8 +457,8 @@ muscriptor_image = (
 
 @app.function(image=muscriptor_image, gpu=GPU, cpu=2.0, memory=16384, timeout=1200,
               volumes={"/weights": muscriptor_volume})
-def transcribe_muscriptor(flac: bytes, variant: str = "medium") -> bytes:
-    """16 kHz 모노 소리(FLAC) → 박자표·마디선이 든 MIDI (음표는 박자 격자에 맞춤)."""
+def transcribe_muscriptor(flac: bytes, variant: str = "medium") -> dict:
+    """16 kHz 모노 소리(FLAC) → {"midi": 박자표·마디선이 든 MIDI (음표는 박자 격자에 맞춤), "raw": 들은 시각 그대로의 MIDI}."""
     import tempfile
 
     import torch
@@ -468,20 +469,34 @@ def transcribe_muscriptor(flac: bytes, variant: str = "medium") -> bytes:
     src.write_bytes(flac)
     model = TranscriptionModel.load_model(f"/weights/{variant}/model.safetensors",
                                           device="cuda" if torch.cuda.is_available() else "cpu")
-    midi, _ = model.transcribe_and_postprocess(str(src), export=ExportOptions(quantize=True))
-    return midi
+    beats = model.detect_beat_grid_for(str(src))
+    events = list(model.transcribe(str(src)))
+    return {"midi": model.events_to_midi_bytes(iter(events), beat_grid=beats, export=ExportOptions(quantize=True)),
+            "raw": model.events_to_midi_bytes(iter(events), export=ExportOptions())}
 
 
-def _muscriptor_midi(src: Path, work: Path) -> Path:
-    """원음 → MuScriptor MIDI 파일 (pipeline.run 이 악보 파일로 받는다)."""
+PIANO_ONLY = 0.95       # MuScriptor 음표 가운데 피아노가 이만큼이면 피아노 독주
+
+
+def _muscriptor_input(src: Path, work: Path) -> tuple[Path, list | None]:
+    """원음 → pipeline.run 에 줄 (입력 파일, piano_heard). 피아노 독주면 원음 그대로 + 들은 음, 아니면 MuScriptor MIDI 파일."""
     import subprocess
     work.mkdir(parents=True, exist_ok=True)
     flac = work / "muscriptor_in.flac"
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-vn", "-ac", "1", "-ar", "16000", str(flac)],
                    check=True, timeout=300)
     out = work / "muscriptor.mid"
-    out.write_bytes(transcribe_muscriptor.remote(flac.read_bytes()))
-    return out
+    got = transcribe_muscriptor.remote(flac.read_bytes())
+    out.write_bytes(got["midi"])
+    raw = out.with_name("raw.mid")
+    raw.write_bytes(got["raw"])
+    import pretty_midi
+    notes = sorted([float(n.start), float(n.end), int(n.pitch), 128 if i.is_drum else int(i.program)]
+                   for i in pretty_midi.PrettyMIDI(str(raw)).instruments for n in i.notes)
+    piano = [n for n in notes if n[3] < 8]
+    if piano and len(piano) >= PIANO_ONLY * len(notes):
+        return src, piano
+    return out, None
 
 
 def _multi_model(wav) -> list:
@@ -547,13 +562,14 @@ def process_job(job_id: str) -> dict:
 
     try:
         work = Path("/tmp") / f"job_{job_id}"
+        song, piano_heard = src, None                     # src(올린 원본)는 끝나고 지워야 하므로 바꾸지 않는다
         if st.get("engine") == "muscriptor":              # 관리자 시험 엔진
             progress("transcribing", 10, "MuScriptor 로 채보 중 (관리자 시험)")
-            src = _muscriptor_midi(src, work / "muscriptor")
-        res = pipeline.run(src, work, st.get("arrangement", "score"), st.get("instrument", "guitar"),
+            song, piano_heard = _muscriptor_input(src, work / "muscriptor")
+        res = pipeline.run(song, work, st.get("arrangement", "score"), st.get("instrument", "guitar"),
                            st.get("level", "easy"), st.get("title", "소리악보"), device=device, progress=progress,
                            parts=st.get("parts"), chord_sheet=st.get("chord_sheet"), sources=st.get("sources"),
-                           lyrics_sheet=st.get("lyrics_sheet"), multi_model=_multi_model,
+                           lyrics_sheet=st.get("lyrics_sheet"), multi_model=_multi_model, piano_heard=piano_heard,
                            video_score=bool(st.get("video_score")), pages=sorted(job_dir.glob("page_*")))
         out = job_dir / "out"
         out.mkdir(exist_ok=True)
@@ -1014,7 +1030,7 @@ def api():
         st = job_auth(job_id, authorization, x_access_key, key)
         public = {k: st.get(k) for k in ("status", "progress", "message", "eta_seconds", "error", "title", "arrangement",
                                           "instrument", "level", "duration", "files", "summary", "timings", "seconds",
-                                          "created_at", "updated_at", "parts", "source_job", "plan", "sources", "edits", "version", "origin", "sound")}
+                                          "created_at", "updated_at", "parts", "source_job", "plan", "sources", "edits", "version", "origin", "sound", "engine")}
         if st.get("plan") == "preview":
             public["preview_measures"] = PREVIEW_MEASURES
         public["job_id"] = job_id
@@ -1246,7 +1262,7 @@ def cleanup():
               volumes={"/models": models_volume.read_only()})   # modal run 시험용: 영상 악보(TAB) 긴 영상
 def transcribe(audio: bytes, filename: str, arrangement: str = "score", instrument: str = "guitar",
                level: str = "easy", title: str | None = None, parts: list | None = None, video_score: bool = False,
-               sources: list | None = None, force_tab: bool = False) -> dict:
+               sources: list | None = None, force_tab: bool = False, engine: str = "") -> dict:
     """파일 바이트를 받아 끝까지 처리하고 결과 파일을 바이트로 돌려준다 (modal run 용).
     force_tab: 영상 악보를 TAB(줄·프렛)으로 읽는다 — 학습 정답 만들기용 (video_sheet.read)."""
     import os
@@ -1262,9 +1278,12 @@ def transcribe(audio: bytes, filename: str, arrangement: str = "score", instrume
     work = Path(tempfile.mkdtemp(prefix="sori_"))
     src = work / filename
     src.write_bytes(audio)
+    piano_heard = None
+    if engine == "muscriptor":
+        src, piano_heard = _muscriptor_input(src, work / "muscriptor")
     res = pipeline.run(src, work, arrangement, instrument, level, title or Path(filename).stem, device=_device(),
                        progress=lambda s, p, m: print(f"[{p:3d}%] {s}: {m}", flush=True), parts=parts,
-                       multi_model=_multi_model, video_score=video_score, sources=sources)
+                       multi_model=_multi_model, video_score=video_score, sources=sources, piano_heard=piano_heard)
     return {"summary": res["summary"], "timings": res["timings"],
             "files": {name: Path(p).read_bytes() for name, p in res["files"].items()}}
 
@@ -1272,7 +1291,7 @@ def transcribe(audio: bytes, filename: str, arrangement: str = "score", instrume
 @app.local_entrypoint()
 def transcribe_local(audio: str, arrangement: str = "score", instrument: str = "guitar", level: str = "easy",
                      out: str = "out", parts: str = "", video_score: bool = False, sources: str = "",
-                     force_tab: bool = False):
+                     force_tab: bool = False, engine: str = ""):
     """로컬 음원 하나를 Modal에서 돌리고 결과를 ./out/<곡 이름>/ 에 저장."""
     import json
     import time
@@ -1281,7 +1300,7 @@ def transcribe_local(audio: str, arrangement: str = "score", instrument: str = "
     t0 = time.time()
     res = transcribe.remote(src.read_bytes(), src.name, arrangement, instrument, level, src.stem,
                             json.loads(parts) if parts else None, video_score,
-                            sources.split(",") if sources else None, force_tab)
+                            sources.split(",") if sources else None, force_tab, engine)
     dst = Path(out) / src.stem
     dst.mkdir(parents=True, exist_ok=True)
     ext = {"musicxml": ".musicxml", "midi": ".mid", "pdf": ".pdf", "tab_pdf": "_tab.pdf", "gp5": ".gp5",

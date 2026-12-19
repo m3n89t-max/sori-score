@@ -503,6 +503,7 @@ def bar_offset(an: dict) -> int:
 # ---------- 곡 중간 박자표 바뀜 (4/4 속 3/4 몇 마디) ---------------------------------------------------------
 METER_GAIN = 6.0     # 바뀐 박자로 읽은 점수가 이만큼(자연로그) 높아야 인정 ('비밀' 39~42마디 10.5, 시험곡 오탐 최고 -3.4)
 METER_EPS = 0.02
+METER_AFTER = 2       # 바뀐 구간 뒤에 원래 박자 마디가 이만큼은 있어야 '돌아왔다'고 본다
 
 
 def _bar_fit(a, i: int, k: int) -> float:
@@ -519,7 +520,9 @@ def _bar_fit(a, i: int, k: int) -> float:
 def detect_meters(act, main: int, origin: int) -> list[list[int]]:
     """Beat This! 의 박마다 '마디 첫 박' 확률(act, beats 와 같은 순서) → [[시작 박(틱 0 = 0), 박 수, 마디 수], ...].
     main-1 박 마디가 이어진 뒤 원래 마디선 자리로 돌아오는 구간만 찾는다(4/4 속 3/4 네 마디 = 4/4 세 마디).
-    박 추적이 반 마디 밀리는 오류(끝부분 리타르단도 등)는 자리가 돌아오지 않아 걸러진다."""
+    박 추적이 반 마디 밀리는 오류(끝부분 리타르단도 등)는 자리가 돌아오지 않아 걸러진다. 곡 끝까지 이어지는 구간은
+    돌아오는지 확인할 수 없으므로(짐노페디 1번의 느려지는 끝이 3/4 → 2/4 아홉 마디로 적혔다) 뒤에 원래 마디가
+    METER_AFTER 개는 남아 있어야 한다."""
     k = main - 1
     if k < 2 or not act or len(act) < 2 * main:
         return []
@@ -529,7 +532,7 @@ def detect_meters(act, main: int, origin: int) -> list[list[int]]:
     for s in range(origin % main, len(a), main):
         for n in runs:
             span = n * k
-            if s + span > len(a):
+            if s + span + METER_AFTER * main > len(a):
                 break
             base = sum(_bar_fit(a, s + b * main, main) for b in range(span // main))
             alt = sum(_bar_fit(a, s + b * k, k) for b in range(n))

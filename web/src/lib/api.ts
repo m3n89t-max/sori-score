@@ -28,6 +28,7 @@ export type JobStatus = {
   version?: number; // 부분 수정(3-3)으로 다시 만들 때마다 1씩 오름
   origin?: "audio" | "sheet"; // sheet = 악보 파일·사진에서 (3-4)
   edits?: ScoreEdit[] | null; // 지금까지 누적된 수정
+  engine?: string | null; // "muscriptor" = 관리자 시험 엔진으로 채보한 곡
   sound?: boolean | null; // 편곡 참고용 원곡 소리를 보관 중 (3-10)
 };
 

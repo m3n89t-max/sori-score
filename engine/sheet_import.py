@@ -6,6 +6,7 @@ score instead of a sound file just needs a different front end.
 
 What goes where (roles, same as the audio path):
     melody  <- the voice part, else the highest pitched part (its top line)
+    piano   <- the piano part(s), when they are played with two hands (not a one-line lead sheet that just says "Piano")
     guitar  <- every other pitched part, merged (the accompaniment source; for easy arrangements the
                accompaniment is rewritten from the chords anyway)
     bass    <- a part named bass / contrabass, or a low monophonic part
@@ -39,6 +40,7 @@ Event = tuple[int, int, list[int]]
 AUDIVERIS = os.environ.get("AUDIVERIS_BIN", "/opt/audiveris/bin/Audiveris")
 
 _BASS_WORDS = ("bass", "contrabass", "베이스", "콘트라")
+_PIANO_WORDS = ("piano", "피아노", "keyboard", "키보드", "harpsichord", "clavi")
 _VOICE_WORDS = ("voice", "vocal", "sing", "lead", "melody", "보컬", "멜로디", "노래", "선율", "flute", "violin")
 
 
@@ -344,11 +346,32 @@ def _mono_ratio(ev: list[Event]) -> float:
     return sum(1 for _, _, ps in ev if len(ps) == 1) / max(1, len(ev))
 
 
+def piano_parts(pitched: list[dict]) -> list[dict]:
+    """피아노가 친 파트(한 단 또는 오른손·왼손 두 단). 예전에는 피아노 독주 MIDI 도 "기타" 로 적혔다(짐노페디 1번, 2026-12-20).
+    악보 프로그램은 악기를 안 정한 보표도 "Piano" 라고 적으므로, 한 음씩만 있는 한 단(멜로디 악보)이나
+    세 단 넘게 모두 피아노인 악보(합창·중주)는 피아노로 보지 않는다."""
+    found = [p for p in pitched if any(w in p["name"].lower() for w in _PIANO_WORDS)]
+    if not found and len(pitched) == 2:           # 손 이름만 적힌 피아노 MIDI ("treble"·"bass", "right"·"left")
+        hands = [next((p for p in pitched if re.match(rf"({w})\b", p["name"].lower())), None)
+                 for w in ("treble|right|rh|오른손", "bass|left|lh|왼손")]
+        if all(hands) and _mono_ratio(hands[1]["events"]) < 0.95:
+            found = hands
+    if not found or len(found) > 2:
+        return []
+    if len(found) == 2:                           # 두 단이면 왼손이 낮아야 한 대의 피아노
+        return found if _mean_pitch(found[0]["events"]) > _mean_pitch(found[1]["events"]) + 5 else []
+    return found if _mono_ratio(found[0]["events"]) < 0.8 else []
+
+
 def assign_roles(parts: list[dict]) -> dict:
-    """-> {"melody": events, "guitar": events, "bass": events, "drums": events, "roles": {part name: role}}"""
+    """-> {"melody": events, "guitar": events, "bass": events, "drums": events, "piano": events,
+    "hands": [(tick, pitch)] written on the lower staff, "roles": {part name: role}}"""
     drums = [p for p in parts if p["percussion"]]
     pitched = [p for p in parts if not p["percussion"]]
     roles: dict[str, str] = {p["name"]: "drums" for p in drums}
+    keys = piano_parts(pitched)
+    pitched = [p for p in pitched if not any(p is k for k in keys)]
+    roles.update({p["name"]: "piano" for p in keys})
     bass = [p for p in pitched if any(w in p["name"].lower() for w in _BASS_WORDS)
             or (_mean_pitch(p["events"]) < 46 and _mono_ratio(p["events"]) > 0.8)]
     rest = [p for p in pitched if p not in bass]
@@ -361,7 +384,7 @@ def assign_roles(parts: list[dict]) -> dict:
     melody: list[Event] = []
     guitar: list[Event] = []
     if melody_part:
-        if accomp or _mono_ratio(melody_part["events"]) >= 0.8:
+        if accomp or (keys and voice) or _mono_ratio(melody_part["events"]) >= 0.8:
             melody = _top_line(melody_part["events"])          # a line to sing/play on top
             roles[melody_part["name"]] = "melody"              # lead sheet: accompaniment comes from the chords
         else:
@@ -376,7 +399,15 @@ def assign_roles(parts: list[dict]) -> dict:
         roles[p["name"]] = "bass"
     drum_ev = _merge([e for p in drums for e in p["events"]]) if drums else []
     return {"melody": melody, "guitar": guitar, "bass": _top_line(bass_ev) if bass_ev else [],
-            "drums": drum_ev, "roles": roles}
+            "drums": drum_ev, "piano": _merge([e for p in keys for e in p["events"]]), "hands": _left_hand(keys), "roles": roles}
+
+
+def _left_hand(staves: list[dict]) -> list[tuple[int, int]]:
+    """두 단 피아노의 아래 보표에 적힌 음 = 왼손 (rhythm.written_hands)."""
+    if len(staves) != 2:
+        return []
+    right = {(t, p) for t, _, ps in staves[0]["events"] for p in ps}
+    return sorted({(t, p) for t, _, ps in staves[1]["events"] for p in ps} - right)
 
 
 # ---------- analysis.json --------------------------------------------------------------------------------------
@@ -416,15 +447,14 @@ def build_sheet(sheet: dict, name: str, sources=None) -> dict:
     hands: list[tuple[int, int]] = []
     if sheet.get("piano"):
         piano = _merge([e for p in sheet["parts"] for e in p["events"]])
-        if len(sheet["parts"]) == 2:              # 아래 보표에 적힌 음 = 왼손 (rhythm.written_hands)
-            right = {(t, p) for t, _, ps in sheet["parts"][0]["events"] for p in ps}
-            hands = sorted({(t, p) for t, _, ps in sheet["parts"][1]["events"] for p in ps} - right)
+        hands = _left_hand(sheet["parts"])
         r = {"melody": [], "guitar": [], "bass": [], "drums": [], "roles": {"피아노": "piano"}}
     elif sheet.get("tab"):                         # TAB 악보(영상): 기타 한 대가 친 그대로
         r = {"melody": [], "guitar": _merge([e for p in sheet["parts"] for e in p["events"]]), "bass": [], "drums": [],
              "roles": {p["name"]: "guitar" for p in sheet["parts"]}}
     else:
         r = assign_roles(sheet["parts"])
+        piano, hands = r["piano"], r["hands"]
     num_beats, tempo = max(1, sheet["num_beats"]), max(30, min(300, sheet["tempo"]))
     measure = num_beats * TPB
     allev = r["melody"] + r["guitar"] + r["bass"] + piano

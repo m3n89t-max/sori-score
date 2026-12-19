@@ -263,7 +263,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
         parts: list[dict] | None = None, chord_sheet: list[str] | None = None,
         sources: list[str] | None = None, pages: list[Path] | None = None, lyrics_sheet: str | None = None,
         multi_model: Callable[[Path], list] | None = None, video_score: bool = False,
-        analysis_only: bool = False) -> dict:
+        analysis_only: bool = False, piano_heard: list | None = None) -> dict:
     """Returns {"files": {name: path}, "summary": {...}, "timings": {stage: seconds}}.
 
     sources: None (or all four of the old vocals/guitar/bass/drums) = 자동: 악기를 나눈 뒤 실제로 들리는 악기만
@@ -271,6 +271,8 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     그 밖의 목록은 사용자가 고른 그대로. 박자는 기타가 있으면 기타에서, 없으면 원음 전체에서 뽑는다.
     pages: extra photos of the same sheet (3-4), when src is a photo.
     multi_model: wav -> 음표 목록, 합주곡(3-8)용 다악기 모델 (Modal 이 넘겨준다). 없거나 실패하면 Basic Pitch.
+    piano_heard: 다른 채보 모델이 피아노 한 대로 들은 음표 [[시작 초, 끝 초, 음, program], ...] (관리자 시험 엔진).
+    음은 그대로 쓰고 박자·마디·코드는 우리 것으로.
     analysis_only: 채보 결과(analysis)까지만 만들고 {"analysis": an} 을 돌려준다 (영상 악보와 합칠 때, 3-11).
     """
     _check(arrangement, level, parts)
@@ -313,11 +315,14 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
         stage("separating", "악기 분리 (Demucs)")
         separate(wav, stems, device)
         levels = stem_levels(stems)
-        srcs = detect_sources(levels) if auto else asked
+        srcs = ["piano"] if piano_heard else detect_sources(levels) if auto else asked
 
     import multi
     notes, multi_by, words = None, None, None
-    if auto and multi.wanted(levels, heard(levels, "vocals")):      # 노래 없이 현·관악기가 주된 곡: 나누지 않은 원음을 통째로 (3-8)
+    if piano_heard:
+        notes, multi_by = piano_heard, "heard-piano"
+        stage("transcribing", "채보 (피아노) · 코드 추출")
+    elif auto and multi.wanted(levels, heard(levels, "vocals")):      # 노래 없이 현·관악기가 주된 곡: 나누지 않은 원음을 통째로 (3-8)
         srcs = ["lead", "piano"]
         stage("transcribing", "채보 (합주곡: 멜로디·화음) · 코드 추출")
         try:
@@ -365,7 +370,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     gtr_notes = guitar_notes(stems / "guitar.wav", tab, device) if "guitar" in srcs else None
     raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device) if "guitar" in srcs and not gtr_notes else None
     lead_notes = notes if multi_by == "yourmt3-lead" else None
-    piano_notes = notes if multi_by == "yourmt3-piano" else None
+    piano_notes = notes if multi_by in ("yourmt3-piano", "heard-piano") else None
     an = A.build(stems, raw_gp5, tab, srcs, mix=wav, device=device,
                  multi_notes=None if (lead_notes or piano_notes) else notes, lead_notes=lead_notes,
                  piano_notes=piano_notes, words=words, guitar_notes=gtr_notes)   # 운지·멜로디·베이스·드럼·피아노·코드·가사

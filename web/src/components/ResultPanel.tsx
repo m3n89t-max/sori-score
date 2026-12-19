@@ -103,6 +103,11 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
   return (
     <div className="mt-4 space-y-4">
       {summaryLine && <p className="text-xs text-muted">{summaryLine}</p>}
+      {status.engine === "muscriptor" && (
+        <p className="text-xs text-accent-ink">
+          시험 엔진(MuScriptor)으로 채보한 악보입니다. 기본 엔진으로 하려면 계정 상자의 &ldquo;시험&rdquo; 체크를 끄고 다시 올려 주세요.
+        </p>
+      )}
       {videoNote && <p className="text-xs text-muted">{videoNote}</p>}
       {mergeNote && <p className="text-xs text-muted">{mergeNote}</p>}
       {meterNote && <p className="text-xs text-muted">{meterNote}</p>}

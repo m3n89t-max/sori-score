@@ -494,6 +494,9 @@ KEY_SWITCH = 2.5      # 조를 바꾸는 값(비터비): 클수록 덜 바뀐다
 KEY_TONIC = 0.1      # 으뜸화음 덤
 KEY_HOME = 0.05       # 곡의 조에 주는 덤 (마디마다 음 비율로)
 KEY_MARGIN = 0.12     # 바꾼 조의 음계에 드는 음 비율이 원래 조보다 이만큼 넘게 높아야
+KEY_HOME_CHORD = 0.2  # 바꾼 조의 으뜸화음(장조 I 또는 나란한 단조 i)이 구간 길이의 이만큼은 울려야. 실제 조바꿈 0.21~1.0
+                      # ('보헤미안 랩소디'·하이든), 조표가 안 바뀌는 선법 구간 0~0.15 (짐노페디 1번, '파이프라인')
+KEY_NEAR_BARS = 16    # 이웃조(조표가 하나 차이)는 이만큼 길어야: 잠깐 들르는 이웃조는 악보에서 임시표로 적는다 (짐노페디 1번 2절)
 KEY_SHORT = (4, 0.2)  # 짧은 구간(이 마디 수부터)은 차이가 이만큼 커야 ('보헤미안 랩소디' 내림가장조 5마디: 0.87 대 0.48)
 
 
@@ -552,10 +555,21 @@ def key_sections(events, key: Key, measure, segs: list["Segment"] | None = None)
         if b == n + 1 or path[b] != path[a]:
             runs.append((a, b, path[a]))
             a = b
+    def at_home(a: int, b: int, k: int) -> bool:      # 새 으뜸화음이 실제로 울리는지: 임시표만 많은 구간에 조표를 넣지 않게
+        if not segs:
+            return True
+        lo, hi = R.bar_start(measure, a + 1), R.bar_start(measure, b + 1)
+        inside = [s for s in segs if lo <= s.tick < hi]
+        total = sum(s.length for s in inside) or 1
+        return max(sum(s.length for s in inside if s.root == r and s.quality == q)
+                   for r, q in ((k, "maj"), ((k + 9) % 12, "min"))) >= KEY_HOME_CHORD * total
+
     keep = []
     for a, b, k in runs:
         gain = fit[a:b, k].mean() - fit[a:b, home].mean()
-        if k != home and ((b - a >= KEY_MIN_BARS and gain >= KEY_MARGIN) or (b - a >= KEY_SHORT[0] and gain >= KEY_SHORT[1])):
+        if (k - home) % 12 in (5, 7) and b - a < KEY_NEAR_BARS:
+            continue
+        if k != home and at_home(a, b, k) and ((b - a >= KEY_MIN_BARS and gain >= KEY_MARGIN) or (b - a >= KEY_SHORT[0] and gain >= KEY_SHORT[1])):
             keep.append((a, b, k))
     out = [(0, key)]
     for a, b, k in keep:
