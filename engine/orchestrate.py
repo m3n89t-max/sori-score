@@ -32,6 +32,7 @@ import balance
 import chords as ch
 import ensemble
 import fretted
+import hands as HD
 import rhythm as R
 import piano_heard as PH
 from score import GRID, TPB, add_tempo, build_part, drop_empty_voices, two_voice_part, write_xml
@@ -85,6 +86,7 @@ CATALOG: dict[str, Inst] = {
     "trombone": Inst("트롬본", m21i.Trombone, clef.BassClef, 40, 72),
     "bassoon": Inst("바순", m21i.Bassoon, clef.BassClef, 34, 72),
 }
+WINDS = {"flute", "oboe", "clarinet", "alto_sax", "tenor_sax", "trumpet", "horn", "trombone", "bassoon"}
 EASY_TRIM = 4   # easy: stay this many semitones under the top of the range
 
 
@@ -407,6 +409,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
                 in_rh, lh = got["accomp"], got.get("bass")
                 if lh is None:
                     in_rh, lh = R.split_hands(in_rh, TPB, set())
+                in_rh, lh = HD.fit_hands(in_rh, lh, got["melody"])
                 label = "피아노 (" + "·".join(ROLE_KO[q["role"]] for q, _ in piano_roles) + ")"
                 ks = [(t, k.m21()) for t, k in keys]
                 ps_r = two_voice_part(label, inst.make(), got["melody"], in_rh, clef.TrebleClef(), ts, end, ks=ks)
@@ -431,6 +434,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
                 low = [(t, length, [x for x in ps if x < 60]) for t, length, ps in acc]
                 lows = lows + [[e for e in low if e[2]]]
             lh = _merge(*lows) if lows else []
+            rh, lh = HD.fit_hands(rh, lh)
             label = "피아노 (" + "·".join(ROLE_KO[q["role"]] for q, _ in piano_roles) + ")"
             ps_r = build_part(label, inst.make(), rh, clef.TrebleClef(), ts, end, part_cls=stream.PartStaff)
             ps_l = build_part(label, inst.make(), lh, clef.BassClef(), ts, end, part_cls=stream.PartStaff)
@@ -441,6 +445,8 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
         numbered[name_inst] = numbered.get(name_inst, 0) + 1
         num = f" {numbered[name_inst]}" if counts[name_inst] > 1 else ""
         label = f"{inst.ko}{num} ({ROLE_KO[p['role']]})"
+        if name_inst in WINDS and ev:            # 숨 쉴 자리
+            ev = HD.breathe(ev, 60.0 / bpm / TPB)
         clef_cls = inst.clef
         if inst.family == "gayageum" and ev:     # 반주·베이스(낮은 줄)는 낮은음자리표: 멜로디와 나란히 큰보표처럼 읽힌다
             pitches = [x for e in ev for x in e[2]]

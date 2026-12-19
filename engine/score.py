@@ -12,7 +12,8 @@ from pathlib import Path
 import guitarpro
 import librosa
 import numpy as np
-from music21 import (chord, percussion, key, clef, duration, instrument, layout, metadata, meter, note, stream,
+import hands as HD
+from music21 import (chord, expressions, percussion, key, clef, duration, instrument, layout, metadata, meter, note, stream,
                      tempo as m21tempo)
 
 TPB = 960          # ticks per quarter (Guitar Pro)
@@ -316,6 +317,9 @@ def drop_empty_voices(score) -> int:
     return removed
 
 
+HAND_SPAN = HD.SPAN   # 이보다 넓은 피아노 화음은 굴려 치는 표시
+
+
 def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None, part_cls=stream.Part, lyrics=None):
     """lyrics: {음표 시작 틱: 가사} (보컬 줄)."""
     part = part_cls(id=name)
@@ -342,6 +346,8 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
                 obj.lyric = lyrics[t]
         else:
             obj = chord.Chord(ps)
+            if isinstance(inst, instrument.Piano) and max(ps) - min(ps) > HAND_SPAN:
+                obj.expressions.append(expressions.ArpeggioMark())     # 한 손에 안 닿는 화음: 굴려 치기
         obj.duration = duration.Duration(q)
         part.insert(t / TPB, obj)
     if not events or events[-1][0] < end_tick:
@@ -686,6 +692,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         rh_acc = [(t, l, [p for p in ps if (t, p) not in mel]) for t, l, ps in rh]
         rh_mel, rh_acc = [e for e in rh_mel if e[2]], [e for e in rh_acc if e[2]]
         ensemble = bool(an.get("lead")) and an.get("lead") != "melody"
+        if not hands and not ensemble:                       # 한 손에 안 닿는 음은 다른 손으로
+            rh_acc, lh = HD.fit_hands(rh_acc, [e for e in lh if e[2]], rh_mel)
         p_name = "합주" if ensemble else "피아노"
         ps_r = two_voice_part(p_name, instrument.Piano(), rh_mel, rh_acc, clef.TrebleClef(), ts, end, ks=ks)
         ps_l = build_part(p_name, instrument.Piano(), [e for e in lh if e[2]], clef.BassClef(), ts, end, ks=ks,
