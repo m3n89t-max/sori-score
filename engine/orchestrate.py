@@ -9,7 +9,7 @@ roles
     harmony  a second voice a third to a sixth under the melody, on chord tones
     accomp   the accompaniment, rewritten from the chord progression in the instrument's idiom.
              Optional "style" (accomp.py): strum / arpeggio / block / boomchick / auto (default: picked for the song;
-             guitar at the faithful level keeps the transcribed playing). edits set_style changes it per bar range.
+             guitar and piano at the faithful level keep the transcribed playing, piano_heard.py). edits set_style changes it per bar range.
     bass     easy: chord roots on strong beats / faithful: the transcribed bass line, snapped to the chords
 
 Every part is written at sounding pitch and converted to written pitch at the end, so transposing instruments
@@ -24,7 +24,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from music21 import clef, instrument as m21i, layout, metadata, stream, tempo as m21tempo
+from music21 import clef, instrument as m21i, layout, metadata, stream
 
 import accomp as AC
 import analysis as A
@@ -33,7 +33,8 @@ import chords as ch
 import ensemble
 import fretted
 import rhythm as R
-from score import GRID, TPB, build_part, drop_empty_voices
+import piano_heard as PH
+from score import GRID, TPB, add_tempo, build_part, drop_empty_voices, two_voice_part, write_xml
 
 ROLES = ("melody", "harmony", "accomp", "bass")
 ROLE_KO = {"melody": "멜로디", "harmony": "화음 선율", "accomp": "반주", "bass": "베이스"}
@@ -219,6 +220,10 @@ def accomp_part(an, segs, line, inst: Inst, level: str, beats_per_bar: int, has_
     # 반주법(3-5): 정했거나 구간별로 바꿨으면 코드 진행으로 그 주법을 쓴다. auto 면 곡에 맞춰 고르되,
     # 기타 원곡 충실은 채보한 연주 그대로, 한 음 악기의 "길게"는 아래의 움직임 적은 긴 음.
     transcribed = family == "guitar" and level == "faithful" and R.parts_present(an).get("guitar")
+    if family == "piano" and level == "faithful" and style == "auto" and not style_at:
+        played = PH.accomp(an, segs, ch.Key(*an["key"]).scale, R.melody_line(an, level))
+        if played:
+            return played
     mono_block = family == "mono" and (style if style != "auto" else AC.choose(an, "mono")) == "block" and not style_at
     if not mono_block and (style != "auto" or style_at or not transcribed):
         gtr_tr = A.events(an, "guitar", "faithful") if R.parts_present(an).get("guitar") else []
@@ -318,6 +323,30 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
         if R.parts_present(an)["vocals"] and parts[order[0]]["role"] == "melody":
             evs[order[0]] = melody_part(melody, CATALOG[parts[order[0]]["instrument"]], level)
         content = [(p, ev) for p, ev in zip(parts, evs)]
+    style_at = AC.style_lookup(edits, ("accomp",), measure, off)     # 반주법 수정(set_style)
+    hands = None
+    if not heard and all(p["instrument"] == "piano" for p in parts) \
+            and sorted(p["role"] for p in parts) in (["accomp", "melody"], ["accomp", "bass", "melody"]):
+        # 피아노 한 대: 코드로 새로 짓지 않고 들린 연주를 두 손으로 (piano_heard.py). 반주법을 정했으면 그 주법을 왼손에
+        st = next((p.get("style", "auto") for p in parts if p["role"] == "accomp"), "auto")
+        gtr_tr = A.events(an, "guitar", "faithful") if R.parts_present(an).get("guitar") else []
+        written = AC.write(segs, an, "piano", level, st, style_at,
+                           R.strum_density(gtr_tr, bpb) if gtr_tr and level != "easy" else None)
+        sung = melody_part(melody, CATALOG["piano"], level) if R.parts_present(an)["vocals"] else None
+        hands = PH.solo(an, level, segs, scale, sung, lambda line: melody_part(line, CATALOG["piano"], level),
+                        written, heard=st == "auto")
+    if hands:
+        mel_ref = hands["melody"]
+        inner, left = hands["inner"], hands["left"]
+        if style_at:                             # "9~16마디만 아르페지오로": 그 마디만 코드로 새로 쓴다 (왼손 음역)
+            new = [e for e in written if style_at(e[0])]
+            inner = [e for e in inner if not style_at(e[0])]
+            left = sorted([e for e in left if not style_at(e[0])] + new)
+        by_role = {"melody": mel_ref, "accomp": inner, "bass": left}
+        if not has_bass:
+            by_role["accomp"] = _merge(inner, left)
+        content = [(p, by_role[p["role"]]) for p in parts]
+        heard = {"piano_from": hands["source"]}
     for p in ([] if heard else parts):
         inst = CATALOG[p["instrument"]]
         if p["role"] == "melody":
@@ -337,7 +366,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
                 content[i] = (p, harmony_part(mel_ref, segs, scale, inst, level))
                 continue
             content[i] = (p, accomp_part(an, segs, mel_ref, inst, level, bpb, has_bass, style=p.get("style", "auto"),
-                                         style_at=AC.style_lookup(edits, ("accomp",), measure, off)))
+                                         style_at=style_at))
 
     # 2) whole-bar offset so the music starts in bar 1 (rhythm.bar_offset: the same bar numbers in every arrangement)
     content = [(p, [(t + off, length, ps) for t, length, ps in ev if t + off >= 0]) for p, ev in content]
@@ -356,6 +385,8 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     segs = ch.shifted(segs, off)
     bpm = E.tempo(edits, grid.tempo)
 
+    from music21 import key as m21key
+    keys = ch.key_sections(allev, key, measure, segs)   # 곡 중간 조 바뀜
     # 3) music21 parts; piano roles share one grand staff
     ts = measure.time_signatures()
     counts: dict[str, int] = {}
@@ -371,6 +402,19 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
             if "piano" in seen:
                 continue
             seen.add("piano")
+            if hands:                       # 들린 연주: 오른손 선율(꼬리 위)·아래 음(꼬리 아래), 왼손
+                got = {q["role"]: e for q, e in piano_roles}
+                in_rh, lh = got["accomp"], got.get("bass")
+                if lh is None:
+                    in_rh, lh = R.split_hands(in_rh, TPB, set())
+                label = "피아노 (" + "·".join(ROLE_KO[q["role"]] for q, _ in piano_roles) + ")"
+                ks = [(t, k.m21()) for t, k in keys]
+                ps_r = two_voice_part(label, inst.make(), got["melody"], in_rh, clef.TrebleClef(), ts, end, ks=ks)
+                ps_l = build_part(label, inst.make(), lh, clef.BassClef(), ts, end, ks=ks, part_cls=stream.PartStaff)
+                m21parts += [ps_r, ps_l]
+                groups.append(layout.StaffGroup([ps_r, ps_l], name="피아노", abbreviation="Pno.", symbol="brace",
+                                                barTogether=True))
+                continue
             upper = [e for q, e in piano_roles if q["role"] in ("melody", "harmony")]
             accs = [e for q, e in piano_roles if q["role"] == "accomp"]
             lows = [e for q, e in piano_roles if q["role"] == "bass"]
@@ -403,8 +447,11 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
             clef_cls = clef.BassClef if sum(pitches) / len(pitches) < 60 else clef.TrebleClef
         m21parts.append(build_part(label, inst.make(), ev, clef_cls(), ts, end))
 
-    for q, b in R.tempo_marks(an, bpm, off):     # 곡 중간 빠르기 바뀜 (rhythm.fix_sections)
-        m21parts[0].insert(q, m21tempo.MetronomeMark(number=b))
+    add_tempo(m21parts[0], R.tempo_marks(an, bpm, off))     # 곡 중간 빠르기 바뀜 (rhythm.fix_sections)
+    if piano_roles:                              # 줄마다 긴 이름이 자리를 차지하지 않게: 둘째 줄부터는 Pno.
+        for mp in m21parts:
+            for i in mp.getElementsByClass(m21i.Piano):
+                i.partAbbreviation = "Pno."
 
     score = stream.Score()
     md = metadata.Metadata(title=title)
@@ -414,9 +461,9 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
         score.insert(0, p)
     for g in groups:
         score.insert(0, g)
-    from music21 import key as m21key
-    keys = ch.key_sections(allev, key, measure, segs)   # 곡 중간 조 바뀜
     for p in score.parts:
+        if any(True for _ in p.recurse().getElementsByClass(m21key.KeySignature)):
+            continue                                    # 들린 피아노(two_voice_part)는 만들 때 이미 넣음
         if not any(isinstance(c, clef.PercussionClef) for c in p.getElementsByClass(clef.Clef)):
             for t_k, k in keys:
                 p.insert(t_k / TPB, m21key.KeySignature(k.m21().sharps))
@@ -437,11 +484,12 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
             if pt.accidental is not None and pt.accidental.name == "natural":
                 pt.accidental = None
     for p in written.parts:
-        kss = list(p.recurse().getElementsByClass(m21key.KeySignature))
+        ks_now = None                              # 조가 바뀐 마디부터는 그 조표로 (늘 첫 조표로 보면 ♮ 가 빠진다)
         for m in p.getElementsByClass(stream.Measure):
+            ks_now = next(iter(m.recurse().getElementsByClass(m21key.KeySignature)), ks_now)
             m.makeAccidentals(inPlace=True, overrideStatus=True, cautionaryNotImmediateRepeat=False,
-                              useKeySignature=kss[0] if kss else True)
-    written.write("musicxml", fp=str(out.with_suffix(".musicxml")))
+                              useKeySignature=ks_now if ks_now is not None else True)
+    write_xml(written, out.with_suffix(".musicxml"))      # 셋잇단이 섞인 악보 입력도 저장되게
     # TAB for guitar / ukulele parts (ukulele: chord diagrams on the accompaniment)
     tab_tracks = []
     for p, ev in content:

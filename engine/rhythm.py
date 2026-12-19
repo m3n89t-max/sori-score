@@ -733,12 +733,34 @@ def written_hands(an: dict, events: list[Event], off: int = 0) -> tuple[list[Eve
     return [e for e in rh if e[2]], [e for e in lh if e[2]]
 
 
+STRAY_MIN = 84       # C6 부터
+STRAY_GAP = 7        # 앞뒤 2박의 다른 음보다 이만큼 넘게 혼자 높고
+HARMONICS = {19, 24, 28, 31, 34, 36}     # 울리는 아래 음의 배음 자리(3~8배음)면 채보기가 배음을 음으로 들은 것
+
+
+def drop_stray_harmonics(ev: list[Event]) -> list[Event]:
+    """피아노 채보에서 혼자 튀어 오른 배음을 뺀다 (맨 윗음이라 멜로디로 적혀 "난데없는 높은 음"이 된다).
+    정답 곡 '비밀'·'썸머' 에서는 빠지는 음이 없다 (STRAY_GAP 5 부터 빠짐)."""
+    notes = [(t, l, p) for t, l, ps in ev for p in ps]
+
+    def stray(t: int, p: int) -> bool:
+        if p < STRAY_MIN:
+            return False
+        near = [q for u, _, q in notes if q != p and abs(u - t) <= 2 * TPB]
+        return (bool(near) and p - max(near) >= STRAY_GAP
+                and any(p - q in HARMONICS and u <= t + 120 and u + m > t - 120 for u, m, q in notes))
+    out = [(t, l, [p for p in ps if not stray(t, p)]) for t, l, ps in ev]
+    return [e for e in out if e[2]]
+
+
 def piano_events(an: dict, level: str) -> list[Event]:
     """피아노 파트(채보한 화음). 기타 스트럼과 같은 방법으로 박자를 정리하되 **손(보표)마다 따로**: 두 손을 한꺼번에
     정리하면 왼손 음이 오른손의 다음 16분음표에서 잘려 '8분음표 + 쉼표'로 적혔다('비밀'·'썸머' 왼손).
     쉬운 버전은 한 손에 한 번에 4음까지."""
     import analysis as A
     raw = A.events(an, "piano")
+    if an.get("origin") != "sheet" and not an.get("sheet"):      # 악보에서 읽은 음은 그대로
+        raw = drop_stray_harmonics(raw)
     out: list[Event] = []
     for hand_ev in written_hands(an, raw) or split_hands(raw, int(an.get("tpb", 960))):
         ev = clean_strums(hand_ev, level, coarse_long=False)

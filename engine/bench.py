@@ -272,6 +272,22 @@ def score_meters(ref: list, an: dict) -> float:
     return round(100 * sum(1 for a, b in zip(wl, gl) if a == b) / n, 1)
 
 
+def score_piano_solo(ref: dict, an: dict) -> float:
+    """"피아노 한 대 · 들리는 그대로"(자유 편성) 악보의 음을 정답과 비교. 총보 점수만 보던 동안 이 편곡이 들린 음을
+    버리고 코드로 반주를 지어 54% 였던 것을 놓쳤다 (2026-12-19)."""
+    import orchestrate
+    import rhythm as R
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        parts = [{"role": r, "instrument": "piano"} for r in ("melody", "accomp", "bass")]
+        s = orchestrate.build(json.loads(json.dumps(an)), parts, "faithful", tmp / "p", "bench")
+        data = json.loads(Path(s["parts_json"]).read_text(encoding="utf-8"))["parts"]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    off = R.bar_offset(an)
+    return score_piano(ref, an, [(t - off, l, ps) for ev in data.values() for t, l, ps in ev], "x")["x"]
+
+
 def arranges(an: dict) -> str:
     import pipeline
     tmp = Path(tempfile.mkdtemp())
@@ -344,6 +360,7 @@ def main() -> None:
             res.update(score_melody(meta["melody"], an))
         if meta.get("piano"):
             res.update(score_piano(meta["piano"], an))
+            res["피아노 편곡"] = score_piano_solo(meta["piano"], an)
             if meta.get("melody_pages"):
                 res["멜로디"] = score_piano_melody(meta["piano"], meta["melody_pages"], an)
         if meta.get("guitar"):          # 영상 TAB 에서 읽은 기타 음 (줄이 화면에 나온 시각마다): 원곡 충실 기타

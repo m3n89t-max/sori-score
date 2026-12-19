@@ -328,6 +328,18 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
     return part
 
 
+def add_tempo(part, marks) -> None:
+    """빠르기표 [(박, bpm)]. 이미 마디로 나뉜 파트(two_voice_part)는 그 마디 안에 넣는다 — 파트에 바로 넣으면
+    MusicXML 로 나가지 않아 피아노 악보에 빠르기가 안 적히고 늘 120 으로 재생됐다."""
+    bars = list(part.getElementsByClass(stream.Measure))
+    for q, b in marks:
+        home = next((m for m in reversed(bars) if m.offset <= q), None)
+        if home is None:
+            part.insert(q, m21tempo.MetronomeMark(number=b))
+        else:
+            home.insert(q - home.offset, m21tempo.MetronomeMark(number=b))
+
+
 def two_voice_part(name, inst, upper, lower, clef_obj, ts, end_tick, ks=None, part_cls=stream.PartStaff):
     """한 보표에 두 성부: upper(멜로디, 꼬리 위)와 lower(반주, 꼬리 아래). 반주가 없는 마디는 한 성부로.
     반주 성부의 쉼표는 숨긴다(손으로 쓴 피아노 악보처럼 멜로디 쉼표만 보이게)."""
@@ -658,8 +670,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         parts.append(build_part("베이스", instrument.ElectricBass(), bas, clef.Bass8vbClef(), ts, end, ks=ks))
     if drm:
         parts.append(build_part("드럼", instrument.UnpitchedPercussion(), drm, clef.PercussionClef(), ts, end, drums=True))
-    for q, b in R.tempo_marks(an, bpm, off):     # 곡 중간 빠르기 바뀜 (rhythm.fix_sections)
-        parts[0].insert(q, m21tempo.MetronomeMark(number=b))
+    add_tempo(parts[0], R.tempo_marks(an, bpm, off))     # 곡 중간 빠르기 바뀜 (rhythm.fix_sections)
     segs = ch.shifted(segs, off)
     for p in parts:
         score.insert(0, p)
