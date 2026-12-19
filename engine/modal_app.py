@@ -30,6 +30,7 @@ Modal에 결제수단이 없으면 GPU를 못 쓰므로 SORI_GPU=cpu 로 돌릴 
 """
 # 주의: `from __future__ import annotations` 를 쓰지 않는다 — FastAPI 가 중첩 함수 안의 UploadFile 타입을 못 찾아 500 이 난다.
 import os
+import threading
 from pathlib import Path
 
 import modal
@@ -195,6 +196,45 @@ api_secret = modal.Secret.from_name("sori-score")   # TRANSCRIBE_API_TOKEN
 JOBS_ROOT = Path("/data/jobs")
 
 
+_volume_lock = threading.RLock()
+
+
+def _reload() -> None:
+    """API 컨테이너에서 Volume 새로 읽기: 읽는 순간 파일들이 잠깐 안 보이므로 파일을 읽는 요청(_fresh)과 겹치지 않게."""
+    with _volume_lock:
+        jobs_volume.reload()
+
+
+def _exists(path: Path) -> bool:
+    """Volume 을 새로 읽고 파일이 있는지 (다른 요청의 reload 와 겹치지 않게)."""
+    with _volume_lock:
+        jobs_volume.reload()
+        return path.exists()
+
+
+def _fresh(path: Path) -> Path | None:
+    """Volume 을 새로 읽고 파일을 컨테이너 안 임시 자리로 복사해 그 경로를 (보낸 뒤 지울 것). 없으면 None.
+    Volume 의 파일을 바로 보내면, 동시에 온 다른 요청의 reload 사이에 파일이 사라져 500 이 난다 (2026-12-20)."""
+    import shutil
+    import tempfile
+    import time
+    for wait in (0, 0.3, 0.7):
+        time.sleep(wait)
+        with _volume_lock:
+            try:
+                jobs_volume.reload()
+            except Exception as e:  # noqa: BLE001 — 올리는 중인 파일이 있으면 reload 가 안 된다: 지금 보이는 것으로
+                print(f"[api] volume reload skipped: {e!r}")
+            try:
+                fd, tmp = tempfile.mkstemp(suffix=path.suffix)
+                os.close(fd)
+                shutil.copyfile(path, tmp)
+                return Path(tmp)
+            except FileNotFoundError:
+                Path(tmp).unlink(missing_ok=True)
+    return None
+
+
 def _device() -> str:
     """컨테이너 안에서 실제 GPU 유무로 결정 (모듈 변수는 컨테이너에서 다시 import되며 환경변수가 없다)."""
     import torch
@@ -222,7 +262,7 @@ def _job_status(job_id: str) -> dict | None:
     f = _status_file(job_id)
     if not f.exists():
         try:
-            jobs_volume.reload()
+            _reload()
         except Exception:  # noqa: BLE001 — 열린 파일이 있으면 reload 가 실패할 수 있다
             pass
     if not f.exists():
@@ -652,6 +692,7 @@ def api():
     from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
     from fastapi.middleware.cors import CORSMiddleware
     from fastapi.responses import FileResponse, JSONResponse
+    from starlette.background import BackgroundTask
 
     web = FastAPI(title="소리악보 변환 API", version="0.2")
     # 브라우저가 파일을 직접 올리므로 CORS 허용. 허용 주소는 배포 시 ALLOWED_ORIGINS (쉼표 구분, * 는 전체).
@@ -1009,8 +1050,7 @@ def api():
             job_id, st = st["source_job"], _job_status(st["source_job"]) or {}
         if st.get("status") != "done":
             raise HTTPException(409, "원본 변환이 아직 끝나지 않았습니다")
-        jobs_volume.reload()
-        if not (JOBS_ROOT / job_id / "out" / FILE_NAMES["analysis"]).exists():
+        if not _exists(JOBS_ROOT / job_id / "out" / FILE_NAMES["analysis"]):
             raise HTTPException(410, "이 곡은 다시 편곡할 수 없습니다 (예전 방식으로 변환된 곡). 새로 변환해 주세요")
         if int(st.get("rearranged", 0)) >= MAX_REARRANGE:
             raise HTTPException(429, f"한 곡은 {MAX_REARRANGE}번까지 다시 편곡할 수 있습니다")
@@ -1063,9 +1103,8 @@ def api():
         current += new
         if len(current) > E.MAX_EDITS:
             raise HTTPException(429, f"한 곡에 수정은 {E.MAX_EDITS}개까지입니다")
-        jobs_volume.reload()
         src = JOBS_ROOT / (st.get("source_job") or job_id) / "out" / FILE_NAMES["analysis"]
-        if not src.exists():
+        if not _exists(src):
             raise HTTPException(410, "이 곡은 수정할 수 없습니다 (예전 방식으로 변환된 곡). 새로 변환해 주세요")
         _set_status(job_id, edits=current, status="arranging", progress=STAGE_PROGRESS_ARRANGING, message="수정 적용 중",
                     eta_seconds=10)
@@ -1092,7 +1131,7 @@ def api():
                 modal.FunctionCall.from_id(st["call_id"]).cancel()
             except Exception:  # noqa: BLE001
                 pass
-        jobs_volume.reload()
+        _reload()
         shutil.rmtree(JOBS_ROOT / job_id, ignore_errors=True)
         jobs_volume.commit()
         status_dict.pop(job_id, None)
@@ -1105,7 +1144,7 @@ def api():
         st = job_auth(job_id, authorization, x_access_key, key)
         if st.get("status") not in ("done", "error"):
             raise HTTPException(409, "아직 처리 중인 작업입니다")
-        jobs_volume.reload()
+        _reload()
         (JOBS_ROOT / job_id / SOUND_FILE).unlink(missing_ok=True)
         jobs_volume.commit()
         _set_status(job_id, sound=False)
@@ -1120,15 +1159,16 @@ def api():
                 raise HTTPException(409, "아직 결과가 없습니다")
             if st.get("plan") == "preview":
                 raise HTTPException(403, "맛보기는 악보 앞부분 보기만 됩니다. 회원가입하면 전체 악보와 파일을 받을 수 있어요")
-            jobs_volume.reload()
             mp3 = JOBS_ROOT / job_id / "out" / "score.mp3"
-            if not mp3.exists() or st.get("mp3_version") != int(st.get("version", 0)):
+            if not _exists(mp3) or st.get("mp3_version") != int(st.get("version", 0)):
                 try:
                     render_audio.remote(job_id)
                 except Exception as e:  # noqa: BLE001
                     raise HTTPException(500, "소리 파일을 만들지 못했습니다. 잠시 뒤 다시 시도해 주세요") from e
-                jobs_volume.reload()
-            return FileResponse(str(mp3), media_type="audio/mpeg",
+            got = _fresh(mp3)
+            if got is None:
+                raise HTTPException(500, "소리 파일을 만들지 못했습니다. 잠시 뒤 다시 시도해 주세요")
+            return FileResponse(str(got), media_type="audio/mpeg", background=BackgroundTask(got.unlink, missing_ok=True),
                                 filename=f"{st.get('title', '소리악보')}_{st.get('arrangement')}_{st.get('level')}.mp3")
         if name not in FILE_NAMES:
             raise HTTPException(404, f"name 은 {tuple(FILE_NAMES)} 중 하나")
@@ -1136,17 +1176,18 @@ def api():
             raise HTTPException(409, "아직 결과가 없습니다")
         if st.get("plan") == "preview" and name != "musicxml":
             raise HTTPException(403, "맛보기는 악보 앞부분 보기만 됩니다. 회원가입하면 전체 악보와 파일을 받을 수 있어요")
-        jobs_volume.reload()
-        path = JOBS_ROOT / job_id / "out" / FILE_NAMES[name]
-        if not path.exists():
+        path = _fresh(JOBS_ROOT / job_id / "out" / FILE_NAMES[name])
+        if path is None:
             raise HTTPException(410, "결과 파일이 없습니다 (삭제된 곡이거나 맛보기 보관 기간 30일이 지났습니다)")
         if st.get("plan") == "preview":                # 앞 PREVIEW_MEASURES 마디만
             from fastapi.responses import Response
-            return Response(preview_xml(path.read_text(encoding="utf-8"), PREVIEW_MEASURES),
-                            media_type=FILE_TYPES["musicxml"])
+            text = path.read_text(encoding="utf-8")
+            path.unlink(missing_ok=True)
+            return Response(preview_xml(text, PREVIEW_MEASURES), media_type=FILE_TYPES["musicxml"])
         suffix = {"tab_pdf": "_tab.pdf"}.get(name, Path(FILE_NAMES[name]).suffix)
         download_name = f"{st.get('title', '소리악보')}_{st.get('arrangement')}_{st.get('level')}{suffix}"
-        return FileResponse(str(path), media_type=FILE_TYPES[name], filename=download_name)
+        return FileResponse(str(path), media_type=FILE_TYPES[name], filename=download_name,
+                            background=BackgroundTask(path.unlink, missing_ok=True))
 
     return web
 
