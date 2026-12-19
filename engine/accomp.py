@@ -28,7 +28,7 @@ def features(an: dict) -> dict:
     grid = an["grid"]
     bpb = int(grid["num_beats"])
     bpm = float(grid.get("tempo") or 100)
-    f = {"bpm": bpm, "beats_per_bar": bpb, "picked": None, "onsets_per_beat": None}
+    f = {"bpm": bpm, "beats_per_bar": bpb, "compound": bool(grid.get("compound")), "picked": None, "onsets_per_beat": None}
     try:
         gtr = A.events(an, "guitar", "faithful") if R.parts_present(an).get("guitar") else []
     except (KeyError, TypeError):
@@ -53,6 +53,8 @@ def choose(an: dict, family: str) -> str:
             return "arpeggio"
         if f["picked"] <= 0.4:
             return "boomchick" if family == "piano" and bpm >= 100 else "strum" if family != "piano" else "arpeggio"
+    if f["compound"]:                          # 슬로우락(6/8): 8분 여섯 개를 흘려 친다
+        return "arpeggio"
     if bpb == 3:
         return "boomchick" if bpm >= 110 else "arpeggio"
     if bpm < 85:                               # 발라드
@@ -116,9 +118,9 @@ def _arpeggio(t0: int, length: int, v: list[int], bpb: int, unit: int, mono: boo
     return out
 
 
-def _strum(t0: int, length: int, v: list[int], bpb: int, density: float, family: str) -> list:
+def _strum(t0: int, length: int, v: list[int], bpb: int, density: float, family: str, compound: bool = False) -> list:
     bar = bpb * TPB
-    pat = sorted({int(b * TPB) for b in R._pattern(bpb, density)})
+    pat = sorted({int(b * TPB) for b in R._pattern(bpb, density, compound)})
     ticks = sorted({t0} | {(t0 // bar) * bar + p for p in pat if t0 <= (t0 // bar) * bar + p < t0 + length})
     chord = v if family != "piano" else v[1:]      # 피아노는 근음 없이 위 화음 (근음은 베이스·왼손)
     out = []
@@ -128,12 +130,13 @@ def _strum(t0: int, length: int, v: list[int], bpb: int, density: float, family:
     return out
 
 
-def _boomchick(t0: int, length: int, v: list[int], bpb: int) -> list:
+def _boomchick(t0: int, length: int, v: list[int], bpb: int, compound: bool = False) -> list:
     bar = bpb * TPB
+    step = TPB * 3 // 2 if compound else TPB          # 6/8 은 큰 박마다 쿵 / 짝
     out, t, n = [], t0, 0
     while t < t0 + length:
-        beat = (t % bar) // TPB
-        end = min(t0 + length, (t // TPB + 1) * TPB)
+        beat = (t % bar) // step
+        end = min(t0 + length, (t // step + 1) * step)
         strong = beat == 0 or (bpb == 4 and beat == 2)
         if strong:     # 쿵: 근음, 같은 코드 안 두 번째 쿵은 5도
             out.append((t, end - t, [v[0] if n % 2 == 0 else v[0] + 7]))
@@ -152,7 +155,8 @@ def write(segs, an: dict, family: str, level: str, style: str = "auto", style_at
     auto = choose(an, family) if style == "auto" else style
     if density is None:
         density = 2.0 if level == "easy" else (4.0 if bpm < 140 else 2.0)
-    unit = TPB // 2 if (level != "easy" or bpm < 100) else TPB
+    compound = bool(an["grid"].get("compound"))
+    unit = TPB // 2 if (level != "easy" or bpm < 100 or compound) else TPB
     out = []
     for t, length, seg in _chunks(segs, bpb):
         st = (style_at(t) if style_at else None) or auto
@@ -164,9 +168,9 @@ def write(segs, an: dict, family: str, level: str, style: str = "auto", style_at
         if st == "arpeggio":
             out += _arpeggio(t, length, v, bpb, unit, family == "mono")
         elif st == "strum":
-            out += _strum(t, length, v, bpb, density, family)
+            out += _strum(t, length, v, bpb, density, family, compound)
         elif st == "boomchick":
-            out += _boomchick(t, length, v, bpb)
+            out += _boomchick(t, length, v, bpb, compound)
         else:  # block
             out.append((t, length, [v[len(v) // 2]] if family == "mono" else list(v)))
     return out

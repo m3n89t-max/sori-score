@@ -27,6 +27,7 @@ class Grid:
         self.beats = np.asarray(beats, float)
         self.period = float(np.median(np.diff(self.beats)))
         self.origin, self.num_beats = origin, num_beats
+        self.compound = False       # 셋으로 나뉘는 박(6/8, compound.py): 마디는 3박(4분) 그대로, 적는 박자표만 6/8
         self.tempo = int(round(60.0 / self.period))
 
     def ticks(self, t: float) -> int:
@@ -89,6 +90,28 @@ class _downbeat_activation:
     def __exit__(self, *exc):
         self.mod.pick_downbeats = self.orig
         return False
+
+
+def guitar_tab(notes: list, grid: Grid, path: str | Path) -> int:
+    """기타 음표 [[시작 초, 끝 초, 음], ...] 를 이 박자 위의 TAB(.gp5)으로 (Guitab 의 TAB 쓰기를 그대로 씀).
+    돌려주는 값: 앞의 빈 마디를 뺀 TAB 의 첫 틱 (Grid.tab_shift)."""
+    from guitab.gp5 import write_gp5
+    from guitab.tab import notes_to_tokens
+
+    class _G:
+        num_beats, tempo = int(grid.num_beats), int(grid.tempo)
+
+        @staticmethod
+        def ticks(t, _unit):
+            return grid.ticks(t)
+
+    ns = [{"onset": float(a), "offset": float(b), "pitch": int(p)} for a, b, p in notes if 40 <= p <= 84]
+    tokens = notes_to_tokens(ns, _G, "guitar", GRID) if ns else None
+    if tokens is None:
+        raise RuntimeError("No notes were transcribed")
+    write_gp5(tokens, path)
+    measure = grid.num_beats * TPB
+    return min(grid.ticks(n["onset"]) for n in ns) // measure * measure
 
 
 # ---------- parts as (tick, length_ticks, [midi pitches]) events -------------------------------------------
@@ -328,16 +351,24 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
     return part
 
 
-def add_tempo(part, marks) -> None:
+def _mark(bpm: float, compound: bool):
+    """빠르기표. 6/8 은 관례대로 점4분음표 기준(♩=108 → ♩.=72)."""
+    if compound:
+        from music21 import duration as m21duration
+        return m21tempo.MetronomeMark(number=int(round(bpm * 2 / 3)), referent=m21duration.Duration(1.5))
+    return m21tempo.MetronomeMark(number=bpm)
+
+
+def add_tempo(part, marks, compound: bool = False) -> None:
     """빠르기표 [(박, bpm)]. 이미 마디로 나뉜 파트(two_voice_part)는 그 마디 안에 넣는다 — 파트에 바로 넣으면
     MusicXML 로 나가지 않아 피아노 악보에 빠르기가 안 적히고 늘 120 으로 재생됐다."""
     bars = list(part.getElementsByClass(stream.Measure))
     for q, b in marks:
         home = next((m for m in reversed(bars) if m.offset <= q), None)
         if home is None:
-            part.insert(q, m21tempo.MetronomeMark(number=b))
+            part.insert(q, _mark(b, compound))
         else:
-            home.insert(q - home.offset, m21tempo.MetronomeMark(number=b))
+            home.insert(q - home.offset, _mark(b, compound))
 
 
 def two_voice_part(name, inst, upper, lower, clef_obj, ts, end_tick, ks=None, part_cls=stream.PartStaff):
@@ -670,7 +701,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         parts.append(build_part("베이스", instrument.ElectricBass(), bas, clef.Bass8vbClef(), ts, end, ks=ks))
     if drm:
         parts.append(build_part("드럼", instrument.UnpitchedPercussion(), drm, clef.PercussionClef(), ts, end, drums=True))
-    add_tempo(parts[0], R.tempo_marks(an, bpm, off))     # 곡 중간 빠르기 바뀜 (rhythm.fix_sections)
+    add_tempo(parts[0], R.tempo_marks(an, bpm, off), measure.compound)     # 곡 중간 빠르기 바뀜 (rhythm.fix_sections)
     segs = ch.shifted(segs, off)
     for p in parts:
         score.insert(0, p)
@@ -717,7 +748,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
             "tempo_fix": an.get("tempo_fix", 1.0),
             "chord_tone_ratio": {"guitar": ch.chord_tone_ratio(gtr, segs), "bass": ch.chord_tone_ratio(bas, segs)},
             "snapped": {"vocal": moved_v, "bass": moved_b, "guitar_dropped": dropped_g},
-            "vocal_octave_shift": k, "tempo": bpm, "time_signature": f"{bpb}/4",
+            "vocal_octave_shift": k, "tempo": bpm, "time_signature": measure.name,
             "meter_changes": [list(r) for r in measure.runs],
             "key_changes": [[R.bar_number(measure, t), str(k)] for t, k in keys[1:]],
             "measures": R.bar_number(measure, end) - 1,

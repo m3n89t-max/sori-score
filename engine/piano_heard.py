@@ -96,9 +96,11 @@ def _bass_notes(bass: list, left: list) -> list:
     return out
 
 
-def _easy_left(left: list, segs, bpb: int, bpm: float) -> list:
+def _easy_left(left: list, segs, bpb: int, bpm: float, compound: bool = False) -> list:
     """들린 왼손을 성긴 격자(빠를수록 성기게)로 모아 두 음까지. 왼손이 빈 마디는 코드의 근음·5음을 길게."""
     unit = TPB // 2 if bpm < 80 else TPB if bpm < 140 or bpb % 2 else 2 * TPB
+    if compound:                                 # 6/8: 큰 박마다
+        unit = TPB * 3 // 2
     bar = bpb * TPB
     slots: dict[int, set] = {}
     for t, _, ps in left:
@@ -160,7 +162,7 @@ def solo(an: dict, level: str, segs, scale, sung: list | None, fit, written: lis
     if level == "easy":
         bpb, bpm = int(an["grid"]["num_beats"]), float(an["grid"].get("tempo") or 100)
         melody = R.clean_line(melody, "easy")
-        inner, left = [], _easy_left(left, segs, bpb, bpm)
+        inner, left = [], _easy_left(left, segs, bpb, bpm, bool(an["grid"].get("compound")))
     return {"source": name, "melody": melody, "inner": inner, "left": left}
 
 

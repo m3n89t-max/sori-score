@@ -94,6 +94,67 @@ def score_chords(ref: dict, an: dict) -> dict:
     return {"코드": 100 * rq / n, "코드 이름": 100 * full / n, "_틀림": wrong}
 
 
+def _secs(an: dict):
+    """틱 → 원음 초."""
+    b, o, T = np.asarray(an["grid"]["beats"], float), an["grid"]["origin"], an["tpb"]
+    per, n = float(np.median(np.diff(b))), len(b) - 1
+
+    def f(t):
+        x = t / T + o
+        return float(b[0] + x * per) if x < 0 else float(b[-1] + (x - n) * per) if x > n else float(np.interp(x, np.arange(n + 1), b))
+    return f
+
+
+def score_timed(ref: dict, an: dict) -> dict:
+    """빠르기가 일정한 반주 음원: 정답 박 시각(t0 + i*beat)에 들리는 코드와 비교한다. 순서가 아니라 시각으로 보므로 되풀이되는
+    진행에서 점수가 부풀지 않는다. 소리 없는 앞뒤(N.C.)는 뺀다. 마디선: 우리 마디 시작이 정답 마디의 1·3박에서 1/4박 안인 비율."""
+    f = _secs(an)
+    segs = [(f(c[0]), f(c[0] + c[1]), c) for c in an["chords"]]
+    ok = full = n = 0
+    wrong = []
+    for i, (name, pos) in enumerate(ref["beats"]):
+        t = ref["t0"] + (i + 0.5) * ref["beat"]
+        c = next((c for a, b, c in segs if a <= t < b), None)
+        if c is None or c[2] < 0:
+            continue
+        n += 1
+        root, fam, ext = parse_chord(name)
+        hit = c[2] == root and c[3] == fam
+        said = c[4] if len(c) > 4 else ""
+        ok += hit
+        full += hit and (parse_chord(said)[2] if said else "") == ext
+        if not hit:
+            wrong.append(f"{pos}:{name}→{said or PCS[c[2]] + ('m' if c[3] == 'min' else '')}")
+    end = ref["t0"] + len(ref["beats"]) * ref["beat"]
+    bar = an["grid"]["num_beats"] * an["tpb"]
+    starts = [f(k * bar) for k in range(int(max(c[0] + c[1] for c in an["chords"]) // bar))]
+    at = [((t - ref["t0"]) / ref["beat"]) for t in starts if ref["t0"] - 0.1 <= t < end]
+    line = sum(abs((x + 1) % 2 - 1) <= 0.25 for x in at) / max(1, len(at))
+    return {"코드": 100 * ok / max(1, n), "코드 이름": 100 * full / max(1, n), "마디선": 100 * line, "_틀림": wrong}
+
+
+def score_tab(ref: list, an: dict, tol: float = 0.1) -> dict:
+    """영상 TAB 정답 마디 [[시작 초, 끝 초, [[초, 음], ...]], ...] 대 원곡 충실 기타. 마디마다 시각을 한 번(±0.6초) 맞춘다."""
+    f = _secs(an)
+    got = sorted((f(t), p) for t, _, ps in an["guitar"]["faithful"] for p in ps)
+    hit = want = said = 0
+    for s, e, notes in ref:
+        near = [g for g in got if s - 1.2 <= g[0] <= e + 1.2]
+        best = (0, 0.0)
+        for d in sorted(np.arange(-0.6, 0.601, 0.05), key=abs):
+            used: set = set()
+            for t, p in notes:
+                c = [(abs(t + d - u), k) for k, (u, q) in enumerate(near) if q == p and k not in used and abs(t + d - u) <= tol]
+                if c:
+                    used.add(min(c)[1])
+            if len(used) > best[0]:
+                best = (len(used), float(d))
+        hit, want = hit + best[0], want + len(notes)
+        said += sum(s + best[1] - 0.05 <= u < e + best[1] - 0.05 for u, _ in got)
+    P, R = hit / max(1, said), hit / max(1, want)
+    return {"기타": 100 * 2 * P * R / max(P + R, 1e-9)}
+
+
 def rechord(an: dict, stems: Path) -> dict:
     """지금 chords.py 로 코드만 다시 뽑는다 (analysis.build 와 같은 호출)."""
     import chords as ch
@@ -351,11 +412,15 @@ def main() -> None:
         if a.full:
             full_run(song)
         an = json.loads((song / "analysis.json").read_text(encoding="utf-8"))
-        if meta.get("chords") and (song / "stems").exists() and not a.full:
+        if (meta.get("chords") or meta.get("timed")) and (song / "stems").exists() and not a.full:
             an = rechord(an, song / "stems")
         res: dict = {}
         if meta.get("chords"):
             res.update(score_chords(meta["chords"], an))
+        if meta.get("timed"):
+            res.update(score_timed(meta["timed"], an))
+        if meta.get("tab"):
+            res.update(score_tab(meta["tab"], an))
         if meta.get("melody"):
             res.update(score_melody(meta["melody"], an))
         if meta.get("piano"):

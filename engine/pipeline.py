@@ -41,6 +41,9 @@ PRESENT_FRACTION = 0.25
 PRESENT_BY_STEM = {"bass": 0.40}
 # 또는 평균 비율이 이만큼이면 (일부 구간에서만 크게 나는 악기: 탭 녹음 곡의 기타 share 0.17·active 0.23, 2026-12-15)
 PRESENT_SHARE = 0.12
+# 반주 음원은 드럼·베이스가 워낙 커서 멜로디 악기가 위 기준에 못 미친다('파이프라인' 리드 기타 share 0.10·active 0.18,
+# 베이스·드럼만 적힘). 베이스·드럼만 나온 곡은 음 있는 악기 중 가장 큰 것이 이만큼이면 넣는다.
+LEAD_FLOOR = 0.04
 PARTS = {"duet": 2, "trio": 3, "quartet": 4}
 
 STAGES = ("uploaded", "extracting", "separating", "transcribing", "arranging", "rendering", "done")
@@ -140,6 +143,10 @@ def detect_sources(levels: dict[str, dict]) -> list[str]:
     found = [n for n in STEMS if heard(levels, n)]
     if not found:
         found = [max((n for n in STEMS if n in levels), key=lambda n: levels[n]["share"])]
+    if set(found) <= {"bass", "drums"}:
+        top = max((n for n in ("guitar", "piano", "vocals") if n in levels), key=lambda n: levels[n]["share"], default=None)
+        if top and levels[top]["share"] >= LEAD_FLOOR and levels[top]["share"] >= levels.get("other", {}).get("share", 0):
+            found.append(top)
     return sorted(found)
 
 
@@ -156,14 +163,25 @@ def transcribe_guitar(guitar_wav: Path, out_dir: Path, device: str) -> Path:
 
 
 def transcribe_guitar_gaps(guitar_wav: Path, out_mid: Path, device: str) -> Path | None:
-    """Second guitar model (hf_midi_transcription, called GAPS in the PRD). Used for consensus in stage 2;
-    for now it only runs when available and never blocks the pipeline."""
+    """기타 전용 모델 (hf_midi_transcription, PRD 의 "GAPS") -> MIDI. 못 쓰면 None."""
     try:
         _sh(["midi_transcription", str(guitar_wav), str(out_mid), "--instrument", "guitar", "--device", device])
         return out_mid
     except Exception as e:  # noqa: BLE001 — optional stage
         print(f"[pipeline] GAPS skipped: {e}", file=sys.stderr)
         return None
+
+
+def guitar_notes(guitar_wav: Path, out_dir: Path, device: str) -> list | None:
+    """기타 음표 [[시작 초, 끝 초, 음], ...]. 영상 TAB 정답 5곡 모두에서 Guitab 보다 나았다 (2026-12-19, 정답 시각을 믿을 수
+    있는 마디의 음표 F1 평균 69.6 -> 74.3, '아드린느' 89.0 -> 94.8). 못 쓰거나 아무것도 못 들으면 None → Guitab."""
+    mid = transcribe_guitar_gaps(guitar_wav, out_dir / "gaps.mid", device)
+    if not mid or not Path(mid).exists():
+        return None
+    import pretty_midi
+    pm = pretty_midi.PrettyMIDI(str(mid))
+    notes = sorted([float(n.start), float(n.end), int(n.pitch)] for i in pm.instruments for n in i.notes if 40 <= n.pitch <= 84)
+    return notes or None
 
 
 def correct_fingering(gp5: Path, out_gp5: Path, level: str) -> dict:
@@ -333,13 +351,13 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
                 notes, multi_by = multi_model(wav), "yourmt3-lead"
             except Exception as e:  # noqa: BLE001 — 안 되면 other 스템을 Basic Pitch 로
                 print(f"[pipeline] multi-instrument model skipped (lead): {e!r}", file=sys.stderr)
-    raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device) if "guitar" in srcs else None
-    # (GAPS 두 번째 기타 모델은 결과를 쓰는 곳이 없어 뺐다 — 변환 시간 단축. 비교용은 compare_models.py)
+    gtr_notes = guitar_notes(stems / "guitar.wav", tab, device) if "guitar" in srcs else None
+    raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device) if "guitar" in srcs and not gtr_notes else None
     lead_notes = notes if multi_by == "yourmt3-lead" else None
     piano_notes = notes if multi_by == "yourmt3-piano" else None
     an = A.build(stems, raw_gp5, tab, srcs, mix=wav, device=device,
                  multi_notes=None if (lead_notes or piano_notes) else notes, lead_notes=lead_notes,
-                 piano_notes=piano_notes, words=words)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
+                 piano_notes=piano_notes, words=words, guitar_notes=gtr_notes)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
     if chord_sheet:                              # 코드 악보를 같이 올렸으면 그 코드로 (소리와 순서 맞춤)
         A.apply_sheet(an, chord_sheet)
     elif os.environ.get("ANTHROPIC_API_KEY"):    # 소리로 애매한 코드만 Claude 가 화성 흐름으로 고른다 (review.py)

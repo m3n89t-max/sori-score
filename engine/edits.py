@@ -254,6 +254,8 @@ def write_parts(path, parts: dict[str, list], segs, key, measure: int, tempo_bpm
         "chords": [[s.tick, s.length, s.label(key.flats)] for s in segs if s.root >= 0 and s.tick >= 0],
         "key": str(key) if not isinstance(key, str) else key,
     }
+    if getattr(measure, "compound", False):
+        data["meter"] = measure.name     # 6/8 (마디 틱만 보면 3/4 로 읽힌다)
     runs = getattr(measure, "runs", None)
     if runs:                     # 곡 중간 박자표 바뀜: 마디 시작 틱 목록 (화면 score-text.ts 가 마디 번호를 맞춤)
         last = max([t + l for ev in parts.values() for t, l, _ in ev] or [0])

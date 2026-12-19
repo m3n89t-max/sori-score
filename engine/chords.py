@@ -229,11 +229,50 @@ def _viterbi(prob: np.ndarray, ticks: list[int], tpb: int, beats_per_bar: int, s
     return path
 
 
+IN_KEY = 0.08             # 조 안의 코드에 주는 덤
+MINOR_V = 0.08            # 단조의 딸림화음은 장3화음(E단조의 B7): 이만큼 덤, 단3화음(Bm)은 조 안 덤을 안 준다
+KEY_TONIC_W, KEY_CADENCE_W, KEY_LAST_W = 0.5, 0.5, 0.1   # 조 다시 보기: 으뜸화음 길이·딸림→으뜸 비율·마지막 코드
+KEY_NEAR = 0.25           # 크로마 상관이 가장 좋은 조보다 이만큼 안쪽인 조만 후보
+
+
 def _decode(cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, tpb: int, stay: float = 0.85,
             beats_per_bar: int = 4) -> tuple[list[Segment], Key]:
     """Per-beat chroma (12, n) + loudness -> chord segments (template match + Viterbi). Shared by the audio path
-    (extract) and the sheet path (from_notes)."""
-    key = detect_key(cb)
+    (extract) and the sheet path (from_notes). 음 분포로 조를 잡아 한 번 뽑고, 그 진행으로 조를 다시 보아 다르면 한 번 더."""
+    first = detect_key(cb)
+    segs = _decode_in(first, cb, energy, bass_pc, tick_of, tpb, stay, beats_per_bar)
+    key = key_from_chords(segs, cb, first)
+    if key != first:
+        segs = _decode_in(key, cb, energy, bass_pc, tick_of, tpb, stay, beats_per_bar)
+    return segs, key
+
+
+def key_from_chords(segs: list[Segment], cb: np.ndarray, first: Key) -> Key:
+    """코드 진행으로 조를 다시 본다. 음 분포만 보면 나란한조·딸림조와 헷갈린다('바람바람바람' 라단조 → 가단조)."""
+    real = [s for s in segs if s.root >= 0]
+    if len(real) < 8:
+        return first
+    prof = cb.sum(axis=1)
+    total = sum(s.length for s in real)
+    corr = {(t, m): np.corrcoef(prof, np.roll(kk, t))[0, 1]
+            for t in range(12) for m, kk in (("major", KK_MAJOR), ("minor", KK_MINOR))}
+    top = max(corr.values())
+    best, out = -np.inf, first
+    for (t, m), c in corr.items():
+        if c < top - KEY_NEAR:
+            continue
+        q = "min" if m == "minor" else "maj"
+        home = sum(s.length for s in real if s.root == t and s.quality == q) / total
+        into = [a for a, b in zip(real, real[1:]) if b.root == t and b.quality == q]
+        cad = sum(a.root == (t + 7) % 12 and a.quality == "maj" for a in into) / max(1, len(real) - 1)
+        v = c + KEY_TONIC_W * home + KEY_CADENCE_W * cad + KEY_LAST_W * (real[-1].root == t and real[-1].quality == q)
+        if v > best:
+            best, out = v, Key(t, m)
+    return out
+
+
+def _decode_in(key: Key, cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, tpb: int, stay: float,
+               beats_per_bar) -> list[Segment]:
     T, labels = _templates()
     norm = cb / (np.linalg.norm(cb, axis=0, keepdims=True) + 1e-9)
     score = T @ norm                                                     # (24, n)
@@ -242,8 +281,10 @@ def _decode(cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, tpb: int, stay
         tones = [(root + s) % 12 for s in QUALITY_STEPS[quality]]
         if bass_pc is not None:
             score[i] += 0.25 * bass_pc[root]   # (3음·5음 베이스에 점수를 주면 C 베이스가 F 로 읽힘 — 자리바꿈은 이름에서만)
-        if set(tones) <= key.scale:
-            score[i] += 0.08
+        if key.mode == "minor" and root == (key.tonic + 7) % 12 and MINOR_V:
+            score[i] += MINOR_V if quality == "maj" else 0.0
+        elif set(tones) <= key.scale:
+            score[i] += IN_KEY
         fifth = tones[2]  # 5음이 조 밖이면 실제로 들려야 한다 ('비밀' E단조 B/D# 를 D#m 으로 — A# 이 안 들리는데 베이스 D# 만으로)
         if root not in key.scale and fifth not in key.scale:   # 근음·5음 모두 조 밖일 때만 (부딸림화음 E7·A7, Bm7-5 는 그대로)
             score[i] -= OUT_OF_KEY * np.clip(1 - rel[fifth] / OUT_HEARD, 0, 1)
@@ -279,8 +320,7 @@ def _decode(cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, tpb: int, stay
         m = score[:, bs].mean(axis=1)
         top = np.argsort(-m)[:3]
         seg.alts = [[int(labels[i][0]), labels[i][1], round(float(m[i]), 4)] for i in top]
-    segs = [s for s in segs if s.length > 0]
-    return segs, key
+    return [s for s in segs if s.length > 0]
 
 
 OUT_OF_KEY = 0.5                    # 근음·5음이 조 밖인 코드(D#m·C#m in E단조)의 5음이 안 들릴 때 깎는 값
@@ -318,6 +358,7 @@ def extended_name(seg: Segment, c: np.ndarray, key: Key, nxt: Segment | None = N
     if seg.quality == "maj":
         b7, m7 = at(10), at(11)
         resolves = (r == (key.tonic + 7) % 12 and nxt is not None and nxt.root == key.tonic)
+        resolves = resolves or (key.mode == "minor" and r == (key.tonic + 7) % 12)   # 단조의 딸림화음은 어디로 가든 V7 로 적는다
         if resolves or (b7 >= EXT_7 * triad and b7 > m7):
             return root + "7"
         # 장7음이 조 밖이면(D장조의 Amaj7 = G#) 두 배로 크게 들릴 때만: 지나가는 꾸밈음·옆 코드 울림이 대부분

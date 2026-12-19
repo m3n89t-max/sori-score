@@ -37,7 +37,11 @@
   - 곡 중간 빠르기 바뀜: 박자 추적은 곡 내내 한 빠르기로 잡기 쉽다(보헤미안 랩소디 록 부분이 ♩=77). `rhythm.fix_sections`(build 에서 fix_tempo 다음)가 16분 자리 시작이 8마디 넘게 40% 이상이고 나머지 곡은 30% 미만인 구간만 두 배로 적고(박 사이에 박, 겹친 박자표 바뀜은 없앰) grid `tempos` [[tick, bpm]] → 세 편곡기가 `R.tempo_marks` 로 빠르기표. Songscription 대비 록 부분 마디 1:1 24→66%, 음 일치 67→70%
   - 곡 중간 조 바뀜: `chords.key_sections`(마디마다 앞뒤 2마디 음이 12 조표 음계에 드는 비율 + 으뜸화음 덤 + 곡의 조 덤 → 비터비). 8마디 넘게 0.12 넘게 낫거나, 4마디 넘게 0.2 넘게 나은 구간만. 세 편곡기가 조표를 넣고(`build_part` ks 에 [(틱, 조)]) `respell`·`add_symbols` 가 그 자리 조로 음·코드 이름 철자(`spell_name`: G#maj7→Abmaj7). 악보에서 옮긴 곡은 안 함. summary `key_changes`
   - 곡 중간 박자표 바뀜: `score.make_grid` 가 Beat This! 의 박마다 '마디 첫 박' 확률을 꺼내(guitab 은 곡 전체에 박자 하나) `rhythm.detect_meters` → grid `meters` [[시작 박, 박 수, 마디 수]]. 4/4 속 3/4 처럼 원래 마디선 자리로 돌아오는 구간만(METER_GAIN). 편곡기는 `measure = R.bars(an, off)`(int 로 쓰이는 `Bars`: `time_signatures()`·`start(n)`·`number(t)`·`beat_in_bar`), 편집 마디 번호는 `R.bar_start`/`R.bar_number`, parts.json `bars`(화면 score-text.ts)
-  - `bench.py` 정답 묶음 자동 채점: `sample/bench/<곡>/`(meta.json 정답 = 영상 악보에서 옮긴 코드·멜로디·피아노 음·박 위치, audio, stems, analysis.json — 커밋 금지). `python engine/bench.py`(빠른, ~30초: 지금 chords.py 로 코드 다시 뽑기 + 편곡 오류 검사) / `--full`(Modal 에서 처음부터 채보) / `--song` / `-v`(틀린 코드). 결과는 `sample/bench/history.jsonl`, 지난번보다 2점 넘게 떨어지면 ▼·경고·종료 코드 1. **엔진을 고친 뒤 배포 전에 돌릴 것.** 새 곡 추가: 폴더 + meta.json
+  - 기타 채보는 GAPS (2026-12-19): `pipeline.guitar_notes` → `score.guitar_tab`(Guitab 의 TAB 쓰기만 씀). 영상 TAB 정답 5곡 모두 Guitab 보다 나음(평균 69.3→72.4%). 못 쓰면 예전처럼 Guitab
+  - `compound.py` 셋으로 나뉘는 박: 추적기가 슬로우락(♩.=72)을 ♩=108 3/4 로 잡으면 드럼·베이스가 1.5박마다 치는지 재서 큰 박을 새로 따라가 6/8 로. 마디 틱은 2880(3박) 그대로, grid `compound`, `R.Bars.name`="6/8", 빠르기표는 ♩.(`score._mark`), 반주는 아르페지오
+  - `steady.py` 박 추적이 중간에 미끄러진 곡(드럼 있고 빠르기 고름, 박 간격이 15% 넘게 튄 곳이 있을 때만): 드럼·베이스 시작을 고른 간격으로 새로 따라가고 첫 박은 화음 바뀜 + 옛 마디선 다수결. 쿵짝이 이어지는 가짜 3/4 구간도 뺌. '파이프라인' 마디선이 정답 첫 박에 50/86→86/86
+  - 코드·조: 코드 진행으로 조를 다시 봄(`chords.key_from_chords`), 단조의 딸림화음은 장3화음·V7 우대. 반주 음원에서 베이스·드럼만 감지되면 가장 큰 음 있는 악기를 넣음(`pipeline.LEAD_FLOOR`)
+  - `bench.py` 정답 묶음 자동 채점: `sample/bench/<곡>/`(meta.json 정답 = 영상 악보에서 옮긴 코드·멜로디·피아노 음·박 위치, audio, stems, analysis.json — 커밋 금지). `python engine/bench.py`(빠른, 12곡 ~5분: 지금 chords.py 로 코드 다시 뽑기 + 편곡 오류 검사) / `--full`(Modal 에서 처음부터 채보) / `--song` / `-v`(틀린 코드). 결과는 `sample/bench/history.jsonl`, 지난번보다 2점 넘게 떨어지면 ▼·경고·종료 코드 1. **엔진을 고친 뒤 배포 전에 돌릴 것.** 새 곡 추가: 폴더 + meta.json. 정답 종류: `timed`(빠르기 일정한 반주 음원, 박 시각 t0+i*beat 로 코드·마디선을 엄격히 채점 — t0·beat 는 원음 화음 성분에 맞춰 구할 것, 우리 박에 맞추면 틀림), `tab`(영상 TAB 음)
   - `playability.py` 연주 난이도 점검, `compare_models.py` 채보 모델 비교, `run_yourmt3.py`
   - `pipeline.py` 한 곡 처리 전체(ffmpeg→Demucs→Guitab→운지→악보→PDF; `--sources guitar`면 분리 생략), `modal_app.py` Modal 배포 정의
   - 악기 자동 감지: sources 를 비우면 Demucs 뒤 `stem_levels`(0.5초 칸별 에너지 비율) → `detect_sources`(ACTIVE_SHARE·PRESENT_FRACTION)로 들리는 악기(보컬·기타·베이스·드럼·피아노)만 채보. 기타가 없으면 Guitab 을 건너뛰고 박자는 원음 전체에서(`make_grid(..., guitar=False)`). 피아노는 Basic Pitch 다성(`score.poly_events`) → 총보 큰보표, 편집 역할 이름 `piano`. 결과 summary 의 `stem_levels` 로 판정 근거 확인
@@ -55,8 +59,8 @@
 
 ## 엔진 파이프라인
 
-ffmpeg(동영상→소리) → Demucs htdemucs_6s(악기 분리) → Guitab(기타 → .gp5) + GAPS(기타, 합의용)
-→ Basic Pitch(보컬·베이스·피아노) → Whisper(가사) → Beat This!(박자, Guitab 내부) → fingering.py → chords.py(코드 추출·정리) → rhythm.py(박자 정리) → score.py / ensemble.py
+ffmpeg(동영상→소리) → Demucs htdemucs_6s(악기 분리) → GAPS(기타 음표, 안 되면 Guitab) → 박자 위에 TAB(.gp5)
+→ Basic Pitch(보컬·베이스·피아노) → Whisper(가사) → Beat This!(박자, Guitab 내부) → compound.py·steady.py(박자 바로잡기) → fingering.py → chords.py(코드 추출·정리) → rhythm.py(박자 정리) → score.py / ensemble.py
 → MuseScore 3 CLI(`mscore3 -o out.pdf in.musicxml`, 화면 없는 서버는 `QT_QPA_PLATFORM=offscreen`)
 
 수동 실행 예:

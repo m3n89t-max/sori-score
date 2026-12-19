@@ -26,6 +26,7 @@ class GridInfo:
         self.origin = d["origin"]
         self.num_beats = d["num_beats"]
         self.tab_shift = d.get("tab_shift", 0)
+        self.compound = bool(d.get("compound"))
         self.tempo = d["tempo"]
         self.meters = d.get("meters") or []
 
@@ -35,10 +36,12 @@ SOURCES = ("vocals", "guitar", "bass", "drums", "piano")   # what a song can con
 
 def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, sources=None,
           mix: str | Path | None = None, device: str = "cpu", multi_notes: list | None = None,
-          lead_notes: list | None = None, piano_notes: list | None = None, words: list | None = None) -> dict:
+          lead_notes: list | None = None, piano_notes: list | None = None, words: list | None = None,
+          guitar_notes: list | None = None) -> dict:
     """sources: the parts the song has (subset of SOURCES). A stem that is not wanted, or whose file is missing
     (guitar solo: no separation), is simply empty. raw_gp5 None = no guitar: the beat grid then comes from the
     whole mix (mix). Vocals also get their lyrics (lyrics.py, Whisper) as "lyrics": [[tick, syllable], ...].
+    guitar_notes: [[시작 초, 끝 초, 음], ...] 기타 전용 모델(GAPS)이 들은 음 — 있으면 raw_gp5 대신 박자 위에 TAB 을 새로 만든다.
     words: what Whisper already heard in the vocals stem (pipeline's sung check), so it does not run twice."""
     import chords as ch
     import fingering
@@ -50,8 +53,8 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
     want = {s for s in (sources or SOURCES) if s in SOURCES}
     lead_stem = "lead" in (sources or ())   # 반주 음원(MR)의 멜로디 악기: other 스템을 멜로디로 (multi.lead_in_other)
     if multi_notes is not None:      # 합주곡(3-8): 원음 전체를 다악기 모델로 채보한 음표 → 멜로디 + 합주(piano 자리)
-        want, raw_gp5 = set(), None
-    if raw_gp5:
+        want, raw_gp5, guitar_notes = set(), None, None
+    if raw_gp5 or guitar_notes:
         want.add("guitar")
     else:
         want.discard("guitar")
@@ -60,16 +63,32 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         f = stems / f"{name}.wav"
         return f if name in want and f.exists() else None
 
-    if raw_gp5:
+    if raw_gp5 or guitar_notes:
         grid = make_grid(str(stems / "guitar.wav"), stems / "beat_grid.json", device)
     else:
         grid = make_grid(str(mix or stems / "input.wav"), stems / "beat_grid.json", device, guitar=False)
+    tracked = grid
+    try:                             # 슬로우락: ♩=108 의 3/4 로 잡힌 것을 마디선을 옮겨 6/8 로
+        import compound
+        import steady
+        heard = compound._sources(stems)
+        grid = compound.fix(grid, stems, heard)
+        grid = steady.fix(grid, heard, stems)      # 추적이 중간에 한 박 놓쳐 마디선이 밀린 곡
+    except Exception as e:  # noqa: BLE001 — 실패하면 추적한 박 그대로
+        import sys
+        print(f"[analysis] beat grid check skipped: {e!r}", file=sys.stderr)
+    if guitar_notes:
+        from score import guitar_tab
+        raw_gp5 = tab_dir / "guitar.gp5"
+        grid.tab_shift = guitar_tab(guitar_notes, grid, raw_gp5)
 
     guitar, fing = {"easy": [], "faithful": []}, {"easy": {}, "faithful": {}}
     for level in ("easy", "faithful") if raw_gp5 else ():
         fixed = tab_dir / f"guitar_{level}.gp5"
         fing[level] = fingering.correct(str(raw_gp5), str(fixed), level)
-        guitar[level] = guitar_events(str(fixed), grid.tab_shift)
+        guitar[level] = guitar_events(str(fixed), grid.tab_shift if guitar_notes else tracked.tab_shift)
+        if grid is not tracked and not guitar_notes:      # Guitab 이 바로잡기 전 박자로 쓴 TAB
+            guitar[level] = compound.move(guitar[level], tracked, grid)
 
     melody, quiet, moved, dropped = [], 0, 0, 0
     if stem("vocals"):
@@ -116,7 +135,8 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         "lead": lead,                 # 합주곡: 멜로디를 맡은 악기 무리 (multi.FAMILIES), MR 멜로디 악기: "melody"
         "grid": {"beats": [float(b) for b in grid.beats], "origin": int(grid.origin), "num_beats": int(grid.num_beats),
                  "tab_shift": int(grid.tab_shift), "tempo": int(grid.tempo),
-                 "meters": [list(map(int, m)) for m in getattr(grid, "meters", [])]},
+                 "meters": [list(map(int, m)) for m in getattr(grid, "meters", [])],
+                 **({"compound": True} if grid.compound else {})},
         "melody": melody,
         "vocal_stats": {"noise_removed": quiet + dropped, "octave_slips_fixed": moved},
         "guitar": guitar,

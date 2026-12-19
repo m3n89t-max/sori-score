@@ -447,7 +447,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
             clef_cls = clef.BassClef if sum(pitches) / len(pitches) < 60 else clef.TrebleClef
         m21parts.append(build_part(label, inst.make(), ev, clef_cls(), ts, end))
 
-    add_tempo(m21parts[0], R.tempo_marks(an, bpm, off))     # 곡 중간 빠르기 바뀜 (rhythm.fix_sections)
+    add_tempo(m21parts[0], R.tempo_marks(an, bpm, off), bool(an["grid"].get("compound")))     # 곡 중간 빠르기 바뀜 (rhythm.fix_sections)
     if piano_roles:                              # 줄마다 긴 이름이 자리를 차지하지 않게: 둘째 줄부터는 Pno.
         for mp in m21parts:
             for i in mp.getElementsByClass(m21i.Piano):
@@ -507,7 +507,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     E.write_parts(parts_path, roles, segs, key, measure, bpm)
     return {"arrangement": "custom", "parts": parts, "tab_gp5": str(tab_path) if tab_path else None, "description": describe(parts), "key": str(key),
             "parts_json": str(parts_path), "edits": E.describe(edits),
-            "tempo": bpm, "time_signature": f"{bpb}/4", "measures": R.bar_number(measure, end) - 1, "chord_symbols": n_symbols,
+            "tempo": bpm, "time_signature": R.bars(an).name, "measures": R.bar_number(measure, end) - 1, "chord_symbols": n_symbols,
             "chords": ch.to_json(segs, key, TPB), "as_heard": heard,
             "notes": {f"{ROLE_KO[p['role']]} {CATALOG[p['instrument']].ko}": sum(len(e[2]) for e in ev)
                       for p, ev in content}}

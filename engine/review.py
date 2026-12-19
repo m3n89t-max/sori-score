@@ -70,7 +70,7 @@ def _context(an: dict, items: list[int]) -> str:
         opts = ", ".join(f"{_name(r, q)}({s:.2f})" for r, q, s in a)
         asks.append(f"#{i} 마디 {t // bar + 1} {(t % bar) // tpb + 1}박부터 {int(c[1]) // tpb}박: "
                     f"지금 {_name(int(c[2]), c[3])}, 후보 {opts}")
-    return (f"조: {key}, {an['grid']['num_beats']}/4박자\n\n[곡 흐름 (애매한 곳 앞뒤)]\n" + "\n".join(lines)
+    return (f"조: {key}, {'6/8' if an['grid'].get('compound') else str(an['grid']['num_beats']) + '/4'}박자\n\n[곡 흐름 (애매한 곳 앞뒤)]\n" + "\n".join(lines)
             + "\n\n[고를 곳] 괄호 안은 소리가 그 코드와 닮은 정도(클수록 소리 근거가 큼)\n" + "\n".join(asks))
 
 

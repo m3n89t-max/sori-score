@@ -11,11 +11,11 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from music21 import clef, instrument, key, layout, metadata, note, stream, tempo as m21tempo
+from music21 import clef, instrument, key, layout, metadata, note, stream
 
 import fingering
 import melody as mel
-from score import GRID, TPB, build_part, drop_empty_voices
+from score import GRID, TPB, _mark, build_part, drop_empty_voices
 
 STD = [64, 59, 55, 50, 45, 40]           # standard tuning, string 1 first
 RANGE = {"easy": (40, 79), "faithful": (40, 83)}   # E2 .. G5 (fret 15) / B5 (fret 19)
@@ -170,7 +170,7 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
         roles_named = [("melody", 1), ("accomp", 2)] + ([("bass", 3)] if parts == 3 else [])
     m21parts = [build_part(f"{name} {r}", inst_cls(), ev, clef_cls(), ts, end, ks=ks) for r, ev in staves]
     for q, b in R.tempo_marks(an, bpm, off):     # 곡 중간 빠르기 바뀜 (rhythm.fix_sections)
-        m21parts[0].insert(q, m21tempo.MetronomeMark(number=b))
+        m21parts[0].insert(q, _mark(b, R.bars(an).compound))
     segs = ch.shifted(segs, off)
 
     md = metadata.Metadata(title=title)
@@ -200,7 +200,7 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     return {"key": str(ckey), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
             "snapped": {"melody": moved_v, "guitar_dropped": dropped_g}, "parts_json": str(parts_path),
             "edits": E.describe(edits), "as_heard": heard,
-            "tempo": bpm, "time_signature": f"{grid.num_beats}/4", "melody_octave_shift": k,
+            "tempo": bpm, "time_signature": R.bars(an).name, "melody_octave_shift": k,
             "vocal_noise_removed": quiet + dropped, "octave_slips_fixed": moved, "melody_notes": len(line),
             "harmony_notes": len(harmony), "accomp_events": len(accomp), "bass_notes": len(bass),
             "measures": R.bar_number(measure, end) - 1}

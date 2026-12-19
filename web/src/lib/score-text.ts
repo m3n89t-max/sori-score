@@ -8,6 +8,7 @@ export type PartsJson = {
   /** 곡 중간 박자표가 바뀌면 마디 시작 틱 목록 (없으면 모든 마디가 measure 길이) */
   bars?: number[];
   tempo: number;
+  meter?: string; // "6/8": 셋으로 나뉘는 박 (마디 틱만 보면 3/4)
   parts: Record<string, [number, number, number[]][]>;
   chords: [number, number, string][];
   key: string;
@@ -88,6 +89,6 @@ export function describeBars(data: PartsJson, part: string, bar: number, barEnd:
       lines.push(`${b}마디${meterTxt}${chordTxt}: ${notes.join(", ")}`);
     }
   }
-  lines.push(`(${beats}/4 박자, ♩=${data.tempo}, ${data.key}. 번호 n: 은 그 마디 안 n번째 음 = set_pitch/delete_note 의 index)`);
+  lines.push(`(${data.meter ? `${data.meter} 박자(박 번호는 4분음표 기준, 큰 박은 박1·박2.5)` : `${beats}/4 박자`}, ♩=${data.tempo}, ${data.key}. 번호 n: 은 그 마디 안 n번째 음 = set_pitch/delete_note 의 index)`);
   return lines.join("\n");
 }
