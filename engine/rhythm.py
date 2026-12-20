@@ -363,7 +363,8 @@ def clean_drums(ev: list[Event], level: str) -> list[Event]:
     by: dict[int, set[int]] = {}
     for t, _, ps in ev:
         by.setdefault(max(0, _snap(int(t), unit)), set()).update(ps)
-    return [(t, unit, sorted(ps)) for t, ps in sorted(by.items())]
+    ticks = sorted(by)                # 길이는 다음 타까지, 박은 넘지 않게 — 타악기는 울림이 없어 쉼표로 쪼개면 읽기만 어렵다
+    return [(t, max(unit, min(b, (t // TPB + 1) * TPB) - t), sorted(by[t])) for t, b in zip(ticks, ticks[1:] + [10 ** 12])]
 
 
 def top_line(gtr: list[Event], level: str) -> list[Event]:

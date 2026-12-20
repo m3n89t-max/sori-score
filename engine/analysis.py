@@ -37,11 +37,13 @@ SOURCES = ("vocals", "guitar", "bass", "drums", "piano")   # what a song can con
 def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, sources=None,
           mix: str | Path | None = None, device: str = "cpu", multi_notes: list | None = None,
           lead_notes: list | None = None, piano_notes: list | None = None, words: list | None = None,
-          guitar_notes: list | None = None) -> dict:
+          guitar_notes: list | None = None, heard_parts: dict | None = None) -> dict:
     """sources: the parts the song has (subset of SOURCES). A stem that is not wanted, or whose file is missing
     (guitar solo: no separation), is simply empty. raw_gp5 None = no guitar: the beat grid then comes from the
     whole mix (mix). Vocals also get their lyrics (lyrics.py, Whisper) as "lyrics": [[tick, syllable], ...].
     guitar_notes: [[시작 초, 끝 초, 음], ...] 기타 전용 모델(GAPS)이 들은 음 — 있으면 raw_gp5 대신 박자 위에 TAB 을 새로 만든다.
+    heard_parts: 다악기 모델이 들은 파트별 음표 (multi.parts: 초 단위 [시작, 끝, 음, program]) — 있는 파트는 스템 채보 대신 이 음을
+    쓴다. 박자·마디선·코드·조·정리·채우기는 모두 우리 것 (관리자 시험 엔진, 노래하는 곡의 신스 반주).
     words: what Whisper already heard in the vocals stem (pipeline's sung check), so it does not run twice."""
     import chords as ch
     import fingering
@@ -51,7 +53,10 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
 
     stems, tab_dir = Path(stems), Path(tab_dir)
     want = {s for s in (sources or SOURCES) if s in SOURCES}
+    heard_parts = heard_parts or {}
     lead_stem = "lead" in (sources or ())   # 반주 음원(MR)의 멜로디 악기: other 스템을 멜로디로 (multi.lead_in_other)
+    if "guitar" in heard_parts:
+        guitar_notes = [n[:3] for n in heard_parts["guitar"]]
     if multi_notes is not None:      # 합주곡(3-8): 원음 전체를 다악기 모델로 채보한 음표 → 멜로디 + 합주(piano 자리)
         want, raw_gp5, guitar_notes = set(), None, None
     if raw_gp5 or guitar_notes:
@@ -63,7 +68,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         f = stems / f"{name}.wav"
         return f if name in want and f.exists() else None
 
-    if raw_gp5 or guitar_notes:
+    if (raw_gp5 or guitar_notes) and "guitar" not in heard_parts:
         grid = make_grid(str(stems / "guitar.wav"), stems / "beat_grid.json", device)
     else:
         grid = make_grid(str(mix or stems / "input.wav"), stems / "beat_grid.json", device, guitar=False)
@@ -91,18 +96,35 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
             guitar[level] = compound.move(guitar[level], tracked, grid)
 
     melody, quiet, moved, dropped = [], 0, 0, 0
-    if stem("vocals"):
+    if "melody" in heard_parts:
+        import multi
+        melody = multi.line_events(heard_parts["melody"], grid)
+    elif stem("vocals"):
         raw, quiet = mel.vocal_notes(str(stem("vocals")))
         fixed_notes, moved, dropped = mel.fix_octaves(raw)
         melody = mel.to_line(fixed_notes, grid)
-    bass = bass_events(str(stem("bass")), grid) if stem("bass") else []   # 저음 보강 (3-6): pYIN 옥타브 확인·빈 곳 채움
-    drums = drum_events(str(stem("drums")), grid) if stem("drums") else []
-    if piano_notes and "piano" in want:          # 피아노 독주: 다악기 모델 음표 (multi.solo_piano)
+    if "bass" in heard_parts:
+        import multi
+        bass = multi.line_events(heard_parts["bass"], grid, top=False)
+    else:
+        bass = bass_events(str(stem("bass")), grid) if stem("bass") else []   # 저음 보강 (3-6): pYIN 옥타브 확인·빈 곳 채움
+    if "drums" in heard_parts:
+        import multi
+        drums = multi.drum_hits(heard_parts["drums"], grid)
+    else:
+        drums = drum_events(str(stem("drums")), grid) if stem("drums") else []
+    if "piano" in heard_parts:
+        import multi
+        piano = multi.piano_events(heard_parts["piano"], grid)
+    elif piano_notes and "piano" in want:          # 피아노 독주: 다악기 모델 음표 (multi.solo_piano)
         import multi
         piano = multi.piano_events(piano_notes, grid)
     else:
         piano = poly_events(str(stem("piano")), grid) if stem("piano") else []
     lead = None
+    if lead_stem and "melody" in heard_parts:      # 노래가 아니라 악기가 부르는 선율
+        lead = "melody"
+        want.add("lead")
     if lead_stem and not melody:
         import multi
         if lead_notes:                 # 다악기 모델 음표에서 기타·베이스·드럼을 뺀 맨 위 선율 (multi.lead_line)
@@ -126,12 +148,13 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         except Exception as e:  # noqa: BLE001 — 가사는 덤: 실패해도 악보는 만든다
             import sys
             print(f"[analysis] lyrics skipped: {e!r}", file=sys.stderr)
-    segs, key = ch.for_grid(stems, grid, TPB)
+    segs, key = ch.for_grid(stems, grid, TPB, guitar["faithful"] + list(piano) or None)   # 소리 + 채보한 반주 음표
 
     an = {
         "version": VERSION,
         "tpb": TPB,
         "sources": sorted(want),
+        **({"heard": sorted(heard_parts)} if heard_parts else {}),   # 스템이 아니라 곡 전체에서 다악기 모델이 들은 파트
         "lead": lead,                 # 합주곡: 멜로디를 맡은 악기 무리 (multi.FAMILIES), MR 멜로디 악기: "melody"
         "grid": {"beats": [float(b) for b in grid.beats], "origin": int(grid.origin), "num_beats": int(grid.num_beats),
                  "tab_shift": int(grid.tab_shift), "tempo": int(grid.tempo),

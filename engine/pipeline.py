@@ -286,7 +286,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
         parts: list[dict] | None = None, chord_sheet: list[str] | None = None,
         sources: list[str] | None = None, pages: list[Path] | None = None, lyrics_sheet: str | None = None,
         multi_model: Callable[[Path], list] | None = None, video_score: bool = False,
-        analysis_only: bool = False, piano_heard: list | None = None) -> dict:
+        analysis_only: bool = False, piano_heard: list | None = None, heard_all: list | None = None) -> dict:
     """Returns {"files": {name: path}, "summary": {...}, "timings": {stage: seconds}}.
 
     sources: None (or all four of the old vocals/guitar/bass/drums) = 자동: 악기를 나눈 뒤 실제로 들리는 악기만
@@ -296,6 +296,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     multi_model: wav -> 음표 목록, 합주곡(3-8)용 다악기 모델 (Modal 이 넘겨준다). 없거나 실패하면 Basic Pitch.
     piano_heard: 다른 채보 모델이 피아노 한 대로 들은 음표 [[시작 초, 끝 초, 음, program], ...] (관리자 시험 엔진).
     음은 그대로 쓰고 박자·마디·코드는 우리 것으로.
+    heard_all: 다른 채보 모델이 곡 전체에서 들은 음표 (같은 모양) — 파트를 나눠 쓰고(multi.parts) 박자·코드는 우리 것으로.
     analysis_only: 채보 결과(analysis)까지만 만들고 {"analysis": an} 을 돌려준다 (영상 악보와 합칠 때, 3-11).
     """
     _check(arrangement, level, parts)
@@ -342,7 +343,13 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
 
     import multi
     notes, multi_by, words = None, None, None
-    if piano_heard:
+    heard_parts: dict = {}
+    if heard_all:
+        heard_parts, multi_by = multi.parts(heard_all), "heard"
+        sung = any(n[3] in multi.VOICE for n in heard_all)
+        srcs = sorted({"melody": "vocals" if sung else "lead"}.get(k, k) for k in heard_parts)
+        stage("transcribing", "채보 (" + "·".join(STEM_KO[x] for x in srcs) + ") · 코드 추출")
+    elif piano_heard:
         notes, multi_by = piano_heard, "heard-piano"
         stage("transcribing", "채보 (피아노) · 코드 추출")
     elif auto and multi.wanted(levels, heard(levels, "vocals")):      # 노래 없이 현·관악기가 주된 곡: 나누지 않은 원음을 통째로 (3-8)
@@ -390,13 +397,21 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
             ours = crnn.lead(stems, device)
             if ours:
                 notes, multi_by = ours, "yourmt3-lead"
-    gtr_notes = guitar_notes(stems / "guitar.wav", tab, device) if "guitar" in srcs else None
-    raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device) if "guitar" in srcs and not gtr_notes else None
+        if auto and "vocals" in srcs and multi_model is not None and not {"guitar", "piano", "lead"} & set(srcs) \
+                and sum(levels.get(n, {}).get("share", 0) for n in ("guitar", "piano", "other")) >= PRESENT_SHARE:
+            try:                                 # 신시사이저 반주처럼 여러 스템에 흩어져 하나도 못 찾은 반주 (multi.backing)
+                heard_parts = multi.backing(multi_model(wav))
+                srcs = sorted(set(srcs) | set(heard_parts))
+            except Exception as e:  # noqa: BLE001 — 안 되면 예전처럼 노래·베이스·드럼만
+                print(f"[pipeline] backing skipped: {e!r}", file=sys.stderr)
+    own = "guitar" in srcs and "guitar" not in heard_parts
+    gtr_notes = guitar_notes(stems / "guitar.wav", tab, device) if own else None
+    raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device) if own and not gtr_notes else None
     lead_notes = notes if multi_by == "yourmt3-lead" else None
     piano_notes = notes if multi_by in ("yourmt3-piano", "heard-piano") else None
     an = A.build(stems, raw_gp5, tab, srcs, mix=wav, device=device,
                  multi_notes=None if (lead_notes or piano_notes) else notes, lead_notes=lead_notes,
-                 piano_notes=piano_notes, words=words, guitar_notes=gtr_notes)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
+                 piano_notes=piano_notes, words=words, guitar_notes=gtr_notes, heard_parts=heard_parts)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
     if chord_sheet:                              # 코드 악보를 같이 올렸으면 그 코드로 (소리와 순서 맞춤)
         A.apply_sheet(an, chord_sheet)
     elif os.environ.get("ANTHROPIC_API_KEY"):    # 소리로 애매한 코드만 Claude 가 화성 흐름으로 고른다 (review.py)

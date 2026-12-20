@@ -134,6 +134,91 @@ def build(notes: list[list], grid) -> tuple[list, list, str]:
     return melody, accomp, max(votes, key=votes.get) if votes else "strings"
 
 
+VOICE = {52, 53, 54}        # 목소리
+BACKING_CHORD = 4           # 여러 악기를 한 줄로 모은 반주: 한 번에 이만큼까지
+TOGETHER = 0.05             # 초: 이 안에 시작하면 같이 친 음
+FAMILY_SHARE = 0.15         # 기타·건반 가운데 작은 쪽이 이만큼도 안 되면 큰 쪽에 합친다
+
+
+def thin(notes: list[list], bass: list[list]) -> list[list]:
+    """신시사이저·기타·현이 겹친 반주를 한 악기 악보로 줄인다. 사람이 옮겨 적을 때처럼 베이스와 똑같이 울리는 낮은 음과
+    옥타브로 겹친 속 음을 빼고, 맨 위·맨 아래 음은 남긴다 ('아모르 파티': 6~7음 덩어리가 16분마다 이어졌다)."""
+    low = sorted((n[0], int(n[2])) for n in bass)
+    at = np.array([t for t, _ in low])
+    out, group = [], []
+
+    def flush():
+        if not group:
+            return
+        ps = {int(n[2]) for n in group}
+        a, b = np.searchsorted(at, [group[0][0] - TOGETHER, group[0][0] + 2 * TOGETHER]) if len(at) else (0, 0)
+        doubled = {p for _, p in low[a:b]}
+        keep = {p for p in ps if not (p < 52 and any((p - q) % 12 == 0 for q in doubled))}
+        ps = sorted(keep if len(keep) >= 2 else ps)
+        while len(ps) > BACKING_CHORD:
+            inner = ps[1:-1]
+            twice = [p for p in inner if any(q != p and (q - p) % 12 == 0 for q in ps)]
+            ps.remove(min(twice or inner))
+        for p in ps:
+            out.append(max((n for n in group if int(n[2]) == p), key=lambda n: n[1]))
+        group.clear()
+
+    for n in sorted(notes, key=lambda n: n[0]):
+        if group and n[0] - group[0][0] > TOGETHER:
+            flush()
+        group.append(n)
+    flush()
+    return out
+
+
+def _accomp(left: list[list], bass: list[list]) -> dict[str, list]:
+    """반주 음 → {"guitar": [...]} / {"piano": [...]} (뜯는 악기 / 건반·현·신스). 작은 쪽은 큰 쪽에 합친다."""
+    g, p = [n for n in left if 24 <= n[3] < 32], [n for n in left if not 24 <= n[3] < 32]
+    if len(g) < FAMILY_SHARE * len(left):
+        g, p = [], left
+    elif len(p) < FAMILY_SHARE * len(left):
+        g, p = left, []
+    return {k: thin(v, bass) for k, v in (("guitar", g), ("piano", p)) if v}
+
+
+def backing(notes: list[list]) -> dict[str, list]:
+    """노래하는 곡의 반주: 다악기 모델 음표에서 드럼·베이스·노래(와 노래를 따라가는 선율 악기)를 뺀 나머지를 한 파트로.
+    신스 반주는 악기 이름이 마디마다 바뀌어 들리므로(기타·현·리드) 나누면 빈 보표에 조각만 흩어진다."""
+    left = [n for n in notes if n[3] != DRUM and not 32 <= n[3] < 40 and n[3] not in SINGING and 40 <= n[2] <= 96]
+    if not left:
+        return {}
+    name = "guitar" if sum(24 <= n[3] < 32 for n in left) >= len(left) / 2 else "piano"
+    return {name: thin(left, [n for n in notes if 32 <= n[3] < 40])}
+
+
+def parts(notes: list[list]) -> dict[str, list]:
+    """다악기 모델이 들은 곡 전체 → 파트별 음표 {melody, guitar, piano, bass, drums} (초 단위, 없는 파트는 없음)."""
+    bass = [n for n in notes if 32 <= n[3] < 40]
+    tune = VOICE if any(n[3] in VOICE for n in notes) else SINGING
+    out = {"melody": [n for n in notes if n[3] in tune], "bass": bass, "drums": [n for n in notes if n[3] == DRUM],
+           **_accomp([n for n in notes if n[3] != DRUM and not 32 <= n[3] < 40 and n[3] not in tune], bass)}
+    return {k: v for k, v in out.items() if v}
+
+
+def line_events(notes: list[list], grid, top: bool = True) -> list:
+    """한 줄 파트(멜로디·베이스) 이벤트. 같이 울리면 top=True 는 위, False 는 아래 음."""
+    by: dict[int, list] = {}
+    for n in notes:
+        t = grid.ticks(n[0])
+        if t not in by or (n[2] > by[t][2]) == top:
+            by[t] = n
+    ticks = sorted(by)
+    return [(t, max(GRID, min(grid.ticks(by[t][1]), b) - t), [int(by[t][2])])
+            for t, b in zip(ticks, ticks[1:] + [10 ** 12])]
+
+
+def drum_hits(notes: list[list], grid) -> list:
+    by: dict[int, set] = {}
+    for n in notes:
+        by.setdefault(grid.ticks(n[0]), set()).add(int(n[2]))
+    return [(t, GRID, sorted(by[t])) for t in sorted(by)]
+
+
 PIANO_CHORD = 10            # 두 손: 한 박에 이만큼까지
 
 

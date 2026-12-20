@@ -161,7 +161,8 @@ def rechord(an: dict, stems: Path) -> dict:
     from score import Grid
     g = an["grid"]
     grid = Grid(g["beats"], g["origin"], g["num_beats"], g.get("tab_shift", 0), g.get("meters"))
-    segs, key = ch.for_grid(stems, grid, an["tpb"])
+    notes = [tuple(e) for e in an["guitar"]["faithful"] + (an.get("piano") or [])]
+    segs, key = ch.for_grid(stems, grid, an["tpb"], notes or None)
     out = dict(an)
     out["chords"] = [[s.tick, s.length, s.root, s.quality] + ([s.name] if s.name else []) for s in segs]
     out["key"] = [key.tonic, key.mode]
@@ -367,7 +368,8 @@ def full_run(song: Path) -> None:
     meta = json.loads((song / "meta.json").read_text(encoding="utf-8"))
     out = Path(tempfile.mkdtemp())
     modal = shutil.which("modal") or str(Path(sys.executable).parent / "Scripts" / "modal.exe")
-    cmd = [modal, "run", str(ROOT / "engine" / "modal_app.py"), "--audio", str(song / meta["audio"]),
+    cmd = [modal, "run", str(ROOT / "engine" / "modal_app.py") + "::transcribe_local", "--audio",
+           str(song / meta["audio"] if meta.get("audio") else next(song.glob("audio.*"))),
            "--arrangement", "score", "--level", "faithful", "--out", str(out)]
     print(f"  Modal 채보 중… ({song.name})", flush=True)
     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",

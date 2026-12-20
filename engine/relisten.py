@@ -162,6 +162,8 @@ def whole_mix(an: dict) -> bool:
 def check(an: dict, bar: int, bar_end: int) -> None:
     if an.get("origin") == "sheet":
         raise NotHeard("악보에서 옮긴 곡이라 소리로 다시 채보할 수 없습니다")
+    if {"melody", "bass"} & set(an.get("heard") or ()):          # 시험 엔진이 곡 전체를 들은 곡: 우리 모델로 바꿔 쓰면 앞뒤가 안 맞는다
+        raise NotHeard("시험 엔진으로 채보한 곡은 마디만 다시 들을 수 없습니다. 시험을 끄고 새로 채보하면 쓸 수 있습니다")
     if not 1 <= bar <= bar_end:
         raise NotHeard("마디 번호가 올바르지 않습니다")
     if bar_end - bar + 1 > MAX_BARS:
@@ -235,7 +237,7 @@ def hear(wav, an: dict, work, device: str, multi_model) -> dict:
         return {"guitar": _guitar(wav, device)}
     pipeline.separate(Path(wav), stems, device)
     out: dict = {"stems": stems}
-    if "guitar" in src:
+    if "guitar" in src - set(an.get("heard") or ()):      # 여러 악기를 모은 반주는 기타 스템만 다시 들으면 사라진다 → 그대로 둔다
         out["guitar"] = _guitar(stems / "guitar.wav", device)
     if "vocals" in src:
         out["vocals"] = _vocals(stems / "vocals.wav")
@@ -285,7 +287,7 @@ def events(an: dict, heard: dict, t0: float, work) -> tuple[dict, np.ndarray]:
         src, stems = set(an.get("sources") or ()), heard["stems"]
         if "bass" in src:
             out["bass"] = bass_events(str(stems / "bass.wav"), cut)
-        if "piano" in src:
+        if "piano" in src - set(an.get("heard") or ()):
             out["piano"] = poly_events(str(stems / "piano.wav"), cut)
     return out, beats
 

@@ -53,6 +53,8 @@ def measure(an: dict, stems: str | Path, mix: str | Path | None = None, sr: int 
     src = {"guitar": "guitar", "bass": "bass", "drums": "drums", "piano": "piano"}
     srcs = set(an.get("sources") or ())
     src["melody"] = "vocals" if "vocals" in srcs else ("other" if an.get("lead") == "melody" else None)
+    for part in {"guitar", "piano"} & set(an.get("heard") or ()):      # 여러 악기를 모은 반주는 other 스템에 가장 많다
+        src[part] = "other"
     if an.get("lead") not in (None, "melody"):        # 합주곡(3-8): 멜로디·합주 모두 원음 전체에서
         src["melody"] = src["piano"] = None
     cache: dict[str, np.ndarray] = {}

@@ -446,7 +446,7 @@ def transcribe_multi(flac: bytes) -> list:
 # 관리자 시험 엔진: MuScriptor (Kyutai·Mirelo, 코드 MIT, 가중치 CC BY-NC 4.0 = 비상업, 권리 있는 음원만).
 # 가중치는 사용 조건에 동의한 계정으로 PC 에서 받아 Volume sori-muscriptor/<크기>/ 에 올려 둔다 (커밋·공개 금지, Modal 에 토큰 없음).
 # 관리자 티켓으로 engine=muscriptor 를 보낸 곡만. 피아노 독주는 들은 음만 받아 우리 박자 위에 적고(짐노페디 1번: 박 자리까지
-# 맞은 음 26% → 95%), 나머지는 박자 맞춘 MIDI → 악보 파일 입력과 같은 길(sheet_import).
+# 맞은 음 26% → 95%), 나머지도 들은 음만 파트별로 받아(multi.parts) 박자·마디·코드는 우리 것으로.
 MUSCRIPTOR_VERSION = "0.4.0"
 muscriptor_volume = modal.Volume.from_name("sori-muscriptor", create_if_missing=True)
 muscriptor_image = (
@@ -479,25 +479,25 @@ def transcribe_muscriptor(flac: bytes, variant: str = "medium") -> dict:
 PIANO_ONLY = 0.95       # MuScriptor 음표 가운데 피아노가 이만큼이면 피아노 독주
 
 
-def _muscriptor_input(src: Path, work: Path) -> tuple[Path, list | None]:
-    """원음 → pipeline.run 에 줄 (입력 파일, piano_heard). 피아노 독주면 원음 그대로 + 들은 음, 아니면 MuScriptor MIDI 파일."""
+def _muscriptor_input(src: Path, work: Path) -> dict:
+    """원음 → pipeline.run 에 더 줄 것: 피아노 독주면 piano_heard, 그 밖은 heard_all (들은 음 그대로, 초 단위).
+    예전에는 그 모델이 박자까지 맞춘 MIDI 를 악보 입력처럼 썼는데, '아모르 파티'에서 박이 중간에 미끄러져 전주 마디선이 한 박
+    밀리고 여러 악기가 6음 덩어리로 겹쳤다. 음만 받고 박자·마디·코드·정리는 우리 것으로 한다."""
     import subprocess
     work.mkdir(parents=True, exist_ok=True)
     flac = work / "muscriptor_in.flac"
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-vn", "-ac", "1", "-ar", "16000", str(flac)],
                    check=True, timeout=300)
-    out = work / "muscriptor.mid"
     got = transcribe_muscriptor.remote(flac.read_bytes())
-    out.write_bytes(got["midi"])
-    raw = out.with_name("raw.mid")
+    raw = work / "raw.mid"
     raw.write_bytes(got["raw"])
     import pretty_midi
     notes = sorted([float(n.start), float(n.end), int(n.pitch), 128 if i.is_drum else int(i.program)]
                    for i in pretty_midi.PrettyMIDI(str(raw)).instruments for n in i.notes)
     piano = [n for n in notes if n[3] < 8]
     if piano and len(piano) >= PIANO_ONLY * len(notes):
-        return src, piano
-    return out, None
+        return {"piano_heard": piano}
+    return {"heard_all": notes}
 
 
 def _multi_model(wav) -> list:
@@ -563,14 +563,14 @@ def process_job(job_id: str) -> dict:
 
     try:
         work = Path("/tmp") / f"job_{job_id}"
-        song, piano_heard = src, None                     # src(올린 원본)는 끝나고 지워야 하므로 바꾸지 않는다
+        heard = {}
         if st.get("engine") == "muscriptor":              # 관리자 시험 엔진
             progress("transcribing", 10, "MuScriptor 로 채보 중 (관리자 시험)")
-            song, piano_heard = _muscriptor_input(src, work / "muscriptor")
-        res = pipeline.run(song, work, st.get("arrangement", "score"), st.get("instrument", "guitar"),
+            heard = _muscriptor_input(src, work / "muscriptor")
+        res = pipeline.run(src, work, st.get("arrangement", "score"), st.get("instrument", "guitar"),
                            st.get("level", "easy"), st.get("title", "소리악보"), device=device, progress=progress,
                            parts=st.get("parts"), chord_sheet=st.get("chord_sheet"), sources=st.get("sources"),
-                           lyrics_sheet=st.get("lyrics_sheet"), multi_model=_multi_model, piano_heard=piano_heard,
+                           lyrics_sheet=st.get("lyrics_sheet"), multi_model=_multi_model, **heard,
                            video_score=bool(st.get("video_score")), pages=sorted(job_dir.glob("page_*")))
         out = job_dir / "out"
         out.mkdir(exist_ok=True)
@@ -1442,12 +1442,12 @@ def transcribe(audio: bytes, filename: str, arrangement: str = "score", instrume
     work = Path(tempfile.mkdtemp(prefix="sori_"))
     src = work / filename
     src.write_bytes(audio)
-    piano_heard = None
+    heard = {}
     if engine == "muscriptor":
-        src, piano_heard = _muscriptor_input(src, work / "muscriptor")
+        heard = _muscriptor_input(src, work / "muscriptor")
     res = pipeline.run(src, work, arrangement, instrument, level, title or Path(filename).stem, device=_device(),
                        progress=lambda s, p, m: print(f"[{p:3d}%] {s}: {m}", flush=True), parts=parts,
-                       multi_model=_multi_model, video_score=video_score, sources=sources, piano_heard=piano_heard)
+                       multi_model=_multi_model, video_score=video_score, sources=sources, **heard)
     return {"summary": res["summary"], "timings": res["timings"],
             "files": {name: Path(p).read_bytes() for name, p in res["files"].items()}}
 

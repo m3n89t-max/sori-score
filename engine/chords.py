@@ -154,8 +154,10 @@ def _templates() -> tuple[np.ndarray, list[tuple[int, str]]]:
 
 
 def extract(stems: str | Path, beats_sec, origin: int, tpb: int, ticks_of=None, stay: float = 0.85,
-            beats_per_bar=4) -> tuple[list[Segment], Key]:
+            beats_per_bar=4, notes=None) -> tuple[list[Segment], Key]:
     """Chord segments on the beat grid.
+
+    notes: 채보한 반주 이벤트 (기타·피아노) — 소리의 음 성분에 근거로 더한다 (add_notes).
 
     beats_sec: beat times (seconds) of the grid, origin: grid index of tick 0 (as score.Grid.origin),
     tpb: ticks per beat, ticks_of: optional seconds->ticks function (score.Grid.ticks); default uses beat index.
@@ -179,8 +181,69 @@ def extract(stems: str | Path, beats_sec, origin: int, tpb: int, ticks_of=None, 
         bass_pc = _per_beat(bc, starts)
         bass_pc = bass_pc / (bass_pc.max(axis=0, keepdims=True) + 1e-9)
 
-    return _decode(cb, energy, bass_pc, lambda b: ticks_of(beats_sec[b]) if ticks_of else int(round((b - origin) * tpb)),
-                   tpb, stay, beats_per_bar)
+    tick_of = lambda b: ticks_of(beats_sec[b]) if ticks_of else int(round((b - origin) * tpb))  # noqa: E731
+    sure = None
+    if notes:
+        cb, sure = add_notes(cb, notes, tick_of, tpb)
+    if bass_pc is not None and not hasattr(beats_per_bar, "beat_in_bar"):      # 중간에 박자표가 바뀌는 곡은 마디 자리가 어긋난다
+        cb, bass_pc = share_repeats(cb, bass_pc, int(beats_per_bar))
+    return _decode(cb, energy, bass_pc, tick_of, tpb, stay, beats_per_bar, sure)
+
+
+REPEAT_HALF = 8       # 앞뒤 이만큼(박)이 닮아야 같은 진행의 되풀이로 본다
+REPEAT_SIM = 0.8      # 그 구간의 음 성분(반주·베이스) 평균 닮음
+REPEAT_TOP, REPEAT_W = 4, 0.5      # 가장 닮은 자리 몇 곳을, 얼마나 섞을지
+
+
+def share_repeats(cb: np.ndarray, bass: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """되풀이되는 구간(2절, 돌아온 후렴, 같은 진행의 네 마디)은 같은 코드로 듣는다: 마디 안 자리가 같고 앞뒤 4마디가 닮은 다른
+    박들의 음 성분을 섞는다. 한 번은 노래·잡음에 가려도 다른 절에서는 또렷하다. 정답 7곡: 코드 'iruh' 97.6→99.7·'바람' 92→93,
+    코드 이름 '애심' 86→93·'찻잔' 92→94, 한 박·반 마디 떨어진 곡 둘('파이프라인'·'겨울의 찻집')."""
+    size = np.linalg.norm(cb, axis=0, keepdims=True)
+    v, b = cb / (size + 1e-9), bass / (np.linalg.norm(bass, axis=0, keepdims=True) + 1e-9)
+    count = v.shape[1]
+    alike = (v.T @ v + b.T @ b) / 2
+    c, low = v.copy(), b.copy()
+    for i in range(count):
+        back, ahead = min(REPEAT_HALF, i), min(REPEAT_HALF, count - i)
+        at = np.array([j for j in range(i % n, count, n) if j != i and j >= back and j + ahead <= count])
+        if back + ahead < REPEAT_HALF or not len(at):
+            continue
+        d = np.arange(-back, ahead)
+        s = alike[i + d, at[:, None] + d].mean(axis=1)
+        top = [at[k] for k in np.argsort(-s)[:REPEAT_TOP] if s[k] >= REPEAT_SIM]
+        if top:
+            c[:, i] = (1 - REPEAT_W) * v[:, i] + REPEAT_W * v[:, top].mean(axis=1)
+            low[:, i] = (1 - REPEAT_W) * b[:, i] + REPEAT_W * b[:, top].mean(axis=1)
+    return c * size, low / (low.max(axis=0, keepdims=True) + 1e-9)
+
+
+NOTE_W = 0.5          # 채보한 반주 음표를 소리의 음 성분에 섞는 비율 (정답 7곡: 코드 이름 '찻잔' 85→92, 'iruh' 93→95.5, 떨어진 곡 없음.
+                      # 채보한 베이스까지 섞으면 '바람' 92→91 — 베이스는 소리 그대로 본다)
+
+
+def _note_chroma(events, n: int, tick_of, tpb: int) -> np.ndarray:
+    """박마다 울리는 음표의 12음 무게 (12, n). 길게 적힌 음도 한 박에 1까지."""
+    out, t0 = np.zeros((12, n)), tick_of(0)
+    for t, l, ps in events:
+        b = int((t - t0) // tpb)
+        end = t - t0 + max(1, l)
+        while b < n and b * tpb < end:
+            if b >= 0:
+                w = (min(end, (b + 1) * tpb) - max(t - t0, b * tpb)) / tpb
+                for p in ps:
+                    out[p % 12, b] += w
+            b += 1
+    return out
+
+
+def add_notes(cb: np.ndarray, notes, tick_of, tpb: int) -> tuple[np.ndarray, np.ndarray]:
+    """(소리의 음 성분 + 채보한 반주 음표, 화음이 확실히 울리는 박). 소리만 보면 배음·잔향이 섞이고 음표만 보면 놓친 음이 있어,
+    사람처럼 둘 다 본다."""
+    harm = _note_chroma(notes, cb.shape[1], tick_of, tpb)
+    size = np.linalg.norm(cb, axis=0, keepdims=True)
+    has = np.linalg.norm(harm, axis=0, keepdims=True)
+    return np.where(has > 0, (1 - NOTE_W) * cb + NOTE_W * size * harm / (has + 1e-9), cb), (harm > 0.2).sum(axis=0) >= 2
 
 
 STAY_WEAK = 0.97          # 여린박(2·4박)에서 코드가 그대로일 확률: 코드는 거의 마디·반마디에서 바뀐다
@@ -236,14 +299,14 @@ KEY_NEAR = 0.25           # 크로마 상관이 가장 좋은 조보다 이만�
 
 
 def _decode(cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, tpb: int, stay: float = 0.85,
-            beats_per_bar: int = 4) -> tuple[list[Segment], Key]:
+            beats_per_bar: int = 4, sure=None) -> tuple[list[Segment], Key]:
     """Per-beat chroma (12, n) + loudness -> chord segments (template match + Viterbi). Shared by the audio path
     (extract) and the sheet path (from_notes). 음 분포로 조를 잡아 한 번 뽑고, 그 진행으로 조를 다시 보아 다르면 한 번 더."""
     first = detect_key(cb)
-    segs = _decode_in(first, cb, energy, bass_pc, tick_of, tpb, stay, beats_per_bar)
+    segs = _decode_in(first, cb, energy, bass_pc, tick_of, tpb, stay, beats_per_bar, sure)
     key = key_from_chords(segs, cb, first)
     if key != first:
-        segs = _decode_in(key, cb, energy, bass_pc, tick_of, tpb, stay, beats_per_bar)
+        segs = _decode_in(key, cb, energy, bass_pc, tick_of, tpb, stay, beats_per_bar, sure)
     return segs, key
 
 
@@ -272,7 +335,7 @@ def key_from_chords(segs: list[Segment], cb: np.ndarray, first: Key) -> Key:
 
 
 def _decode_in(key: Key, cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, tpb: int, stay: float,
-               beats_per_bar) -> list[Segment]:
+               beats_per_bar, sure=None) -> list[Segment]:
     T, labels = _templates()
     norm = cb / (np.linalg.norm(cb, axis=0, keepdims=True) + 1e-9)
     score = T @ norm                                                     # (24, n)
@@ -295,6 +358,8 @@ def _decode_in(key: Key, cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, t
     prob = np.vstack([np.exp(8 * score), np.full((1, score.shape[1]), np.exp(8 * 0.55))])
     prob[-1, quiet] = prob[:-1, quiet].max(axis=0) * 3
     prob[:-1, quiet] *= 0.1
+    if sure is not None:                    # 반주가 두 음 넘게 적힌 박은 '코드 없음'이 아니다
+        prob[-1, sure & ~quiet] *= 0.1
     prob = prob / prob.sum(axis=0, keepdims=True)
     path = _viterbi(prob, [tick_of(b) for b in range(prob.shape[1])], tpb, beats_per_bar, stay)
 
@@ -315,6 +380,8 @@ def _decode_in(key: Key, cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, t
             nxt = segs[i + 1] if i + 1 < len(segs) else None
             seg.name = extended_name(seg, norm[:, bs].mean(axis=1), key, nxt)
             if bass_pc is not None:
+                if sure is not None:
+                    by_bass(seg, bass_pc[:, bs].mean(axis=1), key)
                 seg.name = slash_name(seg, bass_pc[:, bs].mean(axis=1), key)
     for seg, bs in zip(segs, spans):                   # 후보 (AI 검토 review.py 가 애매한 구간만 다시 고른다)
         m = score[:, bs].mean(axis=1)
@@ -326,6 +393,18 @@ def _decode_in(key: Key, cb: np.ndarray, energy: np.ndarray, bass_pc, tick_of, t
 OUT_OF_KEY = 0.5                    # 근음·5음이 조 밖인 코드(D#m·C#m in E단조)의 5음이 안 들릴 때 깎는 값
 OUT_HEARD = 0.5                      # 그 박에서 가장 큰 음의 이만큼 들리면 '들림'
 SLASH = 1.6                          # 3음·5음 베이스가 근음 베이스의 이만큼 넘게 클 때만 'B/D#'
+
+
+def by_bass(seg: Segment, bass: np.ndarray, key: Key) -> None:
+    """베이스가 3화음의 6도(근음 아래 단3도)에 있으면 그 음이 근음이다: Bm + 베이스 G# = G#m7b5, C + 베이스 A = Am7."""
+    six = (seg.root + 9) % 12
+    if bass[six] < 0.8 * bass.max() or bass[six] < SLASH * max(bass[(seg.root + s) % 12] for s in QUALITY_STEPS[seg.quality]):
+        return
+    half = seg.quality == "min"
+    if not half and (six + 7) % 12 not in key.scale:
+        return
+    seg.root, seg.quality = six, "min"
+    seg.name = f"{(NAMES_FLAT if key.flats else NAMES_SHARP)[six]}m7{'b5' if half else ''}"
 
 
 def slash_name(seg: Segment, bass: np.ndarray, key: Key) -> str:
@@ -464,13 +543,13 @@ def chord_tone_ratio(events, segs: list[Segment]) -> float:
     return round(hit / tot, 3) if tot else 0.0
 
 
-def for_grid(stems, grid, tpb: int) -> tuple[list[Segment], Key]:
+def for_grid(stems, grid, tpb: int, notes=None) -> tuple[list[Segment], Key]:
     """extract() on a score.Grid, so chord ticks match the parts' ticks exactly."""
     bpb = grid.num_beats
     if getattr(grid, "meters", None):
         import rhythm as R
         bpb = R.Bars(grid.num_beats * tpb, [(b * tpb, k, n) for b, k, n in grid.meters])
-    return extract(stems, grid.beats, grid.origin, tpb, ticks_of=grid.ticks, beats_per_bar=bpb)
+    return extract(stems, grid.beats, grid.origin, tpb, ticks_of=grid.ticks, beats_per_bar=bpb, notes=notes)
 
 
 # 조 밖 음(반음계 음)의 관례 이름: 장조 으뜸음에서 #1 ♭3 #4 #5 ♭7 (G장조: G# Bb C# D# F, 단조는 나란한조 기준 —
