@@ -1,7 +1,7 @@
 "use client";
 
 import type { CompareMode, Where } from "@/lib/compare-player";
-import type { PartInfo, Selection } from "@/lib/studio";
+import type { PartInfo } from "@/lib/studio";
 
 const MODES: { value: CompareMode; label: string; hint: string }[] = [
   { value: "alt", label: "번갈아", hint: "고른 마디를 원음 한 번, 채보 한 번" },
@@ -16,12 +16,13 @@ type Props = {
   now: { bar: number; source: Where["source"] } | null;
   ready: boolean;
   hasOriginal: boolean;
-  selection: Selection | null;
+  label: string; // 멈춰 있을 때: 어디를 들려줄지
+  modes?: CompareMode[]; // 보여 줄 것만 (없으면 모두)
   mode: CompareMode;
   rate: number;
   loop: boolean;
   balance: number;
-  infos: PartInfo[];
+  infos: PartInfo[]; // 켜고 끌 파트 (비우면 숨김)
   muted: Set<string>;
   onToggle: () => void;
   onMode: (m: CompareMode) => void;
@@ -29,13 +30,14 @@ type Props = {
   onLoop: (l: boolean) => void;
   onBalance: (v: number) => void;
   onMuted: (s: Set<string>) => void;
+  children?: React.ReactNode;
 };
 
 /** 듣기 막대: 무엇을(번갈아·원음·채보·같이) 어떤 빠르기로 들을지, 어느 파트를 켤지 */
 export default function Transport(p: Props) {
-  const { play, now, selection, mode, infos, muted, hasOriginal } = p;
+  const { play, now, label, mode, infos, muted, hasOriginal } = p;
   const active = play !== "idle";
-  const bars = selection ? `${selection.bar}${selection.barEnd > selection.bar ? `~${selection.barEnd}` : ""}마디` : null;
+  const modes = MODES.filter((m) => !p.modes || p.modes.includes(m.value));
   const SOURCE = { orig: "원음", score: "채보", both: "같이" } as const;
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -49,8 +51,8 @@ export default function Transport(p: Props) {
         >
           {play === "loading" ? "…" : active ? "■" : "▶"}
         </button>
-        <div className="inline-flex overflow-hidden rounded-full border border-line" role="group" aria-label="무엇을 들을지">
-          {MODES.map((m) => {
+        {modes.length > 1 && <div className="inline-flex overflow-hidden rounded-full border border-line" role="group" aria-label="무엇을 들을지">
+          {modes.map((m) => {
             const off = !hasOriginal && m.value !== "score";
             const on = hasOriginal ? mode === m.value : m.value === "score";
             return (
@@ -67,17 +69,23 @@ export default function Transport(p: Props) {
               </button>
             );
           })}
-        </div>
+        </div>}
       </div>
       <span className="text-xs tabular-nums text-muted">
         {play === "loading" ? (
           "소리 준비 중…"
         ) : now ? (
           <>
-            {now.bar}마디 · <b className={now.source === "orig" ? "text-foreground" : "text-accent-ink"}>{SOURCE[now.source]}</b>
+            {now.bar}마디
+            {modes.length > 1 && (
+              <>
+                {" · "}
+                <b className={now.source === "orig" ? "text-foreground" : "text-accent-ink"}>{SOURCE[now.source]}</b>
+              </>
+            )}
           </>
         ) : (
-          bars ?? "처음부터"
+          label
         )}
       </span>
       <label className="flex items-center gap-1 text-xs">
@@ -137,6 +145,7 @@ export default function Transport(p: Props) {
           })}
         </div>
       )}
+      {p.children}
     </div>
   );
 }

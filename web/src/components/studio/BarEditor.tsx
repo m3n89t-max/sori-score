@@ -13,15 +13,12 @@ type Props = {
   starts: number[];
   selection: Selection | null;
   picked: NoteRef | null;
-  pending: ScoreEdit[];
   busy: boolean;
   asWritten: boolean; // 올린 악보 그대로: 음 더하기·길이·단순하게는 안 됨
   onSelect: (s: Selection | null) => void;
   onPick: (n: NoteRef | null) => void;
   onEdit: (e: ScoreEdit, next?: NoteRef | null) => void;
   onMovePitch: (n: NoteRef, semitones: number) => void;
-  onApply: () => void;
-  onDiscard: () => void;
 };
 
 const DRUM: Record<number, string> = { 35: "킥", 36: "킥", 38: "스네어", 40: "스네어", 42: "하이햇", 46: "하이햇", 49: "크래시", 51: "라이드" };
@@ -29,7 +26,7 @@ const CHORD_RE = /^[A-G][#b]?[A-Za-z0-9#b+\-()]*(\/[A-G][#b]?)?$/;
 
 /** 고른 마디의 음을 보고 고친다. 고친 것은 바로 들을 수 있고, "악보에 적용"을 눌러야 악보가 다시 그려진다. */
 export default function BarEditor(p: Props) {
-  const { data, infos, starts, selection, picked, busy, asWritten, onSelect, onPick, onEdit, onMovePitch } = p;
+  const { data, infos, starts, selection, picked, busy, asWritten, onSelect, onPick, onEdit } = p;
   const [adding, setAdding] = useState<string | null>(null);
   const last = starts.length - 1;
 
@@ -37,10 +34,9 @@ export default function BarEditor(p: Props) {
     return (
       <div className="space-y-2">
         <p className="text-sm text-muted">
-          위 파형이나 악보에서 <b className="text-foreground">마디를 누르면</b> 그 마디의 원음과 채보음을 견주어 듣고 고칠 수 있습니다. 음을 바로 누르면 그 음이 골라집니다.
+          위 그림에서 <b className="text-foreground">마디를 누르면</b> 그 마디의 음과 코드가 글로 나옵니다.
         </p>
         <Btn onClick={() => onSelect({ bar: 1, barEnd: 1 })}>1마디부터 보기</Btn>
-        <Pending {...p} />
       </div>
     );
   }
@@ -48,7 +44,6 @@ export default function BarEditor(p: Props) {
   const many = barEnd > bar;
   const lo = starts[bar - 1];
   const hi = starts[bar];
-  const go = (b: number) => onSelect({ bar: Math.min(last, Math.max(1, b)), barEnd: Math.min(last, Math.max(1, b)) });
   const beatOf = (t: number) => Math.round(((t - lo) / data.tpb + 1) * 100) / 100;
   const roles = infos.map((i) => i.role);
 
@@ -66,28 +61,11 @@ export default function BarEditor(p: Props) {
   }
 
   const note = picked && picked.bar >= bar && picked.bar <= barEnd ? picked : null;
-  const noteEv = note ? eventsInBar(data.parts[note.role] ?? [], starts, note.bar)[note.index - 1]?.e : null;
-  const part = note ? partKey(note.role, roles) : "";
 
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="flex items-center gap-1">
-          <Btn onClick={() => go(bar - 1)} disabled={bar <= 1} label="앞 마디">
-            ◀
-          </Btn>
-          <span className="min-w-20 text-center text-sm font-semibold tabular-nums">{many ? `${bar}~${barEnd}마디` : `${bar}마디`}</span>
-          <Btn onClick={() => go(barEnd + 1)} disabled={barEnd >= last} label="다음 마디">
-            ▶
-          </Btn>
-          <Btn onClick={() => onSelect({ bar, barEnd: Math.min(last, barEnd + 1) })} disabled={barEnd >= last}>
-            ＋ 마디
-          </Btn>
-          {many && <Btn onClick={() => onSelect({ bar, barEnd: barEnd - 1 })}>− 마디</Btn>}
-          <Btn onClick={() => onSelect(null)} label="고르기 취소">
-            ✕
-          </Btn>
-        </div>
+        <BarNav selection={selection} last={last} onSelect={onSelect} />
         <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
           <span>{many ? `${bar}마디 코드` : "코드"}</span>
           {chords.map((c) => (
@@ -108,39 +86,7 @@ export default function BarEditor(p: Props) {
       </div>
 
       {/* 고른 음 */}
-      {note && noteEv && (
-        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/5 px-2 py-1.5">
-          <span className="mr-1 text-sm font-semibold">
-            {koName(note.note)} <span className="font-normal text-muted">({noteName(note.note)} · {lengthLabel(noteEv[1] / data.tpb)})</span>
-          </span>
-          <Btn disabled={busy} onClick={() => onMovePitch(note, 1)}>반음 ↑</Btn>
-          <Btn disabled={busy} onClick={() => onMovePitch(note, -1)}>반음 ↓</Btn>
-          <Btn disabled={busy} onClick={() => onMovePitch(note, 12)}>옥타브 ↑</Btn>
-          <Btn disabled={busy} onClick={() => onMovePitch(note, -12)}>옥타브 ↓</Btn>
-          {!asWritten && (
-            <select
-              disabled={busy}
-              aria-label="음 길이"
-              value={LENGTHS.find((l) => Math.abs(l.value - noteEv[1] / data.tpb) < 0.01)?.value ?? ""}
-              onChange={(e) => onEdit({ op: "set_length", part, bar: note.bar, index: note.index, length: Number(e.target.value) }, note)}
-              className="rounded border border-line bg-white px-1.5 py-1 text-xs"
-            >
-              <option value="" disabled>
-                {lengthLabel(noteEv[1] / data.tpb)}
-              </option>
-              {LENGTHS.map((l) => (
-                <option key={l.value} value={l.value}>
-                  {l.label}
-                </option>
-              ))}
-            </select>
-          )}
-          <Btn disabled={busy} danger onClick={() => onEdit({ op: "delete_note", part, bar: note.bar, index: note.index, note: note.note }, null)}>
-            지우기
-          </Btn>
-          <span className="hidden text-xs text-muted xl:inline">키보드: ↑↓ 반음 · Shift+↑↓ 옥타브 · ←→ 옆 음 · Del 지우기</span>
-        </div>
-      )}
+      <NoteBox {...p} note={note} />
 
       {/* 파트별 음 */}
       <div className="space-y-1.5">
@@ -229,15 +175,80 @@ export default function BarEditor(p: Props) {
         })}
       </div>
       {many && <p className="text-xs text-muted">음은 {bar}마디 것이 보입니다. 8↑·쉽게·비우기는 {bar}~{barEnd}마디 전체에 적용됩니다.</p>}
-      <Pending {...p} />
     </div>
   );
 }
 
-export function Pending({ pending, busy, onApply, onDiscard }: Pick<Props, "pending" | "busy" | "onApply" | "onDiscard">) {
+/** 고른 마디 옮기기·넓히기 */
+export function BarNav({ selection: { bar, barEnd }, last, onSelect }: { selection: Selection; last: number; onSelect: (s: Selection | null) => void }) {
+  const many = barEnd > bar;
+  const go = (b: number) => onSelect({ bar: Math.min(last, Math.max(1, b)), barEnd: Math.min(last, Math.max(1, b)) });
+  return (
+    <div className="flex items-center gap-1">
+      <Btn onClick={() => go(bar - 1)} disabled={bar <= 1} label="앞 마디">
+        ◀
+      </Btn>
+      <span className="min-w-20 text-center text-sm font-semibold tabular-nums">{many ? `${bar}~${barEnd}마디` : `${bar}마디`}</span>
+      <Btn onClick={() => go(barEnd + 1)} disabled={barEnd >= last} label="다음 마디">
+        ▶
+      </Btn>
+      <Btn onClick={() => onSelect({ bar, barEnd: Math.min(last, barEnd + 1) })} disabled={barEnd >= last}>
+        ＋ 마디
+      </Btn>
+      {many && <Btn onClick={() => onSelect({ bar, barEnd: barEnd - 1 })}>− 마디</Btn>}
+      <Btn onClick={() => onSelect(null)} label="고르기 취소">
+        ✕
+      </Btn>
+    </div>
+  );
+}
+
+/** 고른 음 하나 고치기 */
+export function NoteBox({
+  note, data, infos, starts, busy, asWritten, onEdit, onMovePitch,
+}: Pick<Props, "data" | "infos" | "starts" | "busy" | "asWritten" | "onEdit" | "onMovePitch"> & { note: NoteRef | null }) {
+  const noteEv = note ? eventsInBar(data.parts[note.role] ?? [], starts, note.bar)[note.index - 1]?.e : null;
+  if (!note || !noteEv) return null;
+  const part = partKey(note.role, infos.map((i) => i.role));
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/5 px-2 py-1.5">
+      <span className="mr-1 text-sm font-semibold">
+        {koName(note.note)} <span className="font-normal text-muted">({noteName(note.note)} · {lengthLabel(noteEv[1] / data.tpb)})</span>
+      </span>
+      <Btn disabled={busy} onClick={() => onMovePitch(note, 1)}>반음 ↑</Btn>
+      <Btn disabled={busy} onClick={() => onMovePitch(note, -1)}>반음 ↓</Btn>
+      <Btn disabled={busy} onClick={() => onMovePitch(note, 12)}>옥타브 ↑</Btn>
+      <Btn disabled={busy} onClick={() => onMovePitch(note, -12)}>옥타브 ↓</Btn>
+      {!asWritten && (
+        <select
+          disabled={busy}
+          aria-label="음 길이"
+          value={LENGTHS.find((l) => Math.abs(l.value - noteEv[1] / data.tpb) < 0.01)?.value ?? ""}
+          onChange={(e) => onEdit({ op: "set_length", part, bar: note.bar, index: note.index, length: Number(e.target.value) }, note)}
+          className="rounded border border-line bg-white px-1.5 py-1 text-xs"
+        >
+          <option value="" disabled>
+            {lengthLabel(noteEv[1] / data.tpb)}
+          </option>
+          {LENGTHS.map((l) => (
+            <option key={l.value} value={l.value}>
+              {l.label}
+            </option>
+          ))}
+        </select>
+      )}
+      <Btn disabled={busy} danger onClick={() => onEdit({ op: "delete_note", part, bar: note.bar, index: note.index, note: note.note }, null)}>
+        지우기
+      </Btn>
+      <span className="hidden text-xs text-muted xl:inline">키보드: ↑↓ 반음 · Shift+↑↓ 옥타브 · ←→ 옆 음 · Del 지우기</span>
+    </div>
+  );
+}
+
+export function Pending({ pending, busy, onApply, onDiscard }: { pending: ScoreEdit[]; busy: boolean; onApply: () => void; onDiscard: () => void }) {
   if (!pending.length) return null;
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-accent bg-white px-3 py-2">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-t-2 border-accent bg-white px-3 py-2">
       <span className="min-w-0 flex-1 text-xs text-muted">
         <b className="text-foreground">고친 곳 {pending.length}개</b> — {pending.slice(-3).map(describeEdit).join(", ")}
         {pending.length > 3 ? " 등" : ""}. 지금 채보음에는 이미 들립니다.

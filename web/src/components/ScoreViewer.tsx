@@ -79,6 +79,7 @@ export default function ScoreViewer({ xml, playable = true, selection, playingBa
   const svgBox = useRef<HTMLDivElement>(null);
   const tkRef = useRef<VerovioToolkit | null>(null);
   const [width, setWidth] = useState(0);
+  const [shown, setShown] = useState(0); // 가려졌다 다시 보인 횟수
   const [page, setPage] = useState(1);
   const [rendered, setRendered] = useState<Rendered | null>(null);
 
@@ -105,9 +106,13 @@ export default function ScoreViewer({ xml, playable = true, selection, playingBa
     const el = box.current;
     if (!el) return;
     let t: ReturnType<typeof setTimeout>;
+    let hidden = false;
     const ro = new ResizeObserver(([e]) => {
       clearTimeout(t);
-      t = setTimeout(() => setWidth(Math.round(e.contentRect.width)), 150);
+      const w = Math.round(e.contentRect.width);
+      if (hidden && w) setShown((n) => n + 1);
+      hidden = !w;
+      if (w) t = setTimeout(() => setWidth(w), 150);
     });
     ro.observe(el);
     return () => {
@@ -214,6 +219,7 @@ export default function ScoreViewer({ xml, playable = true, selection, playingBa
     const host = svgBox.current;
     if (!host || !rendered?.bars.length) return;
     const all = host.getBoundingClientRect();
+    if (!all.width) return; // 다른 탭에 가려 있음
     const boxesOf = (from: number, to: number): Box[] => {
       const out: Box[] = [];
       for (let b = from; b <= Math.min(to, rendered.bars.length); b++) {
@@ -241,12 +247,12 @@ export default function ScoreViewer({ xml, playable = true, selection, playingBa
       sel: selection ? boxesOf(selection.bar, selection.barEnd) : [],
       play: playingBar ? boxesOf(playingBar, playingBar) : [],
     });
-  }, [rendered, selection, playingBar]);
+  }, [rendered, selection, playingBar, shown]);
 
   // 고르거나 들리는 마디가 화면 밖이면 보이게
   useEffect(() => {
     const el = markBox.current?.firstElementChild;
-    if (el) reveal(el);
+    if (el?.getClientRects().length) reveal(el);
   }, [marks]);
 
   function clearLit() {

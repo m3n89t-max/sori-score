@@ -29,6 +29,7 @@ type Props = {
     tool: PenTool;
     grid: number; // 틱
     length: number; // 틱
+    height: number; // 음 그림 높이
     pitchOnly: boolean; // 올린 악보 그대로: 높이만
     onChange: (n: NoteRef, to: NoteChange) => void;
     onDraw: (to: NoteChange) => void;
@@ -95,11 +96,11 @@ export default function CompareStrip(p: Props) {
   }, [selection, secs, clamp, playing]);
 
   const waveH = peaks ? (compact ? 38 : 54) : 0;
-  const rollH = edit ? (compact ? 190 : 210) : compact ? 64 : 92;
+  const rollH = edit ? edit.height : compact ? 64 : 92;
   const H = HEAD + waveH + rollH;
   const OH = peaks ? (compact ? 30 : 40) : 22;
 
-  const range = useMemo(() => {
+  const fit = useMemo(() => {
     let a = 127;
     let b = 0;
     for (const i of infos) {
@@ -114,6 +115,15 @@ export default function CompareStrip(p: Props) {
     const more = Math.max(3, Math.ceil((24 - (b - a)) / 2)); // 위아래로 옮길 자리
     return { a: Math.max(21, a - more), b: Math.min(108, b + more) };
   }, [data, infos, hidden, editRole]);
+  // 편집 중에는 음이 범위를 벗어날 때만 다시 잡는다 (찍거나 끌 때마다 그림이 움직이면 방금 놓은 음을 놓친다)
+  const [held, setHeld] = useState({ role: editRole, ...fit });
+  const inside = useMemo(
+    () => !!editRole && (data.parts[editRole] ?? []).every(([, , ps]) => isDrums(editRole) || ps.every((q) => q >= held.a && q <= held.b)),
+    [data, editRole, held],
+  );
+  const keep = held.role === editRole && inside;
+  if (!keep && (held.role !== editRole || held.a !== fit.a || held.b !== fit.b)) setHeld({ role: editRole, ...fit });
+  const range = keep ? held : fit;
   const gridTicks = edit?.grid ?? data.tpb;
   const rowH = rollH / (range.b - range.a + 1);
   const x = (sec: number) => ((sec - v.from) / v.span) * width;

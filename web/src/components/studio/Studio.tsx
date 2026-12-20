@@ -15,9 +15,9 @@ import {
 import { changeNote, compact, copyBars, drawNote, pasteBars, type Clip } from "@/lib/edit-tools";
 import { useJob } from "@/lib/use-job";
 import ArrangePanel from "./ArrangePanel";
-import BarEditor, { Btn } from "./BarEditor";
+import { Btn, Pending } from "./BarEditor";
 import CompareStrip from "./CompareStrip";
-import EditPanel, { type PenTool } from "./EditPanel";
+import EditPanel, { type EditTab, type PenTool } from "./EditPanel";
 import Transport from "./Transport";
 
 type Props = {
@@ -29,7 +29,15 @@ type Props = {
   onOpenJob: (jobId: string) => void;
   onSelection: (s: Selection | null, parts: string[]) => void; // 대화에서 "이 부분"이 가리킬 마디와 이 악보의 파트
 };
-type Tool = "edit" | "bar" | "arrange" | "files";
+type Tab = "score" | "compare" | "edit" | "arrange" | "files";
+const TABS: { value: Tab; label: string }[] = [
+  { value: "score", label: "악보" },
+  { value: "compare", label: "비교 듣기" },
+  { value: "edit", label: "편집" },
+  { value: "arrange", label: "편곡" },
+  { value: "files", label: "내려받기" },
+];
+const NONE: Set<string> = new Set();
 type Sound = { root: string; buffer: AudioBuffer; peaks: Float32Array };
 
 /** 같은 곡의 다른 편성을 오갈 때 원음을 다시 받지 않게 마지막 곡 하나만 들고 있는다 */
@@ -50,9 +58,21 @@ function useNarrow() {
   );
 }
 
+/** 편집할 때 음 그림 높이: 작은 화면에서도 아래 도구가 보이게 화면 높이에 맞춘다 */
+function useRollHeight() {
+  return useSyncExternalStore(
+    (cb) => {
+      window.addEventListener("resize", cb);
+      return () => window.removeEventListener("resize", cb);
+    },
+    () => Math.min(360, Math.max(170, Math.round((window.innerHeight * (window.innerWidth < 640 ? 0.28 : 0.36)) / 20) * 20)),
+    () => 240,
+  );
+}
+
 /**
- * 악보 작업실 (3-14): 끝난 곡을 고르면 화면 전체로 열린다.
- * 위 = 원음 파형과 채보한 음을 마디마다 견주어 듣기, 가운데 = 마디 수정·기본 편곡·내려받기, 아래 = 악보.
+ * 악보 작업실 (3-14): 끝난 곡을 고르면 화면 전체로 열린다. 할 일마다 탭이 다르고, 탭에는 그 일에 필요한 것만 있다 (3-16).
+ * 악보(보고 듣기) · 비교 듣기(원음 파형과 채보음) · 편집(음 그림 + 도구) · 편곡 · 내려받기.
  * 대화창은 옆(휴대폰은 아래)에 함께 있다.
  */
 export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, onOpenJob, onSelection }: Props) {
@@ -86,10 +106,13 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
 
   const [selection, setSelection] = useState<Selection | null>(null);
   const [picked, setPicked] = useState<NoteRef | null>(null);
-  const [tool, setTool] = useState<Tool | null | undefined>(undefined); // undefined = 화면 크기에 맞춰 (넓으면 직접 편집 열림)
-  const shownTool = tool === undefined ? (narrow ? null : "edit") : tool;
+  const [tab, setTab] = useState<Tab>("score");
+  const chatFolded = useRef(false); // 휴대폰에서 자리를 내려고 이 화면이 접은 대화창은 악보로 돌아오면 다시 연다
+  const [redrawn, setRedrawn] = useState(false); // 방금 보낸 수정으로 악보가 다시 그려졌음
+  const rollHeight = useRollHeight();
 
   // 직접 편집 (3-15)
+  const [editTab, setEditTab] = useState<EditTab>("note");
   const [pen, setPen] = useState<PenTool>("select");
   const [editRole, setEditRole] = useState<string | null>(null);
   const [grid, setGrid] = useState(0.5);
@@ -98,7 +121,9 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   const [past, setPast] = useState<ScoreEdit[][]>([]); // 취소·다시 하기: 적용 전 수정 목록의 지난 모습
   const [future, setFuture] = useState<ScoreEdit[][]>([]);
 
-  const [mode, setMode] = useState<CompareMode>("alt");
+  const [compareMode, setCompareMode] = useState<CompareMode>("alt");
+  const [editMode, setEditMode] = useState<CompareMode>("score");
+  const mode: CompareMode = tab === "compare" ? compareMode : tab === "edit" ? editMode : "score";
   const [rate, setRate] = useState(1);
   const [loop, setLoop] = useState(false);
   const [balance, setBalance] = useState(0.5);
@@ -129,6 +154,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
           setPending([]);
           if (!mine.current) setNotice("악보가 바뀌어, 적용하지 않은 수정은 지웠습니다. 바뀐 악보에서 다시 고쳐 주세요.");
         }
+        if (mine.current) setRedrawn(true);
         mine.current = false;
       })
       .catch((e) => alive && setNotice(e instanceof Error ? e.message : "악보 음표를 받지 못했습니다"));
@@ -207,8 +233,8 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
     getPlayer().setOriginal(orig?.buffer ?? null);
   }, [orig]);
   useEffect(() => {
-    getPlayer().setMuted(muted);
-  }, [muted]);
+    getPlayer().setMuted(tab === "compare" ? muted : NONE); // 파트 끄기는 비교 듣기에서만
+  }, [muted, tab]);
   useEffect(() => {
     const onHide = () => {
       if (!document.hidden || !player.current?.playing) return;
@@ -256,7 +282,8 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
     const end = Math.max(orig?.buffer.duration ?? 0, map.toSec(starts[starts.length - 1]));
     let from = o.at ?? cursor;
     let to = end;
-    if (sel) {
+    if (sel && tab === "score" && sel.bar === sel.barEnd && !(o.loop ?? loop)) from = map.toSec(starts[sel.bar - 1]); // 악보: 고른 마디부터 끝까지
+    else if (sel) {
       from = map.toSec(starts[sel.bar - 1]);
       to = map.toSec(starts[Math.min(sel.barEnd, starts.length - 1)]);
     } else if (from >= end - 0.3) from = Math.min(0, map.toSec(starts[0]));
@@ -336,6 +363,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   // ---- 고치기 ----
   function change(next: ScoreEdit[]) {
     setNotice(null);
+    setRedrawn(false);
     setPast((h) => [...h.slice(-99), pending]);
     setFuture([]);
     setPending(next);
@@ -405,6 +433,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   async function send(edits: ScoreEdit[], reset = false) {
     if (busy) return;
     setNotice(null);
+    setRedrawn(false);
     setSending({ prev: status });
     mine.current = true;
     try {
@@ -446,7 +475,8 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   useEffect(() => {
     keys.current = (e) => {
       const el = e.target as HTMLElement;
-      if (el.closest?.("input:not([type=checkbox]), textarea, select, [contenteditable]") || e.altKey) return;
+      if (tab === "arrange" || tab === "files" || e.altKey) return;
+      if (el.closest?.("input:not([type=checkbox]), textarea, select, [contenteditable]")) return;
       if (e.ctrlKey || e.metaKey) {
         const k = e.key.toLowerCase();
         if (!data || !activePart || asWritten || busy) return;
@@ -454,7 +484,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
           e.preventDefault();
           if (k === "y" || e.shiftKey) redoLocal();
           else undoLocal();
-        } else if (selection && shownTool === "edit" && !window.getSelection()?.toString()) {
+        } else if (selection && tab === "edit" && !window.getSelection()?.toString()) {
           const cut: ScoreEdit = { op: "clear", part: partKey(activePart.role, roles), bar: selection.bar, bar_end: selection.barEnd };
           const here = () => copyBars(data, starts, [activePart.role], selection);
           const put = (c: Clip, bar: number) => {
@@ -510,10 +540,21 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
     return () => window.removeEventListener("keydown", on);
   }, []);
 
-  function openTool(t: Tool) {
-    const next = shownTool === t ? null : t;
-    setTool(next);
-    if (next && narrow) onChatOpen(false); // 휴대폰: 둘 다 열면 악보가 안 보인다
+  function openTab(t: Tab) {
+    if (t === tab) return;
+    if (active) stop();
+    setRedrawn(false);
+    setTab(t);
+    if (!narrow) return;
+    // 휴대폰: 대화창은 악보 탭에서만 함께 보인다 (다른 탭은 화면을 다 쓴다)
+    const full = t !== "score";
+    if (full && chatOpen) {
+      chatFolded.current = true;
+      onChatOpen(false);
+    } else if (!full && chatFolded.current) {
+      chatFolded.current = false;
+      onChatOpen(true);
+    }
   }
 
   const versions = items.filter((h) => (h.sourceJob ?? h.jobId) === root);
@@ -548,8 +589,8 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
       </Btn>
       <Btn
         onClick={() => {
+          chatFolded.current = false;
           onChatOpen(!chatOpen);
-          if (!chatOpen && narrow) setTool(null);
         }}
         label={chatOpen ? "대화창 접기" : "대화창 열기"}
       >
@@ -575,229 +616,242 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   }
 
   const checks = (summary.check_bars ?? summary.sheet?.check_bars ?? []).slice(0, 12);
+  const bars = selection ? `${selection.bar}${selection.barEnd > selection.bar ? `~${selection.barEnd}` : ""}마디` : null;
+  const withScore = tab === "score" || tab === "compare";
+  const strip = (editing: boolean) =>
+    data && map ? (
+      <CompareStrip
+        data={data}
+        infos={infos}
+        hidden={editing ? NONE : muted}
+        starts={starts}
+        map={map}
+        peaks={orig?.peaks ?? null}
+        duration={orig?.buffer.duration ?? 0}
+        selection={selection}
+        picked={picked}
+        cursor={cursor}
+        playing={play === "playing"}
+        where={where}
+        edit={
+          editing && activePart
+            ? {
+                role: activePart.role, tool: pen, grid: grid * data.tpb, length: noteLen * data.tpb, height: rollHeight, pitchOnly: asWritten,
+                onChange: dropNote, onDraw: placeNote, onErase: removePicked, onTap: (r, q) => !active && tap(r, q),
+              }
+            : null
+        }
+        onSelect={select}
+        onPickNote={pick}
+        onCursor={(sec) => {
+          setCursor(sec);
+          setSelection(null);
+          setPicked(null);
+          if (active && mode !== "alt") void start({ sel: null, at: sec });
+          else if (active) stop();
+        }}
+      />
+    ) : (
+      <p className="py-8 text-center text-sm text-muted">악보 음표를 받는 중…</p>
+    );
+  const transport = (modes: CompareMode[], setMode: (m: CompareMode) => void, parts: typeof infos, extra?: React.ReactNode) => (
+    <Transport
+      play={play}
+      now={now}
+      ready={!!data && !!map}
+      hasOriginal={!!orig}
+      label={tab === "score" && selection && selection.bar === selection.barEnd && !loop ? `${bars}부터` : bars ?? "처음부터"}
+      modes={modes}
+      mode={mode}
+      rate={rate}
+      loop={loop}
+      balance={balance}
+      infos={parts}
+      muted={muted}
+      onToggle={() => (active ? stop() : void start())}
+      onMode={(m) => {
+        setMode(m);
+        if (active) void start({ mode: m });
+      }}
+      onRate={(r) => {
+        setRate(r);
+        if (active) void start({ rate: r });
+      }}
+      onLoop={(l) => {
+        setLoop(l);
+        if (active) void start({ loop: l });
+      }}
+      onBalance={(v) => {
+        setBalance(v);
+        getPlayer().setBalance(v);
+      }}
+      onMuted={setMuted}
+    >
+      {extra}
+    </Transport>
+  );
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-paper/60">
       {header}
 
-      {/* 견주어 듣기 */}
-      <section aria-label="원음과 채보 견주어 듣기" className="shrink-0 space-y-1.5 border-b border-line bg-white px-2 py-2 sm:px-3">
-        {data && map ? (
-          <CompareStrip
-            data={data}
-            infos={infos}
-            hidden={muted}
-            starts={starts}
-            map={map}
-            peaks={orig?.peaks ?? null}
-            duration={orig?.buffer.duration ?? 0}
-            selection={selection}
-            picked={picked}
-            cursor={cursor}
-            playing={play === "playing"}
-            where={where}
-            edit={
-              shownTool === "edit" && activePart
-                ? {
-                    role: activePart.role, tool: pen, grid: grid * data.tpb, length: noteLen * data.tpb, pitchOnly: asWritten,
-                    onChange: dropNote, onDraw: placeNote, onErase: removePicked, onTap: (r, q) => !active && tap(r, q),
-                  }
-                : null
-            }
-            onSelect={select}
-            onPickNote={pick}
-            onCursor={(sec) => {
-              setCursor(sec);
-              setSelection(null);
-              setPicked(null);
-              if (active && mode !== "alt") void start({ sel: null, at: sec });
-              else if (active) stop();
-            }}
-          />
-        ) : (
-          <p className="py-8 text-center text-sm text-muted">악보 음표를 받는 중…</p>
-        )}
-        <Transport
-          play={play}
-          now={now}
-          ready={!!data && !!map}
-          hasOriginal={!!orig}
-          selection={selection}
-          mode={mode}
-          rate={rate}
-          loop={loop}
-          balance={balance}
-          infos={infos}
-          muted={muted}
-          onToggle={() => (active ? stop() : void start())}
-          onMode={(m) => {
-            setMode(m);
-            if (active) void start({ mode: m });
-          }}
-          onRate={(r) => {
-            setRate(r);
-            if (active) void start({ rate: r });
-          }}
-          onLoop={(l) => {
-            setLoop(l);
-            if (active) void start({ loop: l });
-          }}
-          onBalance={(v) => {
-            setBalance(v);
-            getPlayer().setBalance(v);
-          }}
-          onMuted={setMuted}
-        />
-        {soundMsg ? (
-          <p className="text-xs text-muted">{soundMsg}</p>
-        ) : !orig && map ? (
-          map.synced ? (
-            <p className="text-xs text-muted">
-              서버에 이 곡의 원음이 남아 있지 않습니다.{" "}
-              <label className="cursor-pointer text-accent-ink underline underline-offset-2 focus-within:outline-2 focus-within:outline-accent">
-                올렸던 파일을 골라 견주어 듣기
-                <input
-                  type="file"
-                  accept="audio/*,video/*"
-                  className="sr-only"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void openLocal(f);
-                  }}
-                />
-              </label>{" "}
-              (이 브라우저에서만 열고 올리지 않습니다)
-            </p>
-          ) : (
-            <p className="text-xs text-muted">악보에서 옮긴 곡이라 견줄 원음이 없습니다. 채보음은 들을 수 있습니다.</p>
-          )
-        ) : null}
-      </section>
+      <nav aria-label="작업실" className="flex shrink-0 items-center border-b border-line bg-white px-1 sm:px-2">
+        {TABS.map((t) => (
+          <button
+            key={t.value}
+            type="button"
+            aria-current={tab === t.value ? "page" : undefined}
+            onClick={() => openTab(t.value)}
+            className={`-mb-px whitespace-nowrap border-b-2 px-2.5 py-2 text-sm transition sm:px-4 ${
+              tab === t.value ? "border-accent font-medium text-accent-ink" : "border-transparent text-muted hover:text-foreground"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+        <span className="ml-auto truncate px-1 text-xs text-muted" aria-live="polite">
+          {busy && base ? "그리는 중…" : ""}
+        </span>
+      </nav>
+      {notice && (
+        <p className="flex shrink-0 items-start gap-2 border-b border-line bg-white px-3 py-1.5 text-xs text-red-600" role="alert">
+          <span className="flex-1">{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} aria-label="알림 닫기">
+            ✕
+          </button>
+        </p>
+      )}
+      {redrawn && !busy && !withScore && (
+        <p className="flex shrink-0 items-center gap-2 border-b border-line bg-white px-3 py-1.5 text-xs" role="status">
+          악보를 다시 그렸습니다.
+          <Btn onClick={() => openTab("score")}>악보에서 보기</Btn>
+        </p>
+      )}
 
-      {/* 도구 */}
-      <section className="flex max-h-[38%] shrink-0 flex-col border-b border-line bg-white" aria-label="악보 도구">
-        <div className="flex shrink-0 items-center gap-1 px-2 pt-1 sm:px-3">
-          {(
-            [
-              ["edit", "직접 편집"],
-              ["bar", "음 목록"],
-              ["arrange", "편곡"],
-              ["files", "내려받기"],
-            ] as const
-          ).map(([t, label]) => (
-            <button
-              key={t}
-              type="button"
-              aria-expanded={shownTool === t}
-              onClick={() => openTool(t)}
-              className={`whitespace-nowrap border-b-2 px-2.5 py-1.5 text-sm transition ${
-                shownTool === t ? "border-accent font-medium text-accent-ink" : "border-transparent text-muted hover:text-foreground"
-              }`}
-            >
-              {label}
-              {t === "edit" && pending.length > 0 && <span className="ml-1 rounded-full bg-accent px-1.5 text-[10px] text-white">{pending.length}</span>}
-            </button>
-          ))}
-          <span className="ml-auto truncate text-xs text-muted" aria-live="polite">
-            {busy && base ? "악보를 다시 그리는 중…" : ""}
-          </span>
+      {tab === "score" && (
+        <section aria-label="악보 듣기" className="shrink-0 border-b border-line bg-white px-2 py-1.5 sm:px-3">
+          {transport(
+            ["score"],
+            () => {},
+            [],
+            selection && (
+              <span className="flex flex-wrap items-center gap-1.5">
+                <Btn onClick={() => openTab("compare")}>원음과 비교</Btn>
+                <Btn onClick={() => openTab("edit")}>이 마디 편집</Btn>
+                <Btn onClick={() => select(null)} label="고르기 취소">
+                  ✕
+                </Btn>
+              </span>
+            ),
+          )}
+        </section>
+      )}
+
+      {tab === "compare" && (
+        <section aria-label="원음과 채보 견주어 듣기" className="shrink-0 space-y-1.5 border-b border-line bg-white px-2 py-2 sm:px-3">
+          {strip(false)}
+          {transport(["alt", "orig", "score", "both"], setCompareMode, infos, selection && <Btn onClick={() => openTab("edit")}>이 마디 편집</Btn>)}
+          {soundMsg ? (
+            <p className="text-xs text-muted">{soundMsg}</p>
+          ) : !orig && map ? (
+            map.synced ? (
+              <p className="text-xs text-muted">
+                서버에 이 곡의 원음이 남아 있지 않습니다.{" "}
+                <label className="cursor-pointer text-accent-ink underline underline-offset-2 focus-within:outline-2 focus-within:outline-accent">
+                  올렸던 파일을 골라 견주어 듣기
+                  <input
+                    type="file"
+                    accept="audio/*,video/*"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void openLocal(f);
+                    }}
+                  />
+                </label>{" "}
+                (이 브라우저에서만 열고 올리지 않습니다)
+              </p>
+            ) : (
+              <p className="text-xs text-muted">악보에서 옮긴 곡이라 견줄 원음이 없습니다. 채보음은 들을 수 있습니다.</p>
+            )
+          ) : null}
+        </section>
+      )}
+
+      {tab === "edit" && (
+        <div className="min-h-0 flex-1 overflow-y-auto bg-white">
+          <section aria-label="음 그림" className="space-y-1.5 px-2 pt-2 sm:px-3">
+            {strip(true)}
+            {transport(orig ? ["score", "orig"] : ["score"], setEditMode, [])}
+          </section>
+          {data && activePart && (
+            <EditPanel
+              tab={editTab}
+              onTab={setEditTab}
+              data={data}
+              infos={infos}
+              starts={starts}
+              selection={selection}
+              picked={picked}
+              active={activePart}
+              tool={pen}
+              grid={grid}
+              length={noteLen}
+              clip={clip}
+              busy={busy}
+              asWritten={asWritten}
+              canUndo={pending.length > 0}
+              canRedo={future.length > 0}
+              onActive={(r) => {
+                setEditRole(r);
+                setPicked(null);
+                if (isDrums(r)) setPen("select");
+              }}
+              onTool={setPen}
+              onGrid={setGrid}
+              onLength={setNoteLen}
+              onClip={setClip}
+              onEdits={editMany}
+              onEdit={edit}
+              onMovePitch={movePitch}
+              onSelect={select}
+              onPick={pick}
+              onUndo={undoLocal}
+              onRedo={redoLocal}
+            />
+          )}
         </div>
-        {notice && (
-          <p className="flex items-start gap-2 px-3 py-1 text-xs text-red-600" role="alert">
-            <span className="flex-1">{notice}</span>
-            <button type="button" onClick={() => setNotice(null)} aria-label="알림 닫기">
-              ✕
-            </button>
-          </p>
-        )}
-        {shownTool && data && (
-          <div className="min-h-0 overflow-y-auto border-t border-line px-3 py-2.5">
-            {shownTool === "edit" && activePart && (
-              <EditPanel
-                data={data}
-                infos={infos}
-                starts={starts}
-                selection={selection}
-                active={activePart}
-                tool={pen}
-                grid={grid}
-                length={noteLen}
-                clip={clip}
-                pending={pending}
-                busy={busy}
-                asWritten={asWritten}
-                canUndo={pending.length > 0}
-                canRedo={future.length > 0}
-                onActive={(r) => {
-                  setEditRole(r);
-                  setPicked(null);
-                  if (isDrums(r)) setPen("select");
-                }}
-                onTool={setPen}
-                onGrid={setGrid}
-                onLength={setNoteLen}
-                onClip={setClip}
-                onEdits={editMany}
-                onUndo={undoLocal}
-                onRedo={redoLocal}
-                onApply={() => apply()}
-                onDiscard={() => {
-                  change([]);
-                  setPicked(null);
-                }}
-              />
-            )}
-            {shownTool === "bar" && (
-              <BarEditor
-                data={data}
-                infos={infos}
-                starts={starts}
-                selection={selection}
-                picked={picked}
-                pending={pending}
-                busy={busy}
-                asWritten={asWritten}
-                onSelect={select}
-                onPick={pick}
-                onEdit={edit}
-                onMovePitch={movePitch}
-                onApply={() => apply()}
-                onDiscard={() => {
-                  change([]);
-                  setPicked(null);
-                }}
-              />
-            )}
-            {shownTool === "arrange" && (
-              <ArrangePanel
-                item={item}
-                status={done}
-                infos={infos}
-                musicKey={summary.key ?? data.key}
-                tempo={summary.tempo ?? data.tempo}
-                busy={busy}
-                asWritten={asWritten}
-                onEdit={apply}
-                onOpenJob={onOpenJob}
-              />
-            )}
-            {shownTool === "files" && <Downloads apiUrl={apiUrl} jobId={item.jobId} accessKey={key} status={done} />}
-          </div>
-        )}
-        {shownTool !== "bar" && shownTool !== "edit" && pending.length > 0 && (
-          <div className="flex items-center gap-2 border-t border-line px-3 py-1.5 text-xs">
-            <span className="flex-1 text-muted">고친 곳 {pending.length}개가 아직 악보에 없습니다.</span>
-            <Btn onClick={() => apply()} disabled={busy}>
-              악보에 적용
-            </Btn>
-          </div>
-        )}
-      </section>
+      )}
 
-      {/* 악보 */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      {(tab === "arrange" || tab === "files") && (
+        <div className="min-h-0 flex-1 overflow-y-auto bg-white">
+          <div className="mx-auto w-full max-w-4xl px-4 py-5">
+            {tab === "files" ? (
+              <Downloads apiUrl={apiUrl} jobId={item.jobId} accessKey={key} status={done} />
+            ) : (
+              data && (
+                <ArrangePanel
+                  item={item}
+                  status={done}
+                  infos={infos}
+                  musicKey={summary.key ?? data.key}
+                  tempo={summary.tempo ?? data.tempo}
+                  busy={busy}
+                  asWritten={asWritten}
+                  onEdit={apply}
+                  onOpenJob={onOpenJob}
+                />
+              )
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 악보: 다른 탭에서는 가려만 둔다 (다시 그리는 데 몇 초 걸리므로) */}
+      <div className={withScore ? "min-h-0 flex-1 overflow-y-auto" : "hidden"}>
         <div className="mx-auto w-full max-w-5xl space-y-3 px-2 py-3 sm:px-4">
-          <ResultNotes status={done} />
-          {checks.length > 0 && (
+          {tab === "score" && <ResultNotes status={done} />}
+          {tab === "score" && checks.length > 0 && (
             <div className="flex flex-wrap items-center gap-1 text-xs text-muted">
               확인해 볼 마디
               {checks.map((b) => (
@@ -818,6 +872,18 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
           </div>
         </div>
       </div>
+
+      {pending.length > 0 && (
+        <Pending
+          pending={pending}
+          busy={busy}
+          onApply={() => apply()}
+          onDiscard={() => {
+            change([]);
+            setPicked(null);
+          }}
+        />
+      )}
     </div>
   );
 }
