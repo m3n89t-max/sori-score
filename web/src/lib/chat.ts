@@ -55,6 +55,9 @@ export type EditInput = {
 /** 악보 읽기 (read_score 도구, 3-3): 한 파트의 마디 범위를 글로 받는다 */
 export type ReadInput = { job_id: string; part: "melody" | "accomp" | "piano" | "bass" | "harmony" | "drums"; bar: number; bar_end: number };
 
+/** 고른 마디를 원음에서 다시 듣고 고치기 (relisten_bars 도구, 3-17) */
+export type RelistenInput = { job_id: string; bar: number; bar_end: number };
+
 /** 악보 패널에 보이는 곡 — 대화 요청마다 같이 보내 "이 곡"이 무엇인지 알린다 */
 export type Viewing = {
   jobId: string;

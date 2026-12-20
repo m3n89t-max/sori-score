@@ -64,6 +64,7 @@ LINK_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com", "vimeo.com", "s
 LINK_TIMEOUT = 240                          # 링크에서 소리 받기 제한 시간(초)
 ARRANGEMENTS = ("score", "duet", "trio", "quartet", "custom")
 SOURCES = ("vocals", "guitar", "bass", "drums", "piano")   # 곡에 있는 파트. 보통은 비워 두고 엔진이 자동 감지
+MAX_RELISTEN = 100                          # 한 곡에서 마디를 다시 듣고 고칠 수 있는 횟수 (3-17)
 MAX_REARRANGE = 30                          # 한 곡에서 다시 편곡할 수 있는 횟수 (남용 방지)
 STAGE_PROGRESS_ARRANGING = 80               # pipeline.STAGE_PROGRESS["arranging"]
 INSTRUMENTS = ("guitar", "classical")
@@ -686,6 +687,69 @@ def process_arrange(job_id: str) -> dict:
         return _set_status(job_id, status="error", error=str(e)[-1500:], seconds=round(_now() - started, 1))
 
 
+# ---------- 마디 다시 듣고 고치기 (3-17, relisten.py) ------------------------------------------------------------
+def _relisten(job_id: str, device: str, multi_model) -> dict | None:
+    """고른 마디를 남겨 둔 원곡 소리에서 다시 듣고 수정 하나를 돌려준다. 악기를 나눠야 하는 곡인데 GPU 가 아니면 None."""
+    import sys
+    import tempfile
+    sys.path.insert(0, REMOTE_ENGINE)
+    import analysis as A
+    import relisten as RL
+    jobs_volume.reload()
+    st = _job_status(job_id) or {}
+    ids = [j for j in (st.get("source_job"), job_id) if j]
+    src = next((p for j in ids if (p := JOBS_ROOT / j / "out" / FILE_NAMES["analysis"]).exists()), None)
+    sound = next((p for j in ids if (p := JOBS_ROOT / j / SOUND_FILE).exists()), None)
+    if src is None or sound is None:
+        raise RL.NotHeard("보관 중인 원곡 소리가 없어 다시 들을 수 없습니다")
+    an, _ = RL.apply(A.load(src), st.get("edits"))
+    if device == "cpu" and not RL.whole_mix(an):
+        return None
+    ask = st["relisten"]
+    return RL.run(sound, an, ask["bar"], ask["bar_end"], Path(tempfile.mkdtemp()), device, multi_model)
+
+
+@app.function(image=image, gpu=GPU, cpu=4.0, memory=12288, timeout=900,
+              volumes={"/data": jobs_volume, "/models": models_volume.read_only()})
+def relisten_stems(job_id: str) -> dict:
+    """노래·밴드 곡: 그 부분의 악기를 나눈 뒤 파트마다 다시 듣는다."""
+    import sys
+    sys.path.insert(0, REMOTE_ENGINE)
+    import relisten as RL
+    try:
+        return {"edit": _relisten(job_id, _device(), _multi_model)}
+    except RL.NotHeard as e:
+        return {"error": str(e)}
+
+
+@app.function(image=image, cpu=2.0, memory=4096, timeout=1500, volumes={"/data": jobs_volume})
+def process_relisten(job_id: str) -> dict:
+    """고른 마디를 다시 듣고(status "relisten": bar·bar_end) 수정으로 더한 뒤 악보를 다시 그린다. 안 되면 악보는 그대로."""
+    import sys
+    import traceback
+    sys.path.insert(0, REMOTE_ENGINE)
+    import relisten as RL
+    before = list((_job_status(job_id) or {}).get("edits") or [])
+    try:
+        op = _relisten(job_id, "cpu", _multi_model)
+        if op is None:
+            got = relisten_stems.remote(job_id)
+            if got.get("error"):
+                raise RL.NotHeard(got["error"])
+            op = got["edit"]
+    except Exception as e:  # noqa: BLE001
+        if not isinstance(e, RL.NotHeard):
+            traceback.print_exc()
+        why = str(e) if isinstance(e, RL.NotHeard) else "원음을 다시 듣지 못했습니다. 잠시 뒤 다시 해 주세요"
+        if ((_job_status(job_id) or {}).get("relisten") or {}).get("redraw"):      # 함께 보낸 다른 수정은 적용한다
+            _set_status(job_id, edit_error=why)
+            return process_arrange.local(job_id)
+        return _set_status(job_id, status="done", progress=100, message="완료", eta_seconds=0, edit_error=why)
+    _set_status(job_id, edits=before + [op], edits_before=before, status="arranging", progress=STAGE_PROGRESS_ARRANGING,
+                message="다시 들은 음으로 악보 그리는 중", eta_seconds=10)
+    return process_arrange.local(job_id)
+
+
 def preview_xml(xml: str, measures: int) -> str:
     """MusicXML 의 각 파트에서 앞 `measures` 마디만 남긴다 (비회원 맛보기)."""
     import xml.etree.ElementTree as ET
@@ -1138,6 +1202,45 @@ def api():
         _set_status(job_id, call_id=call.object_id)
         return JSONResponse({"job_id": job_id, "edits": E.describe(current), "count": len(current)}, status_code=202)
 
+    @web.post("/jobs/{job_id}/relisten")
+    async def relisten_job(job_id: str, request: Request, authorization: str | None = Header(default=None),
+                           x_access_key: str | None = Header(default=None), key: str | None = Query(default=None)):
+        """고른 마디를 원음에서 다시 듣고 고친다 (3-17). 본문 JSON: {"bar", "bar_end", "edits": 먼저 적용할 수정(선택)}.
+        1~2분 뒤 version 이 오르거나, 고칠 것이 없으면 악보는 그대로 두고 edit_error 에 까닭이 적힌다."""
+        import sys
+        sys.path.insert(0, REMOTE_ENGINE)
+        import edits as E
+        import relisten as RL
+        st = job_auth(job_id, authorization, x_access_key, key)
+        if st.get("plan") == "preview":
+            raise HTTPException(403, "맛보기 악보는 수정할 수 없습니다. 회원가입 후 전체 악보로 열어 주세요")
+        if st.get("status") != "done":
+            raise HTTPException(409, "변환이 아직 끝나지 않았습니다")
+        try:
+            body = await request.json()
+            bar = int(body.get("bar") or 0)
+            bar_end = max(bar, int(body.get("bar_end") or bar))
+            RL.check({"origin": st.get("origin")}, bar, bar_end)
+        except RL.NotHeard as e:
+            raise HTTPException(400, str(e)) from e
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(400, "bar·bar_end 가 든 JSON 본문이 필요합니다") from e
+        new = check_edits(body.get("edits"))
+        current = list(st.get("edits") or []) + new
+        if len(current) >= E.MAX_EDITS:
+            raise HTTPException(429, f"한 곡에 수정은 {E.MAX_EDITS}개까지입니다")
+        if int(st.get("relistened", 0)) >= MAX_RELISTEN:
+            raise HTTPException(429, f"한 곡에서 {MAX_RELISTEN}번까지 다시 들을 수 있습니다")
+        _reload()
+        if sound_file(job_id, st) is None:
+            raise HTTPException(410, "보관 중인 원곡 소리가 없어 다시 들을 수 없습니다. 음원을 다시 올려 주세요")
+        _set_status(job_id, edits=current, edits_before=None, edit_error=None, relisten={"bar": bar, "bar_end": bar_end, "redraw": bool(new)},
+                    relistened=int(st.get("relistened", 0)) + 1, status="transcribing", progress=30,
+                    message=f"{bar}{f'~{bar_end}' if bar_end > bar else ''}마디 원음을 다시 듣는 중 (1~2분)", eta_seconds=90)
+        call = process_relisten.spawn(job_id)
+        _set_status(job_id, call_id=call.object_id)
+        return JSONResponse({"job_id": job_id, "bar": bar, "bar_end": bar_end}, status_code=202)
+
     @web.post("/jobs/{job_id}/unlock", dependencies=[Depends(auth)])
     def unlock_job(job_id: str, user: str | None = Query(default=None)):
         """맛보기 → 전체 악보 (Next.js 서버가 회원의 곡 1개를 차감한 뒤 부른다)."""
@@ -1203,7 +1306,8 @@ def api():
             try:
                 an = json.loads(path.read_text(encoding="utf-8"))
                 rhythm.fix_tempo(an)                       # analysis.load 와 같은 격자
-                beats = E.timeline(an)
+                import relisten
+                beats = E.timeline(relisten.apply(an, st.get("edits"))[0])     # 다시 들은 마디는 박 자리도 다시 잡았다
             except Exception as e:  # noqa: BLE001 — 예전 형식의 분석 파일: 파형 없이 악보만
                 print(f"[api] timeline {job_id}: {e!r}")
             finally:

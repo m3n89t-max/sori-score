@@ -93,6 +93,13 @@ def duration_seconds(wav: Path) -> float:
     return float(out.strip() or 0)
 
 
+def cut_audio(src: Path, dst: Path, start: float, seconds: float) -> Path:
+    """소리의 한 부분만 wav 로 (마디 다시 듣기, relisten.py)."""
+    _sh(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start:.3f}", "-t", f"{seconds:.3f}", "-i", str(src), "-vn",
+         "-ac", "2", "-ar", "44100", str(dst)])
+    return dst
+
+
 def separate(wav: Path, out_dir: Path, device: str) -> Path:
     """Demucs htdemucs_6s -> out_dir/{vocals,guitar,bass,drums,other,piano}.wav"""
     tmp = out_dir / "_demucs"
@@ -201,8 +208,9 @@ ARRANGEMENTS = ("score", *PARTS, "custom")
 def arrange(an: dict, out_base: Path, arrangement: str, instrument: str, level: str, title: str,
             parts: list[dict] | None = None, edits: list[dict] | None = None) -> dict:
     import edits as E
-    import written
-    shift, rest = E.split_song(edits)
+    import relisten
+    an, rest = relisten.apply(an, edits)           # 원음을 다시 듣고 고친 마디 (3-17): 채보 결과부터 바꾼다
+    shift, rest = E.split_song(rest)
     if shift:                                      # 곡 전체 조옮김: 채보 결과를 옮긴 뒤 새 조로 편곡
         an = E.shift_analysis(an, shift)
     summary = _arrange(an, out_base, arrangement, instrument, level, title, parts, rest, shift)

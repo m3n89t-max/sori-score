@@ -317,6 +317,7 @@ export function describeEdit(e: ScoreEdit): string {
     case "clear": return `${bars}${role} 비움`;
     case "write_bars": return `${bars}${role} 직접 편집`;
     case "simplify": return `${bars}${role} 단순하게`;
+    case "heard": return `${bars}원음을 다시 듣고 고침`;
     case "set_chord": return `${bars}${e.beat && e.beat > 1 ? `${e.beat}박 ` : ""}코드 → ${e.chord}`;
     default: return e.op;
   }

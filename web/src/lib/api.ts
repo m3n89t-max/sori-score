@@ -36,7 +36,7 @@ export type JobStatus = {
 /** 악보 부분 수정 한 건 (3-3). 쓰지 않는 값은 비워 둔다. engine/edits.py 와 같은 뜻 */
 export type ScoreEdit = {
   op: "set_pitch" | "delete_note" | "transpose" | "clear" | "simplify" | "set_chord" | "remove_part" | "set_tempo" | "set_style"
-    | "add_note" | "set_length" | "write_bars" | "transpose_song";
+    | "add_note" | "set_length" | "write_bars" | "transpose_song" | "heard";
   part?: string; // melody·accomp·piano·bass·harmony·drums. 같은 역할이 둘이면 "accomp 1"·"accomp 2" 로 하나만
   bar?: number;
   bar_end?: number;
@@ -50,10 +50,17 @@ export type ScoreEdit = {
   note?: number; // set_pitch·delete_note: 화음 안에서 고칠 음 (MIDI 번호). 없으면 맨 윗음
   length?: number; // add_note·set_length: 길이(박)
   notes?: [number, number, number[]][]; // write_bars: [bar 첫 박부터 틱, 길이 틱, 음들]
+  // heard (3-17): 원음을 다시 듣고 고친 마디. 서버(engine/relisten.py)가 만들고 화면은 되돌려보내기만 한다
+  added?: number;
+  removed?: number;
+  moved?: number;
+  parts?: Record<string, unknown>;
+  drop?: Record<string, unknown>;
+  beats?: unknown[];
 };
 
 /** 다른 편성으로 다시 편곡할 때도 따라가는 수정 (engine/edits.py SONG_OPS) */
-export const SONG_OPS: ScoreEdit["op"][] = ["transpose_song", "set_tempo", "set_chord", "set_style"];
+export const SONG_OPS: ScoreEdit["op"][] = ["heard", "transpose_song", "set_tempo", "set_chord", "set_style"];
 export const songEdits = (edits?: ScoreEdit[] | null) => (edits ?? []).filter((e) => SONG_OPS.includes(e.op));
 
 export type FileKind = "musicxml" | "midi" | "pdf" | "tab_pdf" | "gp5" | "analysis" | "parts" | "mp3";
@@ -305,6 +312,18 @@ export async function editJob(
   });
   if (!res.ok) throw new ApiError(await readError(res, "수정을 적용하지 못했습니다"), res.status);
   return res.json();
+}
+
+export const MAX_RELISTEN_BARS = 16; // engine/relisten.py MAX_BARS
+
+/** 고른 마디를 원음에서 다시 듣고 고치기 (3-17). 1~2분 뒤 version 이 오르거나, 고칠 것이 없으면 edit_error 에 까닭. */
+export async function relistenJob(apiUrl: string, jobId: string, accessKey: string, bar: number, barEnd: number, edits: ScoreEdit[] = []): Promise<void> {
+  const res = await fetch(`${apiUrl}/jobs/${jobId}/relisten`, {
+    method: "POST",
+    headers: { "X-Access-Key": accessKey, "Content-Type": "application/json" },
+    body: JSON.stringify({ bar, bar_end: barEnd, edits }),
+  });
+  if (!res.ok) throw new ApiError(await readError(res, "원음을 다시 듣지 못했습니다"), res.status);
 }
 
 /** 역할별 음표 목록 (parts.json) — 대화에서 악보를 읽을 때 */

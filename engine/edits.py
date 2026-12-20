@@ -17,6 +17,8 @@ op            필요한 값
   set_tempo   tempo
   write_bars  part, bar, bar_end, notes([[첫 마디 시작부터 틱, 길이 틱, [MIDI 번호…]], …])  → 그 마디들을 이 음으로 다시 씀
               (작업실 "직접 편집": 끌어 옮기기·붙여넣기·화음·반주 모양을 화면이 계산해 결과만 보낸다)
+  heard       bar, bar_end, parts({채보 결과의 파트: 음 목록}), drop, beats, added, removed, moved  → 원음을 다시 듣고 고친 마디
+              (relisten.py 가 만든다. 채보 결과에 먼저 적용되므로 어느 편성에나 이어진다)
   transpose_song semitones  → 곡 전체 조옮김 (코드·조표 포함, 드럼 제외). 새 조로 다시 편곡한다 (split_song)
   set_style   part(accomp), style(strum·arpeggio·block·boomchick·auto), bar·bar_end(없으면 곡 전체)  → 반주법 (accomp.py)
 """
@@ -28,9 +30,10 @@ from pathlib import Path
 
 TPB = 960
 OPS = ("set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "remove_part", "set_tempo", "set_style",
-       "add_note", "set_length", "write_bars", "transpose_song")
-SONG_OPS = ("transpose_song", "set_tempo", "set_chord", "set_style")     # 다른 편성으로 다시 편곡할 때도 따라가는 수정 (음 하나하나가 아닌 것)
-NO_PART = ("set_chord", "set_tempo", "transpose_song")
+       "add_note", "set_length", "write_bars", "transpose_song", "heard")
+SONG_OPS = ("heard", "transpose_song", "set_tempo", "set_chord", "set_style")     # 다른 편성으로 다시 편곡할 때도 따라가는 수정 (음 하나하나가 아닌 것)
+NO_PART = ("set_chord", "set_tempo", "transpose_song", "heard")
+HEARD_PARTS = ("melody", "piano", "bass", "guitar_easy", "guitar_faithful")      # heard: 채보 결과(analysis)의 파트
 MAX_SHIFT = 11              # 조옮김 한 번에 반음 수 (옥타브는 파트별 transpose 로)
 MAX_LENGTH = 16             # 음 길이 상한 (박)
 MAX_WRITE = 2000            # write_bars 한 번에 음(이벤트) 수
@@ -83,6 +86,27 @@ def _notes(notes) -> list[list]:
     return sorted(out, key=lambda x: x[0])
 
 
+def _heard(e: dict) -> dict:
+    """heard 검사: 화면이 되돌리기·다시 편곡 때 그대로 돌려보낸다."""
+    import relisten
+    bar, end = int(e.get("bar") or 0), int(e.get("bar_end") or e.get("bar") or 0)
+    parts, drop, beats = e.get("parts"), e.get("drop") or {}, e.get("beats") or []
+    if not 1 <= bar <= end <= 2000 or end - bar >= relisten.MAX_BARS:
+        raise ValueError("heard 의 마디 범위가 올바르지 않습니다")
+    if not isinstance(parts, dict) or not isinstance(drop, dict) or not {*parts, *drop} <= set(HEARD_PARTS):
+        raise ValueError(f"heard 의 parts 는 {HEARD_PARTS} 중에서")
+    if not isinstance(beats, list) or len(beats) > 200:
+        raise ValueError("heard 의 beats 가 올바르지 않습니다")
+    c = {"op": "heard", "bar": bar, "bar_end": end, "parts": {k: _notes(v) for k, v in parts.items()},
+         "added": max(0, int(e.get("added") or 0)), "removed": max(0, int(e.get("removed") or 0)),
+         "moved": max(0, int(e.get("moved") or 0))}
+    if drop:
+        c["drop"] = {k: [[int(t), _midi(p)] for t, p in v[:100]] for k, v in drop.items()}
+    if beats:
+        c["beats"] = [[int(k), float(s)] for k, s in beats]
+    return c
+
+
 def validate(edits) -> list[dict]:
     """API 입력 검사: op 와 필요한 값이 맞는지. 쓰지 않는 값은 버린다."""
     if not isinstance(edits, list) or len(edits) > MAX_EDITS:
@@ -93,6 +117,9 @@ def validate(edits) -> list[dict]:
             raise ValueError(f"op 는 {OPS} 중 하나")
         op = e["op"]
         c: dict = {"op": op}
+        if op == "heard":
+            out.append(_heard(e))
+            continue
         if op == "set_style":
             if e.get("style") not in STYLES:
                 raise ValueError(f"style 은 {STYLES} 중 하나 (받은 값: {e.get('style')})")
@@ -430,6 +457,9 @@ def describe(edits: list[dict]) -> list[str]:
             out.append(f"{e['part']} 파트 뺌")
         elif op == "set_tempo":
             out.append(f"♩= {e['tempo']}")
+        elif op == "heard":
+            where = f"{e['bar']}~{e['bar_end']}마디" if e["bar_end"] > e["bar"] else f"{e['bar']}마디"
+            out.append(f"{where} 원음을 다시 듣고 고침 (더한 음 {e['added']}, 뺀 음 {e['removed']}, 자리 옮긴 음 {e['moved']})")
         elif op == "transpose_song":
             out.append(f"곡 전체 {e['semitones']:+d}반음 조옮김")
         elif op == "add_note":

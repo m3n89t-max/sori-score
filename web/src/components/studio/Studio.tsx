@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import JobCard from "../JobCard";
 import { Downloads, ResultNotes, ScoreBlock } from "../ResultPanel";
 import type { ScorePick } from "../ScoreViewer";
-import { editJob, fetchParts, fetchSound, fetchTimeline, logArrangement, type JobStatus, type ScoreEdit } from "@/lib/api";
+import { MAX_RELISTEN_BARS, editJob, fetchParts, fetchSound, fetchTimeline, logArrangement, relistenJob, type JobStatus, type ScoreEdit } from "@/lib/api";
 import { ComparePlayer, decodeMono, peaksOf, type CompareMode, type CompareTrack, type Where } from "@/lib/compare-player";
 import { history, useHistory, type HistoryItem } from "@/lib/history";
 import type { PartsJson } from "@/lib/score-text";
@@ -102,6 +102,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   const [pending, setPending] = useState<ScoreEdit[]>(() => drafts.get(item.jobId)?.edits ?? []);
   const [sending, setSending] = useState<{ prev: JobStatus | null } | null>(null);
   const mine = useRef(false); // 지금 기다리는 새 판이 이 화면에서 보낸 수정인지
+  const [watching, setWatching] = useState(false); // 서버가 일하는 중이었는지 (끝난 순간을 알려고)
   const [notice, setNotice] = useState<string | null>(null);
 
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -190,12 +191,17 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
     return () => {
       alive = false;
     };
-  }, [apiUrl, item.jobId, key, root, ready]);
+  }, [apiUrl, item.jobId, key, root, ready, version]); // version: 다시 들은 마디는 박 자리도 바뀐다
 
   // 수정이 서버에서 실패했으면 알리고, 고친 것은 그대로 둔다 (보낸 뒤에 새로 읽은 상태만 본다)
   if (sending && status && status !== sending.prev && status.status === "done" && status.edit_error) {
     setSending(null);
-    setNotice(`수정을 적용하지 못해 악보는 그대로 두었습니다: ${status.edit_error}`);
+    setNotice(`악보는 그대로 두었습니다: ${status.edit_error}`);
+  }
+  // 대화로 시작한 수정·다시 듣기가 안 됐을 때도 알린다
+  if (working !== watching) {
+    setWatching(working);
+    if (!working && !sending && status?.status === "done" && status.edit_error) setNotice(`악보는 그대로 두었습니다: ${status.edit_error}`);
   }
 
   // ---- 계산 ----
@@ -430,14 +436,21 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   function removePicked(n: NoteRef) {
     edit({ op: "delete_note", part: partKey(n.role, roles), bar: n.bar, index: n.index, note: n.note }, null);
   }
-  async function send(edits: ScoreEdit[], reset = false) {
+  /** 고른 마디를 원음에서 다시 듣고 고친다 (3-17). 아직 적용하지 않은 수정은 먼저 함께 적용된다 */
+  function relisten() {
+    if (!selection) return;
+    const { bar, barEnd } = selection;
+    void send([...compact(pending), { op: "heard", bar, bar_end: barEnd }], false, () => relistenJob(apiUrl, item.jobId, key, bar, barEnd, compact(pending)));
+  }
+  async function send(edits: ScoreEdit[], reset = false, post: () => Promise<unknown> = () => editJob(apiUrl, item.jobId, key, edits, reset)) {
     if (busy) return;
+    if (active) stop();
     setNotice(null);
     setRedrawn(false);
     setSending({ prev: status });
     mine.current = true;
     try {
-      await editJob(apiUrl, item.jobId, key, edits, reset);
+      await post();
       history.touch(item.jobId);
       logArrangement({
         kind: "edit", job: item.jobId, arrangement: item.arrangement, level: item.level, edits: reset ? [] : edits.map(({ notes, ...e }) => (notes ? { ...e, index: notes.length } : e)), detail: reset ? "undo" : "studio",
@@ -618,6 +631,10 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   const checks = (summary.check_bars ?? summary.sheet?.check_bars ?? []).slice(0, 12);
   const bars = selection ? `${selection.bar}${selection.barEnd > selection.bar ? `~${selection.barEnd}` : ""}마디` : null;
   const withScore = tab === "score" || tab === "compare";
+  const listening = working && status?.status === "transcribing";
+  const lastEdit = serverEdits[serverEdits.length - 1];
+  const reheard = lastEdit?.op === "heard" && !busy && !pending.length ? lastEdit : null; // 방금 다시 듣고 고친 마디
+  const canRelisten = !!map?.synced && !!timeline?.sound && !asWritten;
   const strip = (editing: boolean) =>
     data && map ? (
       <CompareStrip
@@ -710,7 +727,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
           </button>
         ))}
         <span className="ml-auto truncate px-1 text-xs text-muted" aria-live="polite">
-          {busy && base ? "그리는 중…" : ""}
+          {busy && base ? (listening ? "원음을 다시 듣는 중…" : "그리는 중…") : ""}
         </span>
       </nav>
       {notice && (
@@ -750,7 +767,30 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
       {tab === "compare" && (
         <section aria-label="원음과 채보 견주어 듣기" className="shrink-0 space-y-1.5 border-b border-line bg-white px-2 py-2 sm:px-3">
           {strip(false)}
-          {transport(["alt", "orig", "score", "both"], setCompareMode, infos, selection && <Btn onClick={() => openTab("edit")}>이 마디 편집</Btn>)}
+          {transport(["alt", "orig", "score", "both"], setCompareMode, infos, selection && (
+            <span className="flex flex-wrap items-center gap-1.5">
+              {canRelisten && (
+                <Btn onClick={relisten} disabled={busy || selection.barEnd - selection.bar >= MAX_RELISTEN_BARS} label={`${bars} 원음을 다시 듣고 고치기`}>
+                  다시 듣고 고치기
+                </Btn>
+              )}
+              <Btn onClick={() => openTab("edit")}>이 마디 편집</Btn>
+            </span>
+          ))}
+          {listening ? (
+            <p className="text-xs text-accent-ink" role="status">
+              {status?.message ?? "원음을 다시 듣는 중"} — 같은 자리를 다섯 번 듣고 음과 박자를 고칩니다.
+            </p>
+          ) : reheard ? (
+            <p className="flex flex-wrap items-center gap-1.5 text-xs" role="status">
+              {reheard.bar}
+              {reheard.bar_end! > reheard.bar! ? `~${reheard.bar_end}` : ""}마디를 다시 듣고 고쳤습니다 (더한 음 {reheard.added} · 뺀 음 {reheard.removed} · 자리 옮긴 음 {reheard.moved}).
+              <Btn onClick={() => select({ bar: reheard.bar!, barEnd: reheard.bar_end! })}>들어 보기</Btn>
+              <Btn onClick={undo}>되돌리기</Btn>
+            </p>
+          ) : canRelisten && selection && selection.barEnd - selection.bar >= MAX_RELISTEN_BARS ? (
+            <p className="text-xs text-muted">다시 듣고 고치기는 한 번에 {MAX_RELISTEN_BARS}마디까지입니다.</p>
+          ) : null}
           {soundMsg ? (
             <p className="text-xs text-muted">{soundMsg}</p>
           ) : !orig && map ? (

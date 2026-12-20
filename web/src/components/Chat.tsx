@@ -2,9 +2,9 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import JobCard from "./JobCard";
-import { arrangeJob, attachJob, createTicket, editJob, fetchParts, getJob, logArrangement, readMediaDuration, refundTicket, songEdits, uploadJob, uploadJobFromLink, type ScoreEdit } from "@/lib/api";
+import { MAX_RELISTEN_BARS, arrangeJob, attachJob, createTicket, editJob, fetchParts, getJob, logArrangement, readMediaDuration, refundTicket, relistenJob, songEdits, uploadJob, uploadJobFromLink, type ScoreEdit } from "@/lib/api";
 import { providersLabel, refreshProfile } from "@/lib/auth";
-import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, EditInput, ReadInput, RearrangeInput, StartInput, Viewing } from "@/lib/chat";
+import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, EditInput, ReadInput, RearrangeInput, RelistenInput, StartInput, Viewing } from "@/lib/chat";
 import { describeBars, type PartsJson } from "@/lib/score-text";
 import { history, useHistory } from "@/lib/history";
 import { isSheetFile, readSheet, SHEET_ACCEPT, SHEET_MAX_FILES, type SheetAttachment } from "@/lib/sheet";
@@ -60,7 +60,7 @@ function recentUserWords(messages: ApiMessage[]): string {
   return said.join(" / ").slice(-600);
 }
 const LINK_NOTICE_KEY = "sori.link.notice.v1"; // 링크 채보 안내 문구를 확인한 브라우저
-const TOOL_NAMES = new Set(["start_transcription", "rearrange", "edit_score", "read_score"]);
+const TOOL_NAMES = new Set(["start_transcription", "rearrange", "edit_score", "read_score", "relisten_bars"]);
 const READ_MAX_BARS = 16;
 
 /** 탭 소리 녹음이 되는 환경인지 (PC 크롬·엣지 등 화면 공유 + MediaRecorder). 바뀌지 않으므로 구독은 비어 있다 */
@@ -135,6 +135,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
         if (action.name === "rearrange") void runRearrange(action, withReply);
         else if (action.name === "edit_score") void runEdit(action, withReply);
         else if (action.name === "read_score") void runRead(action, withReply);
+        else if (action.name === "relisten_bars") void runRelisten(action, withReply);
         else void runStart(action, withReply);
       }
     } catch (e) {
@@ -341,6 +342,37 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
         setRuns((r) => ({ ...r, [tool.id]: { state: "failed", error: msg } }));
         result = { content: `수정을 적용하지 못했습니다: ${msg}`, is_error: true };
       }
+    }
+    await ask([
+      ...current,
+      { role: "user", content: [{ type: "tool_result", tool_use_id: tool.id, content: result.content, is_error: result.is_error }] },
+    ]);
+  }
+
+  /** 고른 마디를 원음에서 다시 듣고 고치기 (3-17): 서버가 1~2분 걸려 제자리에서 다시 만든다 */
+  async function runRelisten(tool: ToolUse, current: ApiMessage[]) {
+    if (startedRef.current.has(tool.id)) return;
+    startedRef.current.add(tool.id);
+    const input = tool.input as RelistenInput;
+    const job = history.all().find((h) => h.jobId === input.job_id);
+    const bar = Math.max(1, input.bar || 1);
+    const end = Math.min(Math.max(bar, input.bar_end || bar), bar + MAX_RELISTEN_BARS - 1);
+    let result: { content: string; is_error?: boolean };
+    try {
+      if (!job?.accessKey || !job.apiUrl) throw new Error("곡을 찾지 못했습니다. 왼쪽 기록에서 곡을 열어 주세요");
+      await relistenJob(job.apiUrl, job.jobId, job.accessKey, bar, end);
+      history.touch(job.jobId);
+      logArrangement({
+        kind: "edit", job: job.jobId, request: recentUserWords(current), arrangement: job.arrangement, level: job.level,
+        edits: [{ op: "heard", bar, bar_end: end }], detail: "relisten",
+      });
+      onOpenJob?.(job.jobId);
+      setRuns((r) => ({ ...r, [tool.id]: { state: "edited", summary: [`${bar}${end > bar ? `~${end}` : ""}마디 원음을 다시 듣는 중 (1~2분)`] } }));
+      result = { content: `${bar}~${end}마디의 원음을 다시 듣기 시작했습니다. 1~2분 뒤 악보가 새로 그려집니다. 고칠 것이 없거나 듣지 못하면 악보는 그대로 두고 작업실에 까닭이 나옵니다.` };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "원음을 다시 듣지 못했습니다";
+      setRuns((r) => ({ ...r, [tool.id]: { state: "failed", error: msg } }));
+      result = { content: `원음을 다시 듣지 못했습니다: ${msg}`, is_error: true };
     }
     await ask([
       ...current,
@@ -828,7 +860,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
                     if (run.state === "failed") {
                       return (
                         <p key={j} className="text-sm text-red-600">
-                          {b.name === "edit_score" ? "수정을 적용하지 못했습니다" : `${b.name === "rearrange" ? "편곡을" : "변환을"} 시작하지 못했습니다`}: {run.error}
+                          {b.name === "relisten_bars" ? "원음을 다시 듣지 못했습니다" : b.name === "edit_score" ? "수정을 적용하지 못했습니다" : `${b.name === "rearrange" ? "편곡을" : "변환을"} 시작하지 못했습니다`}: {run.error}
                         </p>
                       );
                     }
