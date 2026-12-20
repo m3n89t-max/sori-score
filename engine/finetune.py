@@ -98,6 +98,9 @@ def prepare(force: bool = False) -> dict:
 
     jobs_volume.reload()
     bundles = sorted((JOBS / "train").glob("*/*.json"))
+    # 악보 영상에서 만든 묶음 (video_train.py): 악보가 그 소리의 전부인 것만 — 노래·반주가 악보 밖에 있으면 "음 없음"으로 잘못 배운다
+    bundles += [b for b in sorted((JOBS / "train_video").glob("*/*.json"))
+                if json.loads(b.read_text(encoding="utf-8")).get("complete")]
     if len(bundles) < MIN_BUNDLES and not force:
         return {"ok": False, "bundles": len(bundles), "reason": f"묶음이 {MIN_BUNDLES}개보다 적습니다"}
     out = DATA / f"{NAME}_16k"
