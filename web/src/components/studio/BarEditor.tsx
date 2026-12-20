@@ -234,7 +234,7 @@ export default function BarEditor(p: Props) {
   );
 }
 
-function Pending({ pending, busy, onApply, onDiscard }: Props) {
+export function Pending({ pending, busy, onApply, onDiscard }: Pick<Props, "pending" | "busy" | "onApply" | "onDiscard">) {
   if (!pending.length) return null;
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-lg border border-accent bg-white px-3 py-2">

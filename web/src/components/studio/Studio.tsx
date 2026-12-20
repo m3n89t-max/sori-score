@@ -12,10 +12,12 @@ import { ARRANGEMENTS, LEVELS } from "@/lib/site";
 import {
   applyEdits, barAt, barStarts, eventsInBar, isDrums, noteName, partInfos, partKey, timeMap, type NoteRef, type Selection, type Timeline,
 } from "@/lib/studio";
+import { changeNote, compact, copyBars, drawNote, pasteBars, type Clip } from "@/lib/edit-tools";
 import { useJob } from "@/lib/use-job";
 import ArrangePanel from "./ArrangePanel";
 import BarEditor, { Btn } from "./BarEditor";
 import CompareStrip from "./CompareStrip";
+import EditPanel, { type PenTool } from "./EditPanel";
 import Transport from "./Transport";
 
 type Props = {
@@ -27,7 +29,7 @@ type Props = {
   onOpenJob: (jobId: string) => void;
   onSelection: (s: Selection | null, parts: string[]) => void; // 대화에서 "이 부분"이 가리킬 마디와 이 악보의 파트
 };
-type Tool = "bar" | "arrange" | "files";
+type Tool = "edit" | "bar" | "arrange" | "files";
 type Sound = { root: string; buffer: AudioBuffer; peaks: Float32Array };
 
 /** 같은 곡의 다른 편성을 오갈 때 원음을 다시 받지 않게 마지막 곡 하나만 들고 있는다 */
@@ -84,8 +86,17 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
 
   const [selection, setSelection] = useState<Selection | null>(null);
   const [picked, setPicked] = useState<NoteRef | null>(null);
-  const [tool, setTool] = useState<Tool | null | undefined>(undefined); // undefined = 화면 크기에 맞춰 (넓으면 마디 수정 열림)
-  const shownTool = tool === undefined ? (narrow ? null : "bar") : tool;
+  const [tool, setTool] = useState<Tool | null | undefined>(undefined); // undefined = 화면 크기에 맞춰 (넓으면 직접 편집 열림)
+  const shownTool = tool === undefined ? (narrow ? null : "edit") : tool;
+
+  // 직접 편집 (3-15)
+  const [pen, setPen] = useState<PenTool>("select");
+  const [editRole, setEditRole] = useState<string | null>(null);
+  const [grid, setGrid] = useState(0.5);
+  const [noteLen, setNoteLen] = useState(1);
+  const [clip, setClip] = useState<Clip | null>(null);
+  const [past, setPast] = useState<ScoreEdit[][]>([]); // 취소·다시 하기: 적용 전 수정 목록의 지난 모습
+  const [future, setFuture] = useState<ScoreEdit[][]>([]);
 
   const [mode, setMode] = useState<CompareMode>("alt");
   const [rate, setRate] = useState(1);
@@ -109,6 +120,8 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
         setBase({ version, data });
         setPicked(null);
         setSending(null);
+        setPast([]);
+        setFuture([]);
         const draft = drafts.get(item.jobId);
         if (draft && draft.version !== version) {
           // 내가 보낸 수정이 적용됐으면 비우고, 대화로 먼저 바뀌었으면 음 번호가 어긋나므로 지우고 알린다
@@ -128,8 +141,13 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
     if (!ready) return;
     let alive = true;
     (async () => {
-      const t = await fetchTimeline(apiUrl, item.jobId, key).catch((): Timeline => ({ beats: [], sound: false }));
+      const t = await fetchTimeline(apiUrl, item.jobId, key).catch(() => null);
       if (!alive) return;
+      if (!t) {
+        setTimeline({ beats: [], sound: false });
+        setSoundMsg("원음을 불러오지 못했습니다. 잠시 뒤 화면을 새로 고쳐 주세요. 채보음은 들을 수 있습니다.");
+        return;
+      }
       setTimeline(t);
       if (soundCache?.root === root || !t.sound || t.beats.length < 2) return;
       setSoundMsg("원음을 불러오는 중…");
@@ -180,6 +198,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   const serverEdits = done?.edits ?? [];
   const busy = working || !!sending || !base || base.version !== version;
   const roles = infos.map((i) => i.role);
+  const activePart = infos.find((i) => i.role === editRole) ?? infos.find((i) => !isDrums(i.role)) ?? infos[0];
 
   useEffect(() => {
     getPlayer().setTracks(tracks);
@@ -288,6 +307,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   function pick(n: NoteRef | null) {
     setPicked(n);
     if (!n) return;
+    setEditRole(n.role);
     if (!selection || n.bar < selection.bar || n.bar > selection.barEnd) {
       setSelection({ bar: n.bar, barEnd: n.bar });
       if (map) setCursor(map.toSec(starts[n.bar - 1]));
@@ -314,25 +334,68 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   }
 
   // ---- 고치기 ----
+  function change(next: ScoreEdit[]) {
+    setNotice(null);
+    setPast((h) => [...h.slice(-99), pending]);
+    setFuture([]);
+    setPending(next);
+  }
   function edit(e: ScoreEdit, next?: NoteRef | null) {
     if (busy) return;
-    setNotice(null);
-    setPending((cur) => [...cur, e]);
+    change([...pending, e]);
     if (next !== undefined) setPicked(next);
+  }
+  function editMany(es: ScoreEdit[], sel?: Selection) {
+    if (busy || !es.length) return;
+    change([...pending, ...es]);
+    setPicked(null);
+    if (sel) select(sel);
+  }
+  function undoLocal() {
+    if (busy || !pending.length) return;
+    setFuture((f) => [...f, pending]);
+    setPending(past.length ? past[past.length - 1] : pending.slice(0, -1));
+    setPast((h) => h.slice(0, -1));
+    setPicked(null);
+  }
+  function redoLocal() {
+    if (busy || !future.length) return;
+    setPast((h) => [...h, pending]);
+    setPending(future[future.length - 1]);
+    setFuture((f) => f.slice(0, -1));
+    setPicked(null);
+  }
+  /** 그림에서 끌어 놓은 음: 높이만 바뀌었으면 한 음 고치기, 자리·길이까지면 마디 다시 쓰기 */
+  function dropNote(n: NoteRef, to: { tick: number; length: number; pitch: number }) {
+    if (!data || busy) return;
+    const ev = eventsInBar(data.parts[n.role] ?? [], starts, n.bar)[n.index - 1]?.e;
+    if (!ev) return;
+    if (ev[0] === to.tick && ev[1] === to.length) {
+      movePitch(n, to.pitch - n.note);
+      return;
+    }
+    const single = infos.find((i) => i.role === n.role)?.single ?? false;
+    const r = changeNote(data, starts, n, to, single);
+    if (r) edit(r.edit, r.ref);
+  }
+  function placeNote(to: { tick: number; length: number; pitch: number }) {
+    if (!data || busy || !activePart) return;
+    const r = drawNote(data, starts, activePart.role, to, activePart.single);
+    if (r) edit(r.edit, r.ref);
   }
   function movePitch(n: NoteRef, semis: number) {
     const to = n.note + semis;
     if (busy || to < 21 || to > 108) return;
     const part = partKey(n.role, roles);
-    setNotice(null);
-    setPending((cur) => {
+    const merged = (cur: ScoreEdit[]): ScoreEdit[] => {
       // 같은 음을 이어서 옮기면 한 건으로 합친다
       const last = cur[cur.length - 1];
       const same = last?.op === "set_pitch" && last.part === part && last.bar === n.bar && last.index === n.index && last.pitch === noteName(n.note);
       const from = same ? last.note! : n.note;
       const rest = same ? cur.slice(0, -1) : cur;
       return from === to ? rest : [...rest, { op: "set_pitch", part, bar: n.bar, index: n.index, note: from, pitch: noteName(to) }];
-    });
+    };
+    change(merged(pending));
     setPicked({ ...n, note: to });
     if (!active) tap(n.role, to);
   }
@@ -348,7 +411,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
       await editJob(apiUrl, item.jobId, key, edits, reset);
       history.touch(item.jobId);
       logArrangement({
-        kind: "edit", job: item.jobId, arrangement: item.arrangement, level: item.level, edits: reset ? [] : edits, detail: reset ? "undo" : "studio",
+        kind: "edit", job: item.jobId, arrangement: item.arrangement, level: item.level, edits: reset ? [] : edits.map(({ notes, ...e }) => (notes ? { ...e, index: notes.length } : e)), detail: reset ? "undo" : "studio",
       });
     } catch (e) {
       mine.current = false;
@@ -358,14 +421,12 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   }
   /** 고친 것(과 편곡 버튼의 수정)을 서버로 보내 악보를 다시 그린다 */
   function apply(extra: ScoreEdit[] = []) {
-    const all = [...pending, ...extra];
+    const all = compact([...pending, ...extra]);
     if (all.length) void send(all);
   }
   function undo() {
-    if (pending.length) {
-      setPending(pending.slice(0, -1));
-      setPicked(null);
-    } else if (serverEdits.length) void send(serverEdits.slice(0, -1), true);
+    if (pending.length) undoLocal();
+    else if (serverEdits.length) void send(serverEdits.slice(0, -1), true);
   }
 
   async function openLocal(f: File) {
@@ -385,7 +446,32 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   useEffect(() => {
     keys.current = (e) => {
       const el = e.target as HTMLElement;
-      if (el.closest?.("input, textarea, select, [contenteditable]") || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (el.closest?.("input:not([type=checkbox]), textarea, select, [contenteditable]") || e.altKey) return;
+      if (e.ctrlKey || e.metaKey) {
+        const k = e.key.toLowerCase();
+        if (!data || !activePart || asWritten || busy) return;
+        if (k === "z" || k === "y") {
+          e.preventDefault();
+          if (k === "y" || e.shiftKey) redoLocal();
+          else undoLocal();
+        } else if (selection && shownTool === "edit" && !window.getSelection()?.toString()) {
+          const cut: ScoreEdit = { op: "clear", part: partKey(activePart.role, roles), bar: selection.bar, bar_end: selection.barEnd };
+          const here = () => copyBars(data, starts, [activePart.role], selection);
+          const put = (c: Clip, bar: number) => {
+            const r = pasteBars(data, starts, c, bar, activePart.role);
+            editMany(r.edits, r.selection);
+          };
+          if (k === "c") setClip(here());
+          else if (k === "x") {
+            setClip(here());
+            editMany([cut]);
+          } else if (k === "v" && clip) put(clip, selection.bar);
+          else if (k === "d" && selection.barEnd < starts.length - 1) put(here(), selection.barEnd + 1);
+          else return;
+          e.preventDefault();
+        }
+        return;
+      }
       if (e.key === " ") {
         if (el.closest?.("button, summary, a")) return;
         e.preventDefault();
@@ -509,6 +595,14 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
             cursor={cursor}
             playing={play === "playing"}
             where={where}
+            edit={
+              shownTool === "edit" && activePart
+                ? {
+                    role: activePart.role, tool: pen, grid: grid * data.tpb, length: noteLen * data.tpb, pitchOnly: asWritten,
+                    onChange: dropNote, onDraw: placeNote, onErase: removePicked, onTap: (r, q) => !active && tap(r, q),
+                  }
+                : null
+            }
             onSelect={select}
             onPickNote={pick}
             onCursor={(sec) => {
@@ -580,11 +674,12 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
       </section>
 
       {/* 도구 */}
-      <section className="flex max-h-[42%] shrink-0 flex-col border-b border-line bg-white" aria-label="악보 도구">
+      <section className="flex max-h-[38%] shrink-0 flex-col border-b border-line bg-white" aria-label="악보 도구">
         <div className="flex shrink-0 items-center gap-1 px-2 pt-1 sm:px-3">
           {(
             [
-              ["bar", "마디 수정"],
+              ["edit", "직접 편집"],
+              ["bar", "음 목록"],
               ["arrange", "편곡"],
               ["files", "내려받기"],
             ] as const
@@ -599,7 +694,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
               }`}
             >
               {label}
-              {t === "bar" && pending.length > 0 && <span className="ml-1 rounded-full bg-accent px-1.5 text-[10px] text-white">{pending.length}</span>}
+              {t === "edit" && pending.length > 0 && <span className="ml-1 rounded-full bg-accent px-1.5 text-[10px] text-white">{pending.length}</span>}
             </button>
           ))}
           <span className="ml-auto truncate text-xs text-muted" aria-live="polite">
@@ -616,6 +711,41 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
         )}
         {shownTool && data && (
           <div className="min-h-0 overflow-y-auto border-t border-line px-3 py-2.5">
+            {shownTool === "edit" && activePart && (
+              <EditPanel
+                data={data}
+                infos={infos}
+                starts={starts}
+                selection={selection}
+                active={activePart}
+                tool={pen}
+                grid={grid}
+                length={noteLen}
+                clip={clip}
+                pending={pending}
+                busy={busy}
+                asWritten={asWritten}
+                canUndo={pending.length > 0}
+                canRedo={future.length > 0}
+                onActive={(r) => {
+                  setEditRole(r);
+                  setPicked(null);
+                  if (isDrums(r)) setPen("select");
+                }}
+                onTool={setPen}
+                onGrid={setGrid}
+                onLength={setNoteLen}
+                onClip={setClip}
+                onEdits={editMany}
+                onUndo={undoLocal}
+                onRedo={redoLocal}
+                onApply={() => apply()}
+                onDiscard={() => {
+                  change([]);
+                  setPicked(null);
+                }}
+              />
+            )}
             {shownTool === "bar" && (
               <BarEditor
                 data={data}
@@ -632,7 +762,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
                 onMovePitch={movePitch}
                 onApply={() => apply()}
                 onDiscard={() => {
-                  setPending([]);
+                  change([]);
                   setPicked(null);
                 }}
               />
@@ -653,7 +783,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
             {shownTool === "files" && <Downloads apiUrl={apiUrl} jobId={item.jobId} accessKey={key} status={done} />}
           </div>
         )}
-        {shownTool !== "bar" && pending.length > 0 && (
+        {shownTool !== "bar" && shownTool !== "edit" && pending.length > 0 && (
           <div className="flex items-center gap-2 border-t border-line px-3 py-1.5 text-xs">
             <span className="flex-1 text-muted">고친 곳 {pending.length}개가 아직 악보에 없습니다.</span>
             <Btn onClick={() => apply()} disabled={busy}>

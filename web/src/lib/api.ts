@@ -36,7 +36,7 @@ export type JobStatus = {
 /** 악보 부분 수정 한 건 (3-3). 쓰지 않는 값은 비워 둔다. engine/edits.py 와 같은 뜻 */
 export type ScoreEdit = {
   op: "set_pitch" | "delete_note" | "transpose" | "clear" | "simplify" | "set_chord" | "remove_part" | "set_tempo" | "set_style"
-    | "add_note" | "set_length" | "transpose_song";
+    | "add_note" | "set_length" | "write_bars" | "transpose_song";
   part?: string; // melody·accomp·piano·bass·harmony·drums. 같은 역할이 둘이면 "accomp 1"·"accomp 2" 로 하나만
   bar?: number;
   bar_end?: number;
@@ -49,6 +49,7 @@ export type ScoreEdit = {
   style?: "auto" | "strum" | "arpeggio" | "block" | "boomchick";
   note?: number; // set_pitch·delete_note: 화음 안에서 고칠 음 (MIDI 번호). 없으면 맨 윗음
   length?: number; // add_note·set_length: 길이(박)
+  notes?: [number, number, number[]][]; // write_bars: [bar 첫 박부터 틱, 길이 틱, 음들]
 };
 
 /** 다른 편성으로 다시 편곡할 때도 따라가는 수정 (engine/edits.py SONG_OPS) */
@@ -82,6 +83,19 @@ export class ApiError extends Error {
     super(message);
   }
   code?: string;
+}
+
+/** 읽기 요청: 연결이 잠깐 끊기거나 서버가 막 켜지는 중이면(502~504) 두 번 더 해 본다 */
+export async function fetchAgain(url: string, init?: RequestInit): Promise<Response> {
+  for (let k = 0; ; k++) {
+    try {
+      const res = await fetch(url, init);
+      if (k >= 2 || ![502, 503, 504].includes(res.status)) return res;
+    } catch (e) {
+      if (k >= 2) throw e;
+    }
+    await new Promise((r) => setTimeout(r, 700 * (k + 1) ** 2));
+  }
 }
 
 async function readError(res: Response, fallback: string): Promise<string> {
@@ -295,21 +309,21 @@ export async function editJob(
 
 /** 역할별 음표 목록 (parts.json) — 대화에서 악보를 읽을 때 */
 export async function fetchParts<T>(apiUrl: string, jobId: string, accessKey: string, version?: number): Promise<T> {
-  const res = await fetch(fileUrl(apiUrl, jobId, accessKey, "parts", version), { cache: "no-store" });
+  const res = await fetchAgain(fileUrl(apiUrl, jobId, accessKey, "parts", version), { cache: "no-store" });
   if (!res.ok) throw new ApiError(await readError(res, "악보 음표 목록을 받지 못했습니다"), res.status);
   return res.json();
 }
 
 /** 악보 박 ↔ 원음 시각표와, 보관 중인 원음이 있는지 (작업실 3-14) */
 export async function fetchTimeline(apiUrl: string, jobId: string, accessKey: string): Promise<{ beats: [number, number][]; sound: boolean }> {
-  const res = await fetch(`${apiUrl}/jobs/${jobId}/timeline`, { headers: { "X-Access-Key": accessKey } });
+  const res = await fetchAgain(`${apiUrl}/jobs/${jobId}/timeline`, { headers: { "X-Access-Key": accessKey } });
   if (!res.ok) throw new ApiError(await readError(res, "원음 시각표를 받지 못했습니다"), res.status);
   return res.json();
 }
 
 /** 보관 중인 원곡 소리 (올린 사람만) */
 export async function fetchSound(apiUrl: string, jobId: string, accessKey: string): Promise<ArrayBuffer> {
-  const res = await fetch(`${apiUrl}/jobs/${jobId}/sound`, { headers: { "X-Access-Key": accessKey } });
+  const res = await fetchAgain(`${apiUrl}/jobs/${jobId}/sound`, { headers: { "X-Access-Key": accessKey } });
   if (!res.ok) throw new ApiError(await readError(res, "원음을 받지 못했습니다"), res.status);
   return res.arrayBuffer();
 }

@@ -15,6 +15,8 @@ op            필요한 값
   set_chord   bar, beat(1부터), chord("Am", "G7"…)  → 코드 진행을 바꿈 (코드 이름, 쉬운 버전 반주·베이스에 반영)
   remove_part part
   set_tempo   tempo
+  write_bars  part, bar, bar_end, notes([[첫 마디 시작부터 틱, 길이 틱, [MIDI 번호…]], …])  → 그 마디들을 이 음으로 다시 씀
+              (작업실 "직접 편집": 끌어 옮기기·붙여넣기·화음·반주 모양을 화면이 계산해 결과만 보낸다)
   transpose_song semitones  → 곡 전체 조옮김 (코드·조표 포함, 드럼 제외). 새 조로 다시 편곡한다 (split_song)
   set_style   part(accomp), style(strum·arpeggio·block·boomchick·auto), bar·bar_end(없으면 곡 전체)  → 반주법 (accomp.py)
 """
@@ -26,11 +28,13 @@ from pathlib import Path
 
 TPB = 960
 OPS = ("set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "remove_part", "set_tempo", "set_style",
-       "add_note", "set_length", "transpose_song")
+       "add_note", "set_length", "write_bars", "transpose_song")
 SONG_OPS = ("transpose_song", "set_tempo", "set_chord", "set_style")     # 다른 편성으로 다시 편곡할 때도 따라가는 수정 (음 하나하나가 아닌 것)
 NO_PART = ("set_chord", "set_tempo", "transpose_song")
 MAX_SHIFT = 11              # 조옮김 한 번에 반음 수 (옥타브는 파트별 transpose 로)
 MAX_LENGTH = 16             # 음 길이 상한 (박)
+MAX_WRITE = 2000            # write_bars 한 번에 음(이벤트) 수
+MIN_TICKS = TPB // 8        # write_bars 음 길이 하한 (32분음표)
 STYLES = ("auto", "strum", "arpeggio", "block", "boomchick")   # accomp.STYLES
 PARTS = ("melody", "accomp", "piano", "bass", "harmony", "drums")
 MAX_EDITS = 1000
@@ -64,6 +68,21 @@ def _midi(v) -> int:
     return n
 
 
+def _notes(notes) -> list[list]:
+    """write_bars 의 음 목록 검사: [시작 틱, 길이 틱, [MIDI…]], 시작 순서로."""
+    if not isinstance(notes, list) or len(notes) > MAX_WRITE:
+        raise ValueError(f"notes 는 목록({MAX_WRITE}개 이하)이어야 합니다")
+    out = []
+    for n in notes:
+        if not isinstance(n, (list, tuple)) or len(n) != 3 or not isinstance(n[2], list) or not 1 <= len(n[2]) <= 12:
+            raise ValueError("notes 는 [시작, 길이, [음…]] 의 목록")
+        t, l = int(n[0]), int(n[1])
+        if t < 0 or not MIN_TICKS <= l <= MAX_LENGTH * TPB:
+            raise ValueError(f"notes 의 시작·길이가 범위를 벗어났습니다: {t}, {l}")
+        out.append([t, l, sorted({_midi(p) for p in n[2]})])
+    return sorted(out, key=lambda x: x[0])
+
+
 def validate(edits) -> list[dict]:
     """API 입력 검사: op 와 필요한 값이 맞는지. 쓰지 않는 값은 버린다."""
     if not isinstance(edits, list) or len(edits) > MAX_EDITS:
@@ -95,12 +114,12 @@ def validate(edits) -> list[dict]:
             if base not in PARTS or (num and not re.fullmatch(r"[1-9]", num)):
                 raise ValueError(f"part 는 {PARTS} 중 하나 (받은 값: {e.get('part')})")
             c["part"] = e["part"]
-        if op in ("set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "add_note", "set_length"):
+        if op in ("set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "add_note", "set_length", "write_bars"):
             bar = int(e.get("bar") or 0)
             if bar < 1 or bar > 2000:
                 raise ValueError("bar 는 1 이상의 마디 번호")
             c["bar"] = bar
-        if op in ("transpose", "clear", "simplify"):
+        if op in ("transpose", "clear", "simplify", "write_bars"):
             c["bar_end"] = max(bar, int(e.get("bar_end") or bar))
         if op in ("set_pitch", "delete_note", "set_length"):
             idx = int(e.get("index") or 0)
@@ -114,6 +133,8 @@ def validate(edits) -> list[dict]:
             if not 0.25 <= length <= MAX_LENGTH:
                 raise ValueError(f"length 는 0.25~{MAX_LENGTH} 박")
             c["length"] = length
+        if op == "write_bars":
+            c["notes"] = _notes(e.get("notes"))
         if op == "add_note":
             if base == "drums":
                 raise ValueError("드럼에는 음을 더할 수 없습니다")
@@ -183,6 +204,8 @@ def split_song(edits: list[dict] | None) -> tuple[int, list[dict]]:
                     e["pitch"] = f"{NAMES[(old + total) % 12]}{(old + total) // 12 - 1}"
             if e.get("note"):
                 e["note"] += total
+            if e["op"] == "write_bars" and not e["part"].startswith("drums"):
+                e["notes"] = [[t, l, [p + total for p in ps]] for t, l, ps in e["notes"]]
         out.append(e)
     return total, out[::-1]
 
@@ -279,6 +302,31 @@ def _add(ev, e: dict, measure: int, poly: bool):
     return sorted(ev + [(t, length, [p])], key=lambda x: x[0])
 
 
+def overlapping(ev) -> bool:
+    """앞 음이 울리는 동안 다음 음이 시작하는 파트인가 (두 손 피아노처럼). 아니면 한 줄로 다룬다."""
+    return any(a[0] + a[1] > b[0] for a, b in zip(ev, ev[1:]))
+
+
+def _write(ev, e: dict, measure: int, poly: bool):
+    """그 마디들에서 시작하는 음을 notes 로 바꾼다. 한 줄 파트는 앞뒤 음과 겹치지 않게 자른다."""
+    import rhythm as R
+    lo, hi = R.bar_start(measure, e["bar"]), R.bar_start(measure, e["bar_end"] + 1)
+    new = [(lo + t, l, list(ps)) for t, l, ps in e["notes"] if lo + t < hi]
+    out = sorted([x for x in ev if not lo <= x[0] < hi] + new, key=lambda x: x[0])
+    if poly:
+        return out
+    flat: list[tuple] = []
+    for t, l, ps in out:
+        if flat and t - flat[-1][0] < MIN_TICKS:                 # 거의 같은 때 시작 = 한 화음
+            s, sl, sps = flat[-1]
+            flat[-1] = (s, max(sl, l), sorted({*sps, *ps}))
+            continue
+        if flat and flat[-1][0] + flat[-1][1] > t:
+            flat[-1] = (flat[-1][0], t - flat[-1][0], flat[-1][2])
+        flat.append((t, l, ps))
+    return flat
+
+
 def apply_parts(parts: dict[str, list], edits: list[dict], measure: int) -> dict[str, list]:
     """역할 → 이벤트 목록(악보 좌표, 마디 1 = 틱 0)에 편집을 순서대로 적용한다."""
     out = {k: [tuple(x) for x in v] for k, v in parts.items()}
@@ -300,7 +348,9 @@ def apply_parts(parts: dict[str, list], edits: list[dict], measure: int) -> dict
                 import rhythm as R
                 out[role] = _simplify(ev, R.bar_start(measure, e["bar"]), R.bar_start(measure, e["bar_end"] + 1))
             elif op == "add_note":
-                out[role] = _add(ev, e, measure, poly=role.startswith("piano"))
+                out[role] = _add(ev, e, measure, poly=role.startswith("piano") or overlapping(ev))
+            elif op == "write_bars":
+                out[role] = _write(ev, e, measure, poly=role.startswith("piano") or overlapping(ev))
             elif op in ("set_pitch", "delete_note", "set_length"):
                 i = _nth(ev, e, measure)
                 if i is None:
@@ -309,7 +359,7 @@ def apply_parts(parts: dict[str, list], edits: list[dict], measure: int) -> dict
                 if op == "set_length":
                     nxt = min((x[0] for x in ev if x[0] > t), default=None)
                     new_l = int(e["length"] * TPB)
-                    if nxt is not None and not role.startswith("piano"):      # 한 줄 파트는 다음 음까지만
+                    if nxt is not None and not role.startswith("piano") and not overlapping(ev):      # 한 줄 파트는 다음 음까지만
                         new_l = min(new_l, nxt - t)
                     out[role] = ev[:i] + [(t, max(new_l, TPB // 4), ps)] + ev[i + 1:]
                     continue
@@ -386,6 +436,8 @@ def describe(edits: list[dict]) -> list[str]:
             out.append(f"{e['bar']}마디 {e['beat']:g}박 {e['part']} {e['pitch']} 더함")
         elif op == "set_length":
             out.append(f"{e['bar']}마디 {e['part']} {e['index']}번째 음 길이 {e['length']:g}박")
+        elif op == "write_bars":
+            out.append(f"{e['bar']}~{e['bar_end']}마디 {e['part']} 직접 편집")
         elif op == "set_style":
             ko = {"auto": "곡에 맞춰 자동", "strum": "스트로크", "arpeggio": "아르페지오", "block": "길게 누르는 코드",
                   "boomchick": "쿵짝"}[e["style"]]

@@ -155,6 +155,28 @@ function simplify(ev: NoteEvent[], lo: number, hi: number, tpb: number): NoteEve
   return [...ev.filter(([t]) => t < lo || t >= hi), ...out].sort((a, b) => a[0] - b[0]);
 }
 
+/** 앞 음이 울리는 동안 다음 음이 시작하는 파트인가 (edits.py overlapping) */
+const overlapping = (ev: NoteEvent[]) => ev.some((e, i) => i > 0 && ev[i - 1][0] + ev[i - 1][1] > e[0]);
+
+/** 그 마디들을 notes 로 다시 쓴다 (edits.py _write) */
+function writeBars(ev: NoteEvent[], lo: number, hi: number, notes: NoteEvent[], poly: boolean, tpb: number): NoteEvent[] {
+  const fresh = notes.filter(([t]) => lo + t < hi).map(([t, l, ps]): NoteEvent => [lo + t, l, [...ps]]);
+  const out = [...ev.filter(([t]) => t < lo || t >= hi), ...fresh].sort((a, b) => a[0] - b[0]);
+  if (poly) return out;
+  const flat: NoteEvent[] = [];
+  for (const [t, l, ps] of out) {
+    const prev = flat[flat.length - 1];
+    if (prev && t - prev[0] < tpb / 8) {
+      prev[1] = Math.max(prev[1], l);
+      prev[2] = [...new Set([...prev[2], ...ps])].sort((a, b) => a - b);
+      continue;
+    }
+    if (prev && prev[0] + prev[1] > t) prev[1] = t - prev[0];
+    flat.push([t, l, ps]);
+  }
+  return flat;
+}
+
 /** 아직 서버에 보내지 않은 수정을 화면·소리에 먼저 반영한 사본 */
 export function applyEdits(d: PartsJson, edits: ScoreEdit[]): PartsJson {
   if (!edits.length) return d;
@@ -185,11 +207,12 @@ export function applyEdits(d: PartsJson, edits: ScoreEdit[]): PartsJson {
       if (!hits(role, e.part)) continue;
       const ev = parts[role];
       const inside = (t: number) => t >= lo && t < hi;
-      const poly = role.startsWith("piano");
+      const poly = role.startsWith("piano") || overlapping(ev);
       if (e.op === "remove_part") parts[role] = [];
       else if (e.op === "clear") parts[role] = ev.filter((x) => !inside(x[0]));
       else if (e.op === "transpose") parts[role] = ev.map((x) => (inside(x[0]) ? [x[0], x[1], x[2].map((p) => p + (e.semitones ?? 0))] : x));
       else if (e.op === "simplify") parts[role] = simplify(ev, lo, hi, d.tpb);
+      else if (e.op === "write_bars") parts[role] = writeBars(ev, lo, hi, e.notes ?? [], poly, d.tpb);
       else if (e.op === "add_note") {
         const t = lo + Math.round(((e.beat ?? 1) - 1) * d.tpb);
         const p = parsePitch(e.pitch ?? "");
@@ -240,7 +263,7 @@ const GM: Record<string, number> = {
   piano: 0, guitar: 25, classical: 24, ukulele: 24, gayageum: 107, violin: 40, viola: 41, cello: 42, contrabass: 43,
   bass_guitar: 33, flute: 73, oboe: 68, clarinet: 71, alto_sax: 65, tenor_sax: 66, trumpet: 56, horn: 60, trombone: 57, bassoon: 70,
 };
-export type PartInfo = { role: string; label: string; program: number; color: string };
+export type PartInfo = { role: string; label: string; program: number; color: string; single: boolean }; // single = 한 번에 한 음 (노래·관악기)
 /** 역할별 색: 멜로디만 포인트 색, 나머지는 서로 구분되는 차분한 색 */
 const COLORS: Record<string, string> = { melody: "#b8632b", harmony: "#7a4fa3", accomp: "#2f6f9f", piano: "#2f6f9f", bass: "#2e7d5b", drums: "#8a8a8a" };
 
@@ -266,6 +289,7 @@ export function partInfos(d: PartsJson, arrangement: string, instrument: string,
       label: `${ROLE_KO[base] ?? base}${num}${inst ? ` · ${ORCH_INSTRUMENTS[inst]}` : ""}`,
       program,
       color: COLORS[base] ?? COLORS.accomp,
+      single: (program >= 56 && program <= 79) || (arrangement === "score" && base === "melody"),
     };
   });
 }
@@ -291,6 +315,7 @@ export function describeEdit(e: ScoreEdit): string {
     case "set_length": return `${bars}${role} ${e.index}번째 음 ${lengthLabel(e.length ?? 1)}`;
     case "transpose": return `${bars}${role} ${e.semitones === 12 ? "한 옥타브 위로" : e.semitones === -12 ? "한 옥타브 아래로" : `${e.semitones}반음`}`;
     case "clear": return `${bars}${role} 비움`;
+    case "write_bars": return `${bars}${role} 직접 편집`;
     case "simplify": return `${bars}${role} 단순하게`;
     case "set_chord": return `${bars}${e.beat && e.beat > 1 ? `${e.beat}박 ` : ""}코드 → ${e.chord}`;
     default: return e.op;

@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PEAKS_PER_SEC, type Where } from "@/lib/compare-player";
-import { barAt, eventsInBar, isDrums, type NoteRef, type PartInfo, type Selection, type TimeMap } from "@/lib/studio";
+import { barAt, eventsInBar, isDrums, koName, type NoteRef, type PartInfo, type Selection, type TimeMap } from "@/lib/studio";
+import { snap, type NoteChange } from "@/lib/edit-tools";
 import type { PartsJson } from "@/lib/score-text";
+import type { PenTool } from "./EditPanel";
 
 type Props = {
   data: PartsJson; // 아직 적용하지 않은 수정까지 반영한 음표
@@ -21,14 +23,30 @@ type Props = {
   onSelect: (s: Selection) => void;
   onPickNote: (n: NoteRef) => void;
   onCursor: (sec: number) => void;
+  /** 직접 편집(3-15): 음 그림을 크게 펼치고 이 파트의 음을 끌고·찍고·지운다 */
+  edit?: {
+    role: string;
+    tool: PenTool;
+    grid: number; // 틱
+    length: number; // 틱
+    pitchOnly: boolean; // 올린 악보 그대로: 높이만
+    onChange: (n: NoteRef, to: NoteChange) => void;
+    onDraw: (to: NoteChange) => void;
+    onErase: (n: NoteRef) => void;
+    onTap: (role: string, pitch: number) => void;
+  } | null;
 };
+type Ghost = NoteChange & { ref: NoteRef | null; kind: "move" | "length" | "draw"; start: NoteChange };
+const BLACK = new Set([1, 3, 6, 8, 10]);
 
 const HEAD = 18;
 type View = { from: number; span: number };
 
 /** 원음 파형 + 마디 눈금 + 채보한 음(피아노 롤). 위는 곡 전체, 아래는 크게 본 구간. */
 export default function CompareStrip(p: Props) {
-  const { data, infos, hidden, starts, map, peaks, duration, selection, picked, cursor, playing, where, onSelect, onPickNote, onCursor } = p;
+  const { data, infos, hidden, starts, map, peaks, duration, selection, picked, cursor, playing, where, onSelect, onPickNote, onCursor, edit } = p;
+  const [ghost, setGhost] = useState<Ghost | null>(null);
+  const editRole = edit?.role ?? null;
   const box = useRef<HTMLDivElement>(null);
   const overview = useRef<HTMLCanvasElement>(null);
   const detail = useRef<HTMLCanvasElement>(null);
@@ -77,7 +95,7 @@ export default function CompareStrip(p: Props) {
   }, [selection, secs, clamp, playing]);
 
   const waveH = peaks ? (compact ? 38 : 54) : 0;
-  const rollH = compact ? 64 : 92;
+  const rollH = edit ? (compact ? 190 : 210) : compact ? 64 : 92;
   const H = HEAD + waveH + rollH;
   const OH = peaks ? (compact ? 30 : 40) : 22;
 
@@ -85,18 +103,22 @@ export default function CompareStrip(p: Props) {
     let a = 127;
     let b = 0;
     for (const i of infos) {
-      if (isDrums(i.role) || hidden.has(i.role)) continue;
+      if (isDrums(i.role) || (editRole && !isDrums(editRole) ? i.role !== editRole : hidden.has(i.role))) continue;
       for (const [, , ps] of data.parts[i.role] ?? []) for (const q of ps) {
         if (q < a) a = q;
         if (q > b) b = q;
       }
     }
-    return a > b ? { a: 48, b: 72 } : { a: a - 2, b: b + 2 };
-  }, [data, infos, hidden]);
+    if (a > b) return { a: 48, b: 72 };
+    if (!editRole) return { a: a - 2, b: b + 2 };
+    const more = Math.max(3, Math.ceil((24 - (b - a)) / 2)); // 위아래로 옮길 자리
+    return { a: Math.max(21, a - more), b: Math.min(108, b + more) };
+  }, [data, infos, hidden, editRole]);
+  const gridTicks = edit?.grid ?? data.tpb;
   const rowH = rollH / (range.b - range.a + 1);
   const x = (sec: number) => ((sec - v.from) / v.span) * width;
   const y = (pitch: number) => HEAD + waveH + (range.b - pitch) * rowH;
-  const noteH = Math.max(3, Math.min(9, rowH * 1.3));
+  const noteH = Math.max(3, Math.min(edit ? 14 : 9, rowH * (edit ? 1 : 1.3)));
 
   // 곡 전체
   useLayoutEffect(() => {
@@ -131,6 +153,24 @@ export default function CompareStrip(p: Props) {
     const px = (sec: number) => ((sec - v.from) / v.span) * width;
     g.fillStyle = "#fff";
     g.fillRect(0, 0, width, H);
+    const rowPx = rollH / (range.b - range.a + 1);
+    if (editRole) {
+      // 건반 줄무늬와 격자
+      for (let q = range.a; q <= range.b; q++) {
+        if (!BLACK.has(q % 12)) continue;
+        g.fillStyle = "#f5f3ee";
+        g.fillRect(0, HEAD + waveH + (range.b - q) * rowPx, width, rowPx);
+      }
+      const step = gridTicks;
+      for (let b = 1; b < starts.length; b++) {
+        if (secs[b] < v.from || secs[b - 1] > v.from + v.span) continue;
+        for (let t = starts[b - 1] + step, k = 1; t < starts[b] - 1; t += step, k++) {
+          const onBeat = Math.abs((k * step) / data.tpb - Math.round((k * step) / data.tpb)) < 0.01;
+          g.fillStyle = onBeat ? "#e3dfd6" : "#f0ede6";
+          g.fillRect(Math.round(px(map.toSec(t))), HEAD + waveH, 1, rollH);
+        }
+      }
+    }
     // 고른 마디
     if (selection) {
       const a = px(secs[selection.bar - 1]);
@@ -168,9 +208,10 @@ export default function CompareStrip(p: Props) {
     g.fillRect(0, HEAD + waveH, width, 1);
     // 채보한 음 (멜로디가 맨 위에 그려지게 뒤에서부터)
     const rh = rollH / (range.b - range.a + 1);
-    const nh = Math.max(3, Math.min(9, rh * 1.3));
-    for (const i of [...infos].reverse()) {
-      if (hidden.has(i.role)) continue;
+    const nh = Math.max(3, Math.min(editRole ? 14 : 9, rh * (editRole ? 1 : 1.3)));
+    const order = [...infos].reverse().sort((a, b) => Number(a.role === editRole) - Number(b.role === editRole));
+    for (const i of order) {
+      if (hidden.has(i.role) && i.role !== editRole) continue;
       const drum = isDrums(i.role);
       for (const [t, l, ps] of data.parts[i.role] ?? []) {
         const a = px(map.toSec(t));
@@ -178,15 +219,17 @@ export default function CompareStrip(p: Props) {
         if (b < 0 || a > width) continue;
         for (const q of ps) {
           const top = drum ? H - 4 : HEAD + waveH + (range.b - q) * rh;
+          if (top < HEAD + waveH) continue;
           const on = picked && picked.role === i.role && picked.note === q && starts[picked.bar - 1] <= t && t < starts[picked.bar]
             && eventsInBar(data.parts[i.role], starts, picked.bar)[picked.index - 1]?.e[0] === t;
-          g.globalAlpha = drum ? 0.5 : 0.85;
+          const moving = ghost?.ref && ghost.kind !== "draw" && on;
+          g.globalAlpha = moving ? 0.25 : editRole && i.role !== editRole ? 0.22 : drum ? 0.5 : 0.85;
           g.fillStyle = i.color;
           g.beginPath();
           g.roundRect(a, top, Math.max(2, drum ? 2 : b - a - 1), drum ? 4 : nh, 1.5);
           g.fill();
           g.globalAlpha = 1;
-          if (on) {
+          if (on && !moving) {
             g.strokeStyle = "#1a1a1a";
             g.lineWidth = 2;
             g.strokeRect(a - 1, top - 1, Math.max(4, b - a + 1), nh + 2);
@@ -194,7 +237,40 @@ export default function CompareStrip(p: Props) {
         }
       }
     }
-  }, [width, H, waveH, rollH, v.from, v.span, peaks, data, infos, hidden, map, secs, selection, picked, range, starts]);
+    if (ghost && editRole) {
+      const a = px(map.toSec(ghost.tick));
+      const b = px(map.toSec(ghost.tick + ghost.length));
+      const top = HEAD + waveH + (range.b - ghost.pitch) * rh;
+      g.fillStyle = infos.find((i) => i.role === editRole)?.color ?? "#b8632b";
+      g.beginPath();
+      g.roundRect(a, top, Math.max(4, b - a - 1), nh, 2);
+      g.fill();
+      g.strokeStyle = "#1a1a1a";
+      g.lineWidth = 2;
+      g.stroke();
+    }
+    if (editRole) {
+      // 왼쪽 음 이름 (도마다), 끄는 중이면 그 음
+      g.font = "10px system-ui, sans-serif";
+      for (let q = range.a; q <= range.b; q++) {
+        if (q % 12 !== 0) continue;
+        const mid = HEAD + waveH + (range.b - q + 0.5) * rh;
+        g.fillStyle = "rgba(255,255,255,0.85)";
+        g.fillRect(0, mid - 6, 24, 12);
+        g.fillStyle = "#6b6b6b";
+        g.fillText(koName(q), 3, mid);
+      }
+      if (ghost) {
+        const a = Math.min(width - 34, Math.max(2, px(map.toSec(ghost.tick))));
+        const top = HEAD + waveH + (range.b - ghost.pitch) * rh;
+        const ly = top > HEAD + waveH + 18 ? top - 17 : top + nh + 3;
+        g.fillStyle = "#1a1a1a";
+        g.fillRect(a, ly, 34, 14);
+        g.fillStyle = "#fff";
+        g.fillText(koName(ghost.pitch), a + 4, ly + 7);
+      }
+    }
+  }, [editRole, gridTicks, ghost, width, H, waveH, rollH, v.from, v.span, peaks, data, infos, hidden, map, secs, selection, picked, range, starts]);
 
   // 지금 자리 표시: 재생 중에는 매 화면, 아니면 커서
   useEffect(() => {
@@ -252,12 +328,77 @@ export default function CompareStrip(p: Props) {
     const r = e.currentTarget.getBoundingClientRect();
     return { cx: e.clientX - r.left, cy: e.clientY - r.top };
   }
+  const pitchAt = (cy: number) => Math.min(range.b, Math.max(range.a, range.b - Math.floor((cy - HEAD - waveH) / rowH)));
+  const grab = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  /** 편집 중에 음 그림을 눌렀으면 true (끌기·찍기·지우기 시작) */
+  function editDown(cx: number, cy: number): boolean {
+    if (!edit || isDrums(edit.role) || cy < HEAD + waveH) return false;
+    const hit = noteAt(cx, cy);
+    if (edit.tool === "erase") {
+      if (hit) edit.onErase(hit);
+      return !!hit;
+    }
+    if (hit) {
+      const e = eventsInBar(data.parts[hit.role] ?? [], starts, hit.bar)[hit.index - 1].e;
+      const start = { tick: e[0], length: e[1], pitch: hit.note };
+      const right = x(map.toSec(e[0] + e[1]));
+      const wide = right - x(map.toSec(e[0])) > 20;
+      onPickNote(hit);
+      grab.current = { x: cx, y: cy, moved: false };
+      setGhost({ ...start, start, ref: hit, kind: !edit.pitchOnly && wide && cx > right - 8 ? "length" : "move" });
+      return true;
+    }
+    if (edit.tool !== "draw") return false;
+    // 누른 칸의 왼쪽 격자에
+    const at = map.toTick(v.from + (cx / width) * v.span);
+    const lo = starts[barAt(starts, at) - 1];
+    const start = { tick: lo + Math.max(0, Math.floor((at - lo) / edit.grid)) * edit.grid, length: edit.length, pitch: pitchAt(cy) };
+    edit.onTap(edit.role, start.pitch);
+    grab.current = { x: cx, y: cy, moved: false };
+    setGhost({ ...start, start, ref: null, kind: "draw" });
+    return true;
+  }
+  function editMove(cx: number, cy: number) {
+    const d = grab.current;
+    if (!d || !ghost || !edit) return;
+    if (!d.moved && Math.hypot(cx - d.x, cy - d.y) < 4) return;
+    d.moved = true;
+    const { start } = ghost;
+    const at = (px: number) => map.toTick(v.from + (px / width) * v.span);
+    const dt = at(cx) - at(d.x);
+    const next = { tick: start.tick, length: start.length, pitch: start.pitch };
+    if (ghost.kind === "move") {
+      next.pitch = Math.min(range.b, Math.max(range.a, start.pitch - Math.round((cy - d.y) / rowH)));
+      if (!edit.pitchOnly && Math.abs(dt) >= edit.grid / 2) next.tick = snap(starts, start.tick + dt, edit.grid);
+    } else {
+      const end = snap(starts, ghost.kind === "draw" ? Math.max(start.tick + start.length, at(cx)) : start.tick + start.length + dt, edit.grid);
+      if (ghost.kind === "length" ? Math.abs(dt) >= edit.grid / 2 : at(cx) > start.tick + start.length)
+        next.length = Math.min(16 * data.tpb, Math.max(edit.grid, end - start.tick));
+    }
+    if (next.pitch !== ghost.pitch) edit.onTap(edit.role, next.pitch);
+    if (next.tick !== ghost.tick || next.length !== ghost.length || next.pitch !== ghost.pitch) setGhost({ ...ghost, ...next });
+  }
+  function editUp() {
+    const g = ghost;
+    grab.current = null;
+    setGhost(null);
+    if (!g || !edit) return;
+    const to = { tick: g.tick, length: g.length, pitch: g.pitch };
+    if (!g.ref) edit.onDraw(to);
+    else if (to.tick !== g.start.tick || to.length !== g.start.length || to.pitch !== g.start.pitch) edit.onChange(g.ref, to);
+  }
   function down(e: React.PointerEvent) {
-    const { cx } = local(e);
+    const { cx, cy } = local(e);
     e.currentTarget.setPointerCapture(e.pointerId);
+    if (editDown(cx, cy)) return;
     drag.current = { x: cx, bar: barOfX(cx), from: v.from, moved: false, touch: e.pointerType !== "mouse" };
   }
   function move(e: React.PointerEvent) {
+    if (grab.current) {
+      const { cx, cy } = local(e);
+      editMove(cx, cy);
+      return;
+    }
     const d = drag.current;
     if (!d) return;
     const { cx } = local(e);
@@ -271,6 +412,10 @@ export default function CompareStrip(p: Props) {
     }
   }
   function up(e: React.PointerEvent) {
+    if (grab.current) {
+      editUp();
+      return;
+    }
     const d = drag.current;
     drag.current = null;
     if (!d || d.moved) return;
@@ -285,7 +430,7 @@ export default function CompareStrip(p: Props) {
     let best: { ref: NoteRef; d: number } | null = null;
     const slop = 7;
     for (const i of infos) {
-      if (isDrums(i.role) || hidden.has(i.role)) continue;
+      if (isDrums(i.role) || (editRole ? i.role !== editRole : hidden.has(i.role))) continue;
       const ev = data.parts[i.role] ?? [];
       const b0 = Math.max(1, barOfX(cx) - 1);
       for (let b = b0; b <= b0 + 1; b++) {
@@ -346,12 +491,16 @@ export default function CompareStrip(p: Props) {
           <div className="relative overflow-hidden rounded-b-lg border border-t-0 border-line" style={{ height: H }}>
             <canvas
               ref={detail}
-              style={{ width: "100%", height: H, touchAction: "pan-y" }}
-              className="cursor-pointer"
+              style={{ width: "100%", height: H, touchAction: edit ? "none" : "pan-y" }}
+              className={edit?.tool === "draw" ? "cursor-crosshair" : "cursor-pointer"}
               onPointerDown={down}
               onPointerMove={move}
               onPointerUp={up}
-              onPointerCancel={() => (drag.current = null)}
+              onPointerCancel={() => {
+                drag.current = null;
+                grab.current = null;
+                setGhost(null);
+              }}
               role="img"
               aria-label="원음 파형과 채보한 음. 마디나 음을 누르면 고릅니다. 아래 마디 이동 버튼으로도 고를 수 있습니다"
             />

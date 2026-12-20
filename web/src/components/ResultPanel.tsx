@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import ScoreViewer, { type ScoreViewerProps } from "./ScoreViewer";
-import { deleteSound, fileUrl, logArrangement, unlockJob, type FileKind, type JobStatus } from "@/lib/api";
+import { deleteSound, fetchAgain, fileUrl, logArrangement, unlockJob, type FileKind, type JobStatus } from "@/lib/api";
 import { refreshProfile, useAuth } from "@/lib/auth";
 import { history } from "@/lib/history";
 import { LoginButtons } from "./AccountBox";
@@ -75,7 +75,7 @@ export function ScoreBlock({
 
   useEffect(() => {
     let alive = true;
-    fetch(fileUrl(apiUrl, jobId, accessKey, "musicxml", version), { cache: "no-store" })
+    fetchAgain(fileUrl(apiUrl, jobId, accessKey, "musicxml", version), { cache: "no-store" })
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`악보 파일을 받지 못했습니다 (${r.status})`))))
       .then((t) => {
         if (!alive) return;
