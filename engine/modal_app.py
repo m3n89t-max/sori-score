@@ -549,6 +549,10 @@ def process_arrange(job_id: str) -> dict:
                                  edits=st.get("edits"), lyrics_sheet=st.get("lyrics_sheet"))
         out = JOBS_ROOT / job_id / "out"
         out.mkdir(parents=True, exist_ok=True)
+        prev_parts = None                          # 고치기 전 악보 (학습용 묶음의 "전", 3-13)
+        if st.get("train_ok") and (out / FILE_NAMES["parts"]).exists():
+            prev_parts = work / "prev_parts.json"
+            shutil.copy(out / FILE_NAMES["parts"], prev_parts)
         files = {}
         for key, path in res["files"].items():
             shutil.copy(path, out / FILE_NAMES[key])
@@ -562,12 +566,23 @@ def process_arrange(job_id: str) -> dict:
         for key, name in old_files.items():        # 제자리 수정: 이번에 안 만든 파일(원본의 분석 파일 등)은 그대로
             if key not in files and (out / name).exists():
                 files[key] = name
+        train_saved = {}
+        if prev_parts and "parts" in files:        # 학습 동의한 회원이 마디를 고쳤으면 원음 구간과 함께 남긴다 (3-13)
+            try:
+                import trainset
+                n = trainset.collect(job_id, st, src_dir / "out" / FILE_NAMES["analysis"], prev_parts,
+                                     out / FILE_NAMES["parts"],
+                                     next((d / SOUND_FILE for d in (JOBS_ROOT / job_id, src_dir) if (d / SOUND_FILE).exists()),
+                                          JOBS_ROOT / job_id / SOUND_FILE))
+                train_saved = {"train_saved": len(st.get("edits") or []), "train_bundles": int(st.get("train_bundles") or 0) + n}
+            except Exception:  # noqa: BLE001 — 학습 자료 모으기가 실패해도 수정은 끝낸다
+                traceback.print_exc()
         jobs_volume.commit()
         shutil.rmtree(work, ignore_errors=True)
         summary = {**(st.get("summary") or {}), **res["summary"]} if st.get("edits") and not st.get("source_job") else res["summary"]
         return _set_status(job_id, status="done", progress=100, message="완료", eta_seconds=0, files=files,
                            summary=summary, timings=res["timings"], seconds=round(_now() - started, 1),
-                           version=int(st.get("version", 0)) + 1)
+                           version=int(st.get("version", 0)) + 1, **train_saved)
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         return _set_status(job_id, status="error", error=str(e)[-1500:], seconds=round(_now() - started, 1))
@@ -1006,8 +1021,13 @@ def api():
         src = JOBS_ROOT / (st.get("source_job") or job_id) / "out" / FILE_NAMES["analysis"]
         if not src.exists():
             raise HTTPException(410, "이 곡은 수정할 수 없습니다 (예전 방식으로 변환된 곡). 새로 변환해 주세요")
+        train_ok = bool(body.get("train_ok")) and st.get("plan") == "member"   # 학습 동의 (3-13)
+        if st.get("train_ok") and not train_ok:   # 동의를 거두면 이 곡에서 모은 묶음도 지운다
+            import trainset
+            trainset.forget(job_id, JOBS_ROOT.parent / "train")
+            jobs_volume.commit()
         _set_status(job_id, edits=current, status="arranging", progress=STAGE_PROGRESS_ARRANGING, message="수정 적용 중",
-                    eta_seconds=10)
+                    eta_seconds=10, train_ok=train_ok)
         call = process_arrange.spawn(job_id)
         _set_status(job_id, call_id=call.object_id)
         return JSONResponse({"job_id": job_id, "edits": E.describe(current), "count": len(current)}, status_code=202)
@@ -1033,6 +1053,7 @@ def api():
                 pass
         jobs_volume.reload()
         shutil.rmtree(JOBS_ROOT / job_id, ignore_errors=True)
+        shutil.rmtree(JOBS_ROOT.parent / "train" / job_id, ignore_errors=True)   # 학습용 묶음도 (3-13)
         jobs_volume.commit()
         status_dict.pop(job_id, None)
         return {"job_id": job_id, "deleted": True}
@@ -1046,8 +1067,9 @@ def api():
             raise HTTPException(409, "아직 처리 중인 작업입니다")
         jobs_volume.reload()
         (JOBS_ROOT / job_id / SOUND_FILE).unlink(missing_ok=True)
+        shutil.rmtree(JOBS_ROOT.parent / "train" / job_id, ignore_errors=True)   # 소리를 지우면 그 소리로 만든 학습 묶음도 (3-13)
         jobs_volume.commit()
-        _set_status(job_id, sound=False)
+        _set_status(job_id, sound=False, train_ok=False)
         return {"job_id": job_id, "sound": False}
 
     @web.get("/jobs/{job_id}/files/{name}")
