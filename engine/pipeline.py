@@ -318,6 +318,9 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     an = A.build(stems, raw_gp5, tab, srcs, mix=wav, device=device,
                  multi_notes=None if (lead_notes or piano_notes) else notes, lead_notes=lead_notes,
                  piano_notes=piano_notes)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
+    if multi_by:                                 # 다악기 모델의 군더더기 음 정리: 쪼개진 같은 음·멜로디 옥타브 튐·피아노 겹침 (3-12)
+        import cleanup
+        cleanup.clean_analysis(an)
     if chord_sheet:                              # 코드 악보를 같이 올렸으면 그 코드로 (소리와 순서 맞춤)
         A.apply_sheet(an, chord_sheet)
     if lyrics_sheet:                             # 가사 악보를 같이 올렸으면 그 글자로 (받아 적은 가사 시각에 맞춤)
