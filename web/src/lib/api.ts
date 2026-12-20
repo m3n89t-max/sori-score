@@ -293,11 +293,12 @@ export async function editJob(
   accessKey: string,
   edits: ScoreEdit[],
   reset = false,
+  trainOk = false, // 채보 품질 개선 참여 (3-13): 동의한 회원이면 고친 마디를 학습 자료로 남긴다
 ): Promise<{ job_id: string; edits: string[]; count: number }> {
   const res = await fetch(`${apiUrl}/jobs/${jobId}/edit`, {
     method: "POST",
     headers: { "X-Access-Key": accessKey, "Content-Type": "application/json" },
-    body: JSON.stringify({ edits, reset }),
+    body: JSON.stringify({ edits, reset, train_ok: trainOk }),
   });
   if (!res.ok) throw new ApiError(await readError(res, "수정을 적용하지 못했습니다"), res.status);
   return res.json();
@@ -313,6 +314,12 @@ export async function relistenJob(apiUrl: string, jobId: string, accessKey: stri
     body: JSON.stringify({ bar, bar_end: barEnd, edits }),
   });
   if (!res.ok) throw new ApiError(await readError(res, "원음을 다시 듣지 못했습니다"), res.status);
+}
+
+/** 학습 참여를 껐을 때: 이 곡에서 모은 학습 자료를 지운다 (3-13) */
+export async function forgetTraining(apiUrl: string, jobId: string, accessKey: string): Promise<void> {
+  const res = await fetch(`${apiUrl}/jobs/${jobId}/train`, { method: "DELETE", headers: { "X-Access-Key": accessKey } });
+  if (!res.ok && res.status !== 404 && res.status !== 410) throw new ApiError(await readError(res, "학습 자료를 지우지 못했습니다"), res.status);
 }
 
 /** 역할별 음표 목록 (parts.json) — 대화에서 악보를 읽을 때 */

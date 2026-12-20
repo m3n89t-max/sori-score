@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import JobCard from "../JobCard";
 import { Downloads, ResultNotes, ScoreBlock } from "../ResultPanel";
 import type { ScorePick } from "../ScoreViewer";
+import { currentProfile } from "@/lib/auth";
 import { MAX_RELISTEN_BARS, editJob, fetchParts, fetchSound, fetchTimeline, logArrangement, relistenJob, type JobStatus, type ScoreEdit } from "@/lib/api";
 import { ComparePlayer, decodeMono, peaksOf, type CompareMode, type CompareTrack, type Where } from "@/lib/compare-player";
 import { history, useHistory, type HistoryItem } from "@/lib/history";
@@ -442,7 +443,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
     const { bar, barEnd } = selection;
     void send([...compact(pending), { op: "heard", bar, bar_end: barEnd }], false, () => relistenJob(apiUrl, item.jobId, key, bar, barEnd, compact(pending)));
   }
-  async function send(edits: ScoreEdit[], reset = false, post: () => Promise<unknown> = () => editJob(apiUrl, item.jobId, key, edits, reset)) {
+  async function send(edits: ScoreEdit[], reset = false, post: () => Promise<unknown> = () => editJob(apiUrl, item.jobId, key, edits, reset, !!currentProfile()?.train_consent)) {
     if (busy) return;
     if (active) stop();
     setNotice(null);

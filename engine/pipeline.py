@@ -457,6 +457,9 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     an = A.build(stems, raw_gp5, tab, srcs, mix=wav, device=device,
                  multi_notes=None if (lead_notes or piano_notes) else notes, lead_notes=lead_notes,
                  piano_notes=piano_notes, words=words, guitar_notes=gtr_notes, heard_parts=heard_parts)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
+    if multi_by in ("yourmt3", "basic_pitch", "yourmt3-lead"):   # 합주·멜로디 악기 곡의 군더더기 음 정리 (cleanup.py)
+        import cleanup
+        cleanup.clean_analysis(an)
     if chord_sheet:                              # 코드 악보를 같이 올렸으면 그 코드로 (소리와 순서 맞춤)
         A.apply_sheet(an, chord_sheet)
     elif os.environ.get("ANTHROPIC_API_KEY"):    # 소리로 애매한 코드만 Claude 가 화성 흐름으로 고른다 (review.py)

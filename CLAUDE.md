@@ -13,6 +13,8 @@
   - `analysis.py` 채보 결과(박자·멜로디·기타 두 난이도·베이스·드럼·코드)를 `analysis.json` 하나로 저장 → 편곡은 이 파일만으로 다시 만듦. `sources`(곡에 있는 파트)로 없는 파트는 비움
   - `rhythm.py` 박자 정리 (3-1): 템포 절반·두 배 검사(`fix_tempo`, 저장·불러올 때 한 번), 틈 메우기·같은 음 합치기·난이도별 격자 양자화, 쉬운 버전 반주·베이스를 코드 진행으로 새로 씀(`strum_pattern`·`root_bass`), 음표 거의 없는 파트 제외(`parts_present`). 총보·중주·자유 편성은 모두 `melody_line`·`guitar_events`·`bass_line`·`drum_events`로 재료를 받는다
   - `balance.py` 멜로디 또렷하게 (3-7): 파트별 MIDI 세기(`LEVELS`, 화면 재생용 같은 규칙이 `web/src/lib/playback.ts` 에도 있음 — 같이 고칠 것), 새로 쓴 반주를 멜로디 아래로(`keep_under`). MIDI 는 `write_midi` 로 코드 이름을 넣기 **전에** 저장(넣은 뒤면 music21 이 코드 이름을 화음으로 소리 냄)
+  - `cleanup.py` 다악기 채보 뒤 군더더기 음 정리 (2026-12-21): `pipeline.run` 이 합주·멜로디 악기 곡(`multi_by` yourmt3·basic_pitch·yourmt3-lead)일 때만 `clean_analysis(an)` — 피아노 독주는 진짜 되풀이 음을 합쳐 '비밀' 94.5→94.0 이라 뺌, 반주 음원 멜로디 '그 겨울의 찻집' 55.3→56.1. ① 틈 없이 이어진 같은 음(16분 이하 3개+, 8분 이하 5개+)을 한 음으로 ② 2박보다 짧고 앞뒤보다 10반음 넘게 높은 멜로디 음은 같은 순간 피아노에 한 옥타브 아래 음이 있을 때만 내림(진짜 옥타브 도약 보호) ③ 피아노 화음 맨 윗소리가 멜로디와 동음·옥타브거나 더 높으면 지움(안쪽 화음·베이스는 남김). 결과 an["cleanup"]. 실측 '가을의 전설': 피아노 1223→1031음, 쪼개진 음 98→41, 멜로디 겹침 249→114, 멜로디 바뀐 음 10개(95→83·96→84 등)
+  - `trainset.py` 학습용 자료 모으기 (2026-12-21, 계획 `docs/TRAINING.md`): 학습 동의 회원(`profiles.train_consent` → 수정 요청 `train_ok`, status `train_ok`)이 마디를 짚어 고치면 `process_arrange` 가 고치기 전·후 parts.json 과 원음(sound.m4a) 구간을 `/data/train/<job_id>/<n>.json`+`.flac`(16kHz 모노, ±1초)로 남김. 조옮김·파트 삭제·빠르기·코드 이름·마디 다시 듣기(`heard`, 모델 결과라 정답 아님)는 뺌. 작업실 "악보에 적용"(`Studio.tsx`)도 동의를 실음. 곡·소리 삭제·동의 철회 때 `forget`. 정답 MIDI `to_midi`, 모인 양 `stats()`. 실패해도 수정은 끝냄. 화면: 사이드바 `AccountBox` 의 "채보 품질 개선 참여" 스위치(**약관·개인정보처리방침 반영 전이라 숨김** — Vercel `NEXT_PUBLIC_TRAIN_CONSENT=1` + Supabase 마이그레이션 `20261221000000_train_consent.sql` 적용 뒤 열 것, 기본 꺼짐, `auth.setTrainConsent` → DB `set_train_consent`, `me()` 가 `train_consent` 돌려줌) → `Chat.tsx` 가 `editJob(..., trainOk)` 로 실음. 끄면 내 악보함 곡마다 `DELETE /jobs/{id}/train`(`api.forgetTraining`)으로 모은 자료를 바로 지움
   - `multi.py` 합주곡 채보 (3-8): 보컬 없이 현·관악기(Demucs other)가 35% 이상이면(`wanted`) 원음 전체를 YourMT3+(`modal_app.transcribe_multi`, 별도 이미지·판 고정, 실패하면 Basic Pitch)로 채보 → `melody`(맨 위 선율) + `piano`(나머지, 총보 이름 "합주"). analysis.json `sources` 는 `lead`·`piano`, `lead` 는 멜로디 악기 무리
   - 반주 음원(MR) 멜로디 (`multi.lead_in_other`): 노래 없이 other 가 음 있는 스템 중 가장 크면(비율 10%·활동 25% 이상) 베이스·드럼은 스템 그대로 두고 멜로디만 YourMT3+ 음표에서 기타·베이스·드럼을 뺀 맨 위 선율(`lead_line`, 안 되면 other 스템 Basic Pitch). analysis `lead`="melody", 총보 이름 "멜로디", 템포 판단에서 제외. 코드 크로마는 베이스를 빼고 만든다(베이스는 근음 힌트만). 실측 '그 겨울의 찻집' MR vs 영상 악보: 코드 41%→81%, 멜로디 0→54%
   - 노래인지 악기 선율인지: Demucs 는 색소폰·하모니카도 보컬 스템에 넣는다. `lyrics.listen` 이 확신하는 음절 수로 `multi.is_sung` 판단(노래 100~305, 악기 2~6), 노래가 아니면 vocals 를 빼고 `lead` 로. `lead_line` 은 관악기·목소리 무리(SINGING)를 먼저, 2초 넘게 쉬는 곳만 나머지 맨 윗음
@@ -79,6 +81,32 @@
     - Verovio `getTimesForElement().qfracOn` 은 값이 틀린다 → 음표 자리는 `renderToTimemap` 으로(`ScoreViewer.quarterAt`)
     - 시험: `npx next dev -p 3100` 뒤 web/ 에서 `node ../sample/studio/ui_test.mjs`(진짜 엔진을 쓰는 가짜 서버 mock.py 를 스스로 띄움), 대화는 `chat_test.mjs`
 - `docs/PRD.md` — 기획 문서
+
+## 파인튜닝 (2026-12-21, `engine/finetune.py`, 계획·약관 초안 `docs/TRAINING.md`)
+
+YourMT3+ 를 원래 체크포인트에서 출발해 사용자가 고친 마디(`trainset.py` 묶음)로 더 훈련한다. 서비스와 따로 배포하는 Modal 앱 `sori-score-train`.
+
+- 볼륨 (crnn 가중치 `sori-models` 와 다름, modal_app 에서는 `ft_volume`): `sori-score-jobs`(묶음 `/jobs/train/<job>/<n>.json·.flac`, 읽기만) · `sori-score-models`(`data/` YourMT3+ 형식 자료, `runs/<exp>/` 체크포인트·`train.log`·`eval.json`, `current.json` 서비스 모델)
+- 서비스 `transcribe_multi` 는 `sori-score-models` 만 붙인다(사용자 파일 볼륨은 여전히 안 붙임). `current.json` 이 있으면 그 체크포인트를 `amt/logs/2024/<YMT3_CK>/checkpoints/sori_ft.ckpt` 로 링크해 읽고, 없으면 원래 모델
+- 절차 (PC, `modal` CLI):
+  ```
+  modal deploy engine/finetune.py
+  modal run engine/finetune.py::stats                         # 모인 양 (곡·묶음·분)
+  modal run engine/finetune.py::prepare                       # 묶음 50개 미만이면 거절 (--force)
+  modal run engine/finetune.py::train --exp ft-YYYYMMDD --steps 2000 --lr 5e-5 --bsz 4   # L4(bf16), 6시간 한도
+  modal run engine/finetune.py::evaluate --exp ft-YYYYMMDD    # 검증 곡에서 원래 vs 파인튜닝 F1 (고친 구간 따로)
+  modal run engine/finetune.py::promote --exp ft-YYYYMMDD     # +1점 미만이면 거절 → 그다음 bench --full 로 확인
+  modal run engine/finetune.py::rollback                      # 한 단계 앞 모델 (없으면 원래 모델)
+  ```
+- 자료: 정답은 묶음의 `after`(잘라 낸 소리 전체, 고친 구간은 `edited`), 악기는 `programs`(역할 → GM 번호, 멜로디는 `an["lead"]` 악기 무리). 학습/검증은 **곡 단위**로 나눔(`split_of`, 10%). 2초(32000 샘플) 이하 소리는 YourMT3+ 가 못 받아 묶음은 최소 2.5초
+- `train.py` 는 스페이스 판을 고쳐 쓴다(`train_script`, 바뀌면 assert 로 멈춤). 시험에서 찾은 함정:
+  - 이 판의 데이터 모듈은 `-bsz` 를 무시하고 전역 `shared_cfg["BSZ"]` 를 쓴다 → 트레이너 만들기 **전에** 전역 설정을 바꾼다(`PRESET`). 캐시가 4×배치 파일을 채워야 해서 `-se` ≥ 8×bsz²
+  - 학습률 일정 기본값은 10만 걸음용 → `LR_SCHEDULE` 을 걸음 수에 맞춤(예열 10%)
+  - 로거가 없으면 체크포인트가 `lightning_logs/` 로 감 → `CHECKPOINT.dirpath` 를 실험 폴더로, 가중치만 저장(386MB)
+  - 원래 모델은 `runs/<exp>/checkpoints/base.ckpt` 를 `exp@base.ckpt` 로 읽음. 못 찾으면 YourMT3+ 는 조용히 **처음부터** 학습 → 미리 확인하고, 로그에 "Starting from scratch" 가 있으면 결과를 버림. 옛 링크는 `_link` 가 바꿈
+  - 체크포인트는 `map_location="cpu"` 로 읽음 (GPU 없는 곳·메모리)
+- GPU 없이 경로 시험: `python engine/finetune_smoke.py --ymt3 <스페이스 받은 폴더>` (Python 3.11, 8GB 면 `SORI_WORKERS=0`, ~1분 15초). 배음 있는 합성음 묶음으로 prepare→train 3걸음→evaluate→promote/rollback. 순수 사인파는 모델이 못 들어 점수 0 이 나온다. 2026-12-21 결과: 원래 88.7 → 3걸음 90.0 (경로 확인용일 뿐)
+- 동의 화면은 2026-12-21 추가(위 `trainset.py`). 배포 전에 약관·개인정보처리방침에 학습 항목을 넣을 것(`docs/TRAINING.md` 초안). 공개 자료(Slakh·MAESTRO 등)를 섞는 설정은 아직 없음 — 우리 자료만으로 오래 학습하면 원래 실력을 잊을 수 있으니 걸음 수를 작게, 평가·bench 로 막는다
 
 ## 엔진 파이프라인
 

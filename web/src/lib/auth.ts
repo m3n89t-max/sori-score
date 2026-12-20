@@ -24,6 +24,7 @@ export type Profile = {
   used: number;
   is_admin: boolean;
   created_at: string;
+  train_consent?: boolean; // 채보 품질 개선 참여 (3-13). 기본 false
 };
 export type AuthState = { ready: boolean; session: Session | null; profile: Profile | null };
 
@@ -81,6 +82,20 @@ export async function refreshProfile() {
   if (!sb) return;
   const { data } = await sb.auth.getSession();
   await loadProfile(data.session);
+}
+
+/** 지금 로그인한 회원 정보 (React 밖, 예: 수정 요청에 동의 여부를 실을 때) */
+export function currentProfile(): Profile | null {
+  return state.profile;
+}
+
+/** 채보 품질 개선 참여 켜기·끄기 (3-13). 끄면 이후 수정부터 모으지 않고, 곡마다 다음 수정 때 그 곡의 자료를 지운다 */
+export async function setTrainConsent(ok: boolean): Promise<void> {
+  const sb = supabase();
+  if (!sb) return;
+  const { error } = await sb.rpc("set_train_consent", { p_ok: ok });
+  if (error) throw new Error("설정을 바꾸지 못했습니다");
+  await refreshProfile();
 }
 
 /** 서버 API 에 붙일 로그인 토큰 헤더 (비회원이면 빈 객체) */

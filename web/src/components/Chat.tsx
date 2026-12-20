@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import JobCard from "./JobCard";
 import { MAX_RELISTEN_BARS, arrangeJob, attachJob, createTicket, editJob, fetchParts, getJob, logArrangement, readMediaDuration, refundTicket, relistenJob, songEdits, uploadJob, uploadJobFromLink, type ScoreEdit } from "@/lib/api";
-import { providersLabel, refreshProfile } from "@/lib/auth";
+import { currentProfile, providersLabel, refreshProfile } from "@/lib/auth";
 import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, EditInput, ReadInput, RearrangeInput, RelistenInput, StartInput, Viewing } from "@/lib/chat";
 import { describeBars, type PartsJson } from "@/lib/score-text";
 import { history, useHistory } from "@/lib/history";
@@ -324,7 +324,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
         return out;
       });
       try {
-        const res = await editJob(job.apiUrl, job.jobId, job.accessKey, edits, !!input.reset);
+        const res = await editJob(job.apiUrl, job.jobId, job.accessKey, edits, !!input.reset, !!currentProfile()?.train_consent);
         history.touch(job.jobId);
         logArrangement({
           kind: "edit", job: job.jobId, request: recentUserWords(current), arrangement: job.arrangement, level: job.level,
