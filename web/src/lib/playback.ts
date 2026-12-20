@@ -24,7 +24,7 @@ const GM = [
   "pan_flute", "blown_bottle", "shakuhachi", "whistle", "ocarina",
 ];
 // 107 고토: 가야금 파트의 소리 (GM 에 가야금이 없다, engine/orchestrate.py _gayageum)
-const soundfontName = (program: number) => (program === 107 ? "koto" : GM[program] ?? GM[0]);
+export const soundfontName = (program: number) => (program === 107 ? "koto" : GM[program] ?? GM[0]);
 
 type Instrument = ReturnType<typeof Soundfont>;
 type Drums = ReturnType<typeof DrumMachine>;
@@ -44,12 +44,22 @@ function drumHint(n: number): string[] {
   return ["perc", "rim", "cowbell", "snare"];
 }
 
+/** GM 드럼 음 번호에 맞는 샘플 묶음 */
+export function drumGroupOf(groups: string[], n: number): string | null {
+  for (const hint of drumHint(n)) {
+    const g = groups.find((x) => x.toLowerCase().includes(hint));
+    if (g) return g;
+  }
+  return null;
+}
+
 /**
  * 멜로디 또렷하게(3-7): 멜로디는 크게, 반주는 작게. 엔진 engine/balance.py 의 LEVELS·role_of 와 같은 규칙.
  * 멜로디 파트가 없는 악보(기타 솔로 등)는 그대로 둔다.
  */
-const LEVELS = { melody: 112, harmony: 78, bass: 80, drums: 66, accomp: 68 };
+export const LEVELS = { melody: 112, harmony: 78, bass: 80, drums: 66, accomp: 68 };
 type Role = keyof typeof LEVELS;
+export type BalanceRole = Role;
 
 /** MIDI 트랙 이름은 UTF-8 바이트가 한 글자씩 들어 있으므로 한글로 되돌린 뒤 역할을 정한다 */
 function roleOf(raw: string): Role {
@@ -172,11 +182,7 @@ export class Player {
   }
 
   private drumGroup(n: number): string | null {
-    for (const hint of drumHint(n)) {
-      const g = this.drumGroups.find((x) => x.toLowerCase().includes(hint));
-      if (g) return g;
-    }
-    return null;
+    return drumGroupOf(this.drumGroups, n);
   }
 
   stop() {

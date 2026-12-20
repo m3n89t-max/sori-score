@@ -57,7 +57,7 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onDeleted, onClo
           <div className="text-xs text-muted">{site.nameEn}</div>
         </div>
         {onClose && (
-          <button onClick={onClose} aria-label="메뉴 닫기" className="rounded p-1 text-muted hover:bg-line md:hidden">
+          <button onClick={onClose} aria-label="메뉴 닫기" className="rounded p-1 text-muted hover:bg-line">
             ✕
           </button>
         )}

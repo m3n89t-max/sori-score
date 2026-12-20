@@ -45,3 +45,12 @@ body {
 .score-svg g.chord {
   cursor: pointer;
 }
+
+/* 작업실: 마디를 눌러 고른다 */
+.score-pick g.measure {
+  cursor: pointer;
+}
+.score-pick g.note:hover {
+  fill: var(--accent);
+  color: var(--accent);
+}

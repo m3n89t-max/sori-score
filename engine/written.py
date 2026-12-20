@@ -103,9 +103,8 @@ def _rest(n, box) -> None:
     box.replace(n, r)
 
 
-def _set_top(n, new: int) -> None:
-    top = max(n.pitches, key=lambda p: p.midi)
-    top.midi = new
+def _set_note(n, old: int, new: int) -> None:
+    next(p for p in n.pitches if p.midi == old).midi = new
     n.tie = None
 
 
@@ -128,17 +127,25 @@ def _apply(part, role: str, e: dict) -> None:
             if e["index"] > len(onsets):
                 continue
             here = [x for x in heads if x[0] == onsets[e["index"] - 1]]
-            if e["op"] == "delete_note":
+            here = [x for x in here if _pitches(x[1])] or here
+            if e["op"] == "delete_note" and not e.get("note"):
                 for _, n, box in here:
                     _rest(n, box)
                 continue
-            n = max((x[1] for x in here if _pitches(x[1])), key=lambda n: _pitches(n)[-1], default=None)
-            if n is None:
+            every = [p for _, n, _box in here for p in _pitches(n)]
+            if not every:
                 continue
-            top = _pitches(n)[-1]
+            top = E.pick(every, e.get("note"))                   # 화음 안의 그 음 (없으면 맨 윗음)
+            _, n, box = next(x for x in here if top in _pitches(x[1]))
+            if e["op"] == "delete_note":
+                if len(_pitches(n)) == 1:
+                    _rest(n, box)
+                else:
+                    n.remove(next(p for p in n.pitches if p.midi == top))
+                continue
             new = E.parse_pitch(e["pitch"], top) if e.get("pitch") else top + e["semitones"]
             if new is not None:
-                _set_top(n, new)
+                _set_note(n, top, new)
 
 
 def _set_chord(score, e: dict) -> None:
@@ -154,6 +161,28 @@ def _set_chord(score, e: dict) -> None:
     name = ch.parse_name(e["chord"])[2]
     m.insert(at, harmony.ChordSymbol(re.sub(r"(?<=^[A-G])b", "-", name).replace("/Bb", "/B-").replace("/Eb", "/E-")
                                      .replace("/Ab", "/A-").replace("/Db", "/D-").replace("/Gb", "/G-")))
+
+
+def _transpose(score, n: int) -> None:
+    """곡 전체 조옮김: 음·조표·코드 이름. 새 조는 조표가 적은 쪽 철자로 (라장조 -1 → 올림다장조가 아니라 내림라장조)."""
+    from music21 import interval, key
+    first = score.recurse().getElementsByClass(key.KeySignature).first()
+    old = first.sharps if first is not None else 0
+    new = min((s for s in range(-7, 8) if ((s - old) * 7 - n) % 12 == 0), key=lambda s: (abs(s), abs(s - old)))
+    a, b = (key.KeySignature(x).asKey("major").tonic for x in (old, new))
+    a.octave = b.octave = 4
+    while b.midi - a.midi > n + 6:
+        b.octave -= 1
+    while b.midi - a.midi < n - 6:
+        b.octave += 1
+    score.transpose(interval.Interval(a, b), inPlace=True)
+    for k in score.recurse().getElementsByClass(key.KeySignature):      # 곡 중간 조가 ♯·♭ 8개를 넘으면 같은 소리의 쉬운 조로
+        if abs(k.sharps) > 7:
+            k.sharps += -12 if k.sharps > 0 else 12
+    for x in score.recurse().notes:
+        for p in getattr(x, "pitches", ()):
+            if p.accidental is not None and abs(p.accidental.alter) > 1:
+                p.simplifyEnharmonic(inPlace=True)
 
 
 def _as_guitar(score, name: str, inst_cls) -> None:
@@ -270,7 +299,7 @@ def _names(score) -> None:
 
 
 def build(an: dict, arrangement: str, instrument_key: str, out, title: str = "소리악보",
-          edits: list[dict] | None = None) -> dict:
+          edits: list[dict] | None = None, shift: int = 0) -> dict:
     """<out>.musicxml · <out>.mid · <out>_parts.json"""
     import analysis as A
     import balance
@@ -290,14 +319,16 @@ def build(an: dict, arrangement: str, instrument_key: str, out, title: str = "�
         _as_guitar(score, name, inst_cls)
     else:
         _names(score)
+    if shift:                                             # 곡 전체 조옮김: 조표·코드 이름까지
+        _transpose(score, shift)
     for e in edits or []:
         if e["op"] == "set_chord":
             _set_chord(score, e)
         elif e["op"] in ("set_pitch", "delete_note", "transpose", "clear"):
             for p, r in zip(list(score.parts), roles):
-                if r == e["part"] or r.startswith(e["part"] + " "):
+                if E.hits(r, e["part"]):
                     _apply(p, r, e)
-    gone = {r for e in edits or [] if e["op"] == "remove_part" for r in roles if r == e["part"] or r.startswith(e["part"] + " ")}
+    gone = {r for e in edits or [] if e["op"] == "remove_part" for r in roles if E.hits(r, e["part"])}
     if gone and len(gone) < len(roles):
         for p, r in zip(list(score.parts), roles):
             if r in gone:

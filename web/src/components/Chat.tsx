@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import JobCard from "./JobCard";
-import { arrangeJob, attachJob, createTicket, editJob, fetchParts, logArrangement, readMediaDuration, refundTicket, uploadJob, uploadJobFromLink, type ScoreEdit } from "@/lib/api";
+import { arrangeJob, attachJob, createTicket, editJob, fetchParts, getJob, logArrangement, readMediaDuration, refundTicket, songEdits, uploadJob, uploadJobFromLink, type ScoreEdit } from "@/lib/api";
 import { providersLabel, refreshProfile } from "@/lib/auth";
 import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, EditInput, ReadInput, RearrangeInput, StartInput, Viewing } from "@/lib/chat";
 import { describeBars, type PartsJson } from "@/lib/score-text";
@@ -16,10 +16,12 @@ type Props = {
   onFirstMessage?: () => void;
   /** 지난 변환을 다른 편성으로 바꾸려고 연 대화 (사이드바의 "다른 악기로 편곡") */
   source?: { jobId: string; title: string };
-  /** 오른쪽 악보 패널에 보이는 곡 (3-3) — 대화 요청마다 AI 에게 알려 "이 곡"의 대상을 정한다 */
+  /** 악보 패널에 보이는 곡 (3-3) — 대화 요청마다 AI 에게 알려 "이 곡"의 대상을 정한다 */
   viewing?: Viewing | null;
-  /** 변환이 시작되거나 결과를 보려 할 때 오른쪽 패널에 그 곡을 연다 */
+  /** 변환이 시작되거나 결과를 보려 할 때 악보 패널에 그 곡을 연다 */
   onOpenJob?: (jobId: string) => void;
+  /** 악보 작업실 옆의 좁은 대화창 (3-14): 첫 화면 문구 대신 짧은 안내 */
+  docked?: boolean;
 };
 
 /** start_transcription 도구 하나의 실행 상태 (tool_use id 별) */
@@ -86,7 +88,7 @@ function pendingToolUses(messages: ApiMessage[]): ToolUse[] {
  * 메인 채팅 (2-1). 입력창 하나 + 왼쪽 + 버튼(파일 첨부). AI 가 버튼으로 편성·난이도를 물은 뒤 변환을 시작한다.
  * 파일은 브라우저에 머물다가 AI 가 start_transcription 을 부르면 변환 서버로 바로 올라간다.
  */
-export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Props) {
+export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docked = false }: Props) {
   const items = useHistory();
   const [messages, setMessages] = useState<ApiMessage[]>([]);
   const [runs, setRuns] = useState<Record<string, Run>>({});
@@ -212,9 +214,9 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
             plan === "preview"
               ? `변환을 시작했습니다 (작업 ${job_id}). 비회원 맛보기라 결과는 악보 앞부분만 보입니다 — 회원가입(${providersLabel})하면 2곡을 전체 악보·재생·내려받기로 쓸 수 있다고 한 줄로 알려 주세요.`
               : sheetMain || file?.score
-                ? `악보를 읽어 편곡을 시작했습니다 (작업 ${job_id}, 악보 ${sheetMain ? sheetFiles.length + "장" : "파일"}). 사진 악보는 1~2분, 악보 파일은 몇 초 뒤 오른쪽 패널에 결과가 나옵니다. 읽기 오류가 있으면 "3마디 둘째 음을 솔로"처럼 말해 고칠 수 있다고 안내하세요.`
+                ? `악보를 읽어 편곡을 시작했습니다 (작업 ${job_id}, 악보 ${sheetMain ? sheetFiles.length + "장" : "파일"}). 사진 악보는 1~2분, 악보 파일은 몇 초 뒤 악보 패널에 결과가 나옵니다. 읽기 오류가 있으면 "3마디 둘째 음을 솔로"처럼 말해 고칠 수 있다고 안내하세요.`
                 : videoScore
-                ? `영상 속 악보를 읽기 시작했습니다 (작업 ${job_id}). 보통 2~3분 걸리고 오른쪽 패널에 결과가 나옵니다. 악보를 읽지 못하면 저절로 소리로 채보합니다. 영상의 악보와 비교해 다른 곳이 있으면 "3마디 둘째 음을 솔로"처럼 말해 고칠 수 있다고 안내하세요.`
+                ? `영상 속 악보를 읽기 시작했습니다 (작업 ${job_id}). 보통 2~3분 걸리고 악보 패널에 결과가 나옵니다. 악보를 읽지 못하면 저절로 소리로 채보합니다. 영상의 악보와 비교해 다른 곳이 있으면 "3마디 둘째 음을 솔로"처럼 말해 고칠 수 있다고 안내하세요.`
                 : `변환을 시작했습니다 (작업 ${job_id}). 진행 상황은 화면 카드에 표시됩니다.`
               + (plan === "member" && t.credits != null ? ` 회원 남은 곡: ${t.credits}곡.` : ""),
         };
@@ -246,6 +248,8 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
     } else {
       const parts = input.arrangement === "custom" ? input.parts : undefined;
       try {
+        // 조옮김·빠르기·코드처럼 곡 전체에 걸린 수정은 새 편성에도 이어 준다
+        const carried = songEdits((await getJob(src.apiUrl, src.jobId, src.accessKey).catch(() => null))?.edits);
         const { job_id, access_key } = await arrangeJob(src.apiUrl, src.jobId, src.accessKey, {
           arrangement: input.arrangement,
           instrument: input.instrument,
@@ -254,6 +258,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
           title: src.title,
           chord_sheet: input.chord_sheet?.length ? input.chord_sheet : undefined,
           lyrics_sheet: input.lyrics_sheet?.trim() ? input.lyrics_sheet.trim().slice(0, 6000) : undefined,
+          edits: carried,
         });
         history.add({
           jobId: job_id,
@@ -287,7 +292,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
     ]);
   }
 
-  /** 악보 부분 수정 (3-3): 오른쪽 패널 곡에 수정을 보내면 서버가 같은 편성으로 제자리에서 다시 만든다 */
+  /** 악보 부분 수정 (3-3): 악보 패널 곡에 수정을 보내면 서버가 같은 편성으로 제자리에서 다시 만든다 */
   async function runEdit(tool: ToolUse, current: ApiMessage[]) {
     if (startedRef.current.has(tool.id)) return;
     startedRef.current.add(tool.id);
@@ -314,6 +319,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
         if (e.beat) out.beat = e.beat;
         if (e.tempo) out.tempo = e.tempo;
         if (e.style) out.style = e.style;
+        if (e.length) out.length = e.length;
         return out;
       });
       try {
@@ -327,8 +333,8 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
         setRuns((r) => ({ ...r, [tool.id]: { state: "edited", summary: res.edits } }));
         result = {
           content: res.count
-            ? `수정을 적용하는 중입니다 (누적 ${res.count}개): ${res.edits.join("; ")}. 몇 초 뒤 오른쪽 악보가 새로 그려집니다.`
-            : "수정을 모두 되돌렸습니다. 몇 초 뒤 오른쪽 악보가 새로 그려집니다.",
+            ? `수정을 적용하는 중입니다 (누적 ${res.count}개): ${res.edits.join("; ")}. 몇 초 뒤 악보가 새로 그려집니다.`
+            : "수정을 모두 되돌렸습니다. 몇 초 뒤 악보가 새로 그려집니다.",
         };
       } catch (e) {
         const msg = e instanceof Error ? e.message : "수정을 적용하지 못했습니다";
@@ -537,6 +543,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
   }
 
   const empty = messages.length === 0;
+  const hero = empty && !docked;
   const pending = pendingToolUses(messages);
   const lastIndex = messages.length - 1;
 
@@ -691,7 +698,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
             }
           }}
           rows={1}
-          placeholder={file ? "원하는 편성을 적거나 그냥 보내세요" : "음원을 올리거나 링크를 붙여 넣으세요"}
+          placeholder={file ? "원하는 편성을 적거나 그냥 보내세요" : docked ? "고칠 곳을 말해 주세요" : "음원을 올리거나 링크를 붙여 넣으세요"}
           className="max-h-40 min-h-10 flex-1 resize-none bg-transparent px-2 py-2 text-[15px] outline-none placeholder:text-muted"
         />
         <button
@@ -710,8 +717,35 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
   );
 
   return (
-    <div className={`mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 ${empty ? "justify-center py-10" : "py-6"}`}>
-      {empty ? (
+    <div className={`mx-auto flex min-h-full w-full max-w-3xl flex-col ${docked ? "px-3 pt-3" : `px-4 ${empty ? "justify-center py-10" : "py-6"}`}`}>
+      {empty && docked ? (
+        <section className="flex-1 space-y-2 break-keep pb-3 text-sm">
+          <p className="text-muted">
+            악보를 보면서 말로 고치거나 편곡할 수 있어요. 마디를 골라 두면 &ldquo;이 부분&rdquo;이 그 마디입니다
+            {viewing?.selection ? (
+              <b className="text-foreground">
+                {" "}
+                (지금 {viewing.selection.bar}
+                {viewing.selection.barEnd > viewing.selection.bar ? `~${viewing.selection.barEnd}` : ""}마디)
+              </b>
+            ) : null}
+            .
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {["이 부분을 쉽게 해 줘", "피아노 한 대로 편곡해 줘", "부르기 편하게 두 반음 내려 줘"].map((q) => (
+              <button
+                key={q}
+                type="button"
+                disabled={thinking}
+                onClick={() => send({ text: q })}
+                className="rounded-full border border-line px-3 py-1 text-xs transition hover:border-accent hover:text-accent-ink"
+              >
+                {q}
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : empty ? (
         <section className="mb-6 break-keep text-center">
           <h1 className="text-2xl font-bold tracking-tight md:text-3xl">
             {source ? `「${source.title}」를 어떤 악기로 바꿀까요?` : site.tagline}
@@ -866,7 +900,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob }: Pro
         </div>
       )}
 
-      <div className={empty ? "" : "sticky bottom-0 bg-background/90 pb-2 pt-2 backdrop-blur"}>
+      <div className={hero ? "" : "sticky bottom-0 bg-background/90 pb-2 pt-2 backdrop-blur"}>
         {error && <p className="mb-2 px-2 text-sm text-red-600">{error}</p>}
         {composer}
       </div>

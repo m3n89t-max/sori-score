@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import ScoreViewer from "./ScoreViewer";
+import ScoreViewer, { type ScoreViewerProps } from "./ScoreViewer";
 import { deleteSound, fileUrl, logArrangement, unlockJob, type FileKind, type JobStatus } from "@/lib/api";
 import { refreshProfile, useAuth } from "@/lib/auth";
 import { history } from "@/lib/history";
@@ -27,8 +27,42 @@ const DOWNLOADS: { kind: FileKind; label: string; hint: string }[] = [
   { kind: "analysis", label: "분석 JSON", hint: "박자·멜로디·코드 등 채보 결과 (개발자용)" },
 ];
 
-/** 결과 카드 본문: 요약 → 파트 탭 + 악보 미리보기 → 내려받기 → 후속 요청(준비 중) */
+/** 결과 카드 본문: 요약 → 파트 탭 + 악보 미리보기 → 내려받기. 작업실(Studio)은 아래 조각들을 따로 쓴다. */
 export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props) {
+  const [unlocked, setUnlocked] = useState(false);
+  const preview = status.plan === "preview" && !unlocked;
+  return (
+    <div className="mt-4 space-y-4">
+      <ResultNotes status={status} />
+      <ScoreBlock apiUrl={apiUrl} jobId={jobId} accessKey={accessKey} version={status.version ?? 0} reloadKey={unlocked} playable={!preview} />
+      {preview && (
+        <UnlockBox
+          jobId={jobId}
+          title={status.title}
+          measures={status.preview_measures ?? 8}
+          onUnlocked={() => {
+            history.update(jobId, { plan: "member" });
+            setUnlocked(true);
+          }}
+        />
+      )}
+      {!preview && <Downloads apiUrl={apiUrl} jobId={jobId} accessKey={accessKey} status={status} />}
+    </div>
+  );
+}
+
+/** 파트 탭 + 보기(오선보·TAB) + 악보. 작업실에서는 고른 마디 표시·마디 누르기가 더해진다. */
+export function ScoreBlock({
+  apiUrl, jobId, accessKey, version, reloadKey, playable = true, viewer,
+}: {
+  apiUrl: string;
+  jobId: string;
+  accessKey: string;
+  version: number; // 부분 수정(3-3)으로 다시 만들면 오름 → 악보를 다시 받는다
+  reloadKey?: unknown;
+  playable?: boolean;
+  viewer?: Pick<ScoreViewerProps, "selection" | "playingBar" | "onPick">;
+}) {
   const [xml, setXml] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [part, setPart] = useState<string>("all");
@@ -38,34 +72,87 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
     const v = window.localStorage.getItem(VIEW_KEY);
     return v === "tab" || v === "both" ? v : "staff";
   });
-  const [unlocked, setUnlocked] = useState(false);
-  const preview = status.plan === "preview" && !unlocked;
 
-  const version = status.version ?? 0;   // 부분 수정(3-3)으로 다시 만들면 오름 → 악보를 다시 받는다
   useEffect(() => {
     let alive = true;
     fetch(fileUrl(apiUrl, jobId, accessKey, "musicxml", version), { cache: "no-store" })
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`악보 파일을 받지 못했습니다 (${r.status})`))))
-      .then((t) => alive && setXml(t))
+      .then((t) => {
+        if (!alive) return;
+        setErr(null);
+        setXml(t);
+      })
       .catch((e) => alive && setErr(e instanceof Error ? e.message : "악보 파일을 받지 못했습니다"));
     return () => {
       alive = false;
     };
-  }, [apiUrl, jobId, accessKey, unlocked, version]);
+  }, [apiUrl, jobId, accessKey, reloadKey, version]);
 
   const parts = useMemo(() => (xml ? listParts(xml) : []), [xml]);
+  const chosen = parts.some((p) => p.id === part) ? part : "all"; // 파트를 빼서 없어졌으면 전체로
   // 보이는 파트 중 줄 악기가 있을 때만 TAB 전환을 보여 준다
-  const canTab = parts.some((p) => (part === "all" || p.id === part) && fretted(p.name));
+  const canTab = parts.some((p) => (chosen === "all" || p.id === chosen) && fretted(p.name));
   const mode: TabMode = canTab ? view : "staff";
   const shown = useMemo(
-    () => (xml ? prepareForVerovio(applyTabMode(part !== "all" ? extractPart(xml, part) : xml, mode)) : null),
-    [xml, part, mode],
+    () => (xml ? prepareForVerovio(applyTabMode(chosen !== "all" ? extractPart(xml, chosen) : xml, mode)) : null),
+    [xml, chosen, mode],
   );
   function chooseView(v: TabMode) {
     setView(v);
     window.localStorage.setItem(VIEW_KEY, v);
   }
-  const files = status.files ?? {};
+
+  return (
+    <div className="space-y-3">
+      {(parts.length > 1 || canTab) && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          {/* 파트 탭 (총보는 전체 + 각 파트, 편곡은 각 파트) */}
+          {parts.length > 1 && (
+            <div className="flex flex-wrap gap-1.5">
+              <Tab active={chosen === "all"} onClick={() => setPart("all")}>
+                전체
+              </Tab>
+              {parts.map((p) => (
+                <Tab key={p.id} active={chosen === p.id} onClick={() => setPart(p.id)}>
+                  {p.name}
+                </Tab>
+              ))}
+            </div>
+          )}
+          {canTab && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-muted">보기</span>
+              <div className="inline-flex overflow-hidden rounded-full border border-line" role="group" aria-label="악보 보기 방식">
+                {VIEWS.map((v) => (
+                  <button
+                    key={v.value}
+                    type="button"
+                    onClick={() => chooseView(v.value)}
+                    aria-pressed={view === v.value}
+                    className={`px-3 py-1 text-xs transition ${view === v.value ? "bg-accent text-white" : "hover:bg-paper"}`}
+                  >
+                    {v.label}
+                  </button>
+                ))}
+              </div>
+              {mode !== "staff" && <span className="text-xs text-muted">줄·프렛은 화면에서 자동으로 정한 운지입니다</span>}
+            </div>
+          )}
+        </div>
+      )}
+      {err ? (
+        <p className="text-sm text-red-600">{err}</p>
+      ) : shown ? (
+        <ScoreViewer xml={shown} playable={playable} {...viewer} />
+      ) : (
+        <p className="py-6 text-center text-sm text-muted">악보 파일을 받는 중…</p>
+      )}
+    </div>
+  );
+}
+
+/** 조·빠르기·마디 수 요약과 알려 둘 점 */
+export function ResultNotes({ status }: { status: JobStatus }) {
   const s = (status.summary ?? {}) as Record<string, unknown>;
 
   const edits = Array.isArray(status.edits) ? status.edits.length : 0;
@@ -99,9 +186,8 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
   const mergeNote = addedKo.length ? `악보에 없어 영상의 소리에서 채보해 더한 것: ${addedKo.join("·")}` : null;
   const meterChanges = Array.isArray(s.meter_changes) ? s.meter_changes.length : 0;
   const meterNote = meterChanges ? `곡 중간에 박자표가 바뀌는 곳 ${meterChanges}군데를 찾아 표시했습니다.` : null;
-
   return (
-    <div className="mt-4 space-y-4">
+    <div className="space-y-1.5 empty:hidden">
       {summaryLine && <p className="text-xs text-muted">{summaryLine}</p>}
       {status.engine === "muscriptor" && (
         <p className="text-xs text-accent-ink">
@@ -111,63 +197,17 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
       {videoNote && <p className="text-xs text-muted">{videoNote}</p>}
       {mergeNote && <p className="text-xs text-muted">{mergeNote}</p>}
       {meterNote && <p className="text-xs text-muted">{meterNote}</p>}
+    </div>
+  );
+}
 
-      {/* 파트 탭 (총보는 전체 + 각 파트, 편곡은 각 기타 파트) */}
-      {parts.length > 1 && (
-        <div className="flex flex-wrap gap-1.5">
-          <Tab active={part === "all"} onClick={() => setPart("all")}>
-            전체
-          </Tab>
-          {parts.map((p) => (
-            <Tab key={p.id} active={part === p.id} onClick={() => setPart(p.id)}>
-              {p.name}
-            </Tab>
-          ))}
-        </div>
-      )}
-
-      {canTab && (
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-muted">보기</span>
-          <div className="inline-flex overflow-hidden rounded-full border border-line" role="group" aria-label="악보 보기 방식">
-            {VIEWS.map((v) => (
-              <button
-                key={v.value}
-                type="button"
-                onClick={() => chooseView(v.value)}
-                aria-pressed={view === v.value}
-                className={`px-3 py-1 text-xs transition ${view === v.value ? "bg-accent text-white" : "hover:bg-paper"}`}
-              >
-                {v.label}
-              </button>
-            ))}
-          </div>
-          {mode !== "staff" && <span className="text-xs text-muted">줄·프렛은 화면에서 자동으로 정한 운지입니다</span>}
-        </div>
-      )}
-
-      {err ? (
-        <p className="text-sm text-red-600">{err}</p>
-      ) : shown ? (
-        <ScoreViewer xml={shown} playable={!preview} />
-      ) : (
-        <p className="py-6 text-center text-sm text-muted">악보 파일을 받는 중…</p>
-      )}
-
-      {preview && (
-        <UnlockBox
-          jobId={jobId}
-          title={status.title}
-          measures={status.preview_measures ?? 8}
-          onUnlocked={() => {
-            history.update(jobId, { plan: "member" });
-            setUnlocked(true);
-          }}
-        />
-      )}
-
-      {/* 내려받기 */}
-      {!preview && <div>
+/** MP3·악보 파일 내려받기, 원곡 소리 지우기, 의견 */
+export function Downloads({ apiUrl, jobId, accessKey, status }: Props) {
+  const version = status.version ?? 0;
+  const files = status.files ?? {};
+  return (
+    <div className="space-y-4">
+      <div>
         <Mp3Box key={`${jobId}:${version}`} url={fileUrl(apiUrl, jobId, accessKey, "mp3", version)} title={status.title}
           onUse={(how) => logArrangement({ kind: "download", job: jobId, arrangement: status.arrangement, level: status.level, detail: `mp3:${how}` })} />
         <div className="mb-1.5 mt-3 text-xs font-medium text-muted">악보 파일</div>
@@ -186,11 +226,9 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
           ))}
         </div>
         <p className="mt-1.5 text-xs text-muted">Guitar Pro 는 MusicXML 또는 GP5 로 열 수 있습니다. 악보는 직접 지울 때까지 보관됩니다.</p>
-      </div>}
-
+      </div>
       {status.sound && <SoundBox key={jobId} onDelete={() => deleteSound(apiUrl, jobId, accessKey)} />}
-
-      {!preview && <FeedbackBox key={`${jobId}:${version}`} jobId={jobId} status={status} />}
+      <FeedbackBox key={`${jobId}:${version}`} jobId={jobId} status={status} />
     </div>
   );
 }

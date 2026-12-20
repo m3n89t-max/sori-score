@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import AppShell from "@/components/AppShell";
 import Chat from "@/components/Chat";
 import JobCard from "@/components/JobCard";
+import Studio from "@/components/studio/Studio";
 import { history, useHistory, type HistoryItem } from "@/lib/history";
 import { ARRANGEMENTS, LEVELS } from "@/lib/site";
 import type { Viewing } from "@/lib/chat";
@@ -12,6 +13,7 @@ import type { Viewing } from "@/lib/chat";
  * 메인 화면 (3-3): 왼쪽 대화 + 오른쪽 악보 패널 (클로드 채팅의 작업물 패널처럼).
  * 변환이 시작되면 오른쪽에 그 곡의 카드·악보가 열리고, 보면서 대화로 부분 수정한다.
  * 좁은 화면(1024px 미만)은 "대화 | 악보" 탭으로 하나씩 본다.
+ * 끝난 곡을 고르면 악보 작업실(3-14)이 화면 전체로 열리고 대화창은 옆(휴대폰은 아래)에 함께 남는다.
  */
 export default function Home() {
   const items = useHistory();
@@ -23,6 +25,15 @@ export default function Home() {
   const [source, setSource] = useState<{ jobId: string; title: string } | null>(null);
   // 좁은 화면에서 보고 있는 쪽
   const [mobileTab, setMobileTab] = useState<"chat" | "score">("chat");
+  // 작업실: 연 곡(수정하는 동안에도 닫히지 않게 기억), 대화창 펼침, 고른 마디
+  const [opened, setOpened] = useState<string | null>(null);
+  const [chatOpen, setChatOpen] = useState(true);
+  const [bars, setBars] = useState<{ bar: number; barEnd: number } | null>(null);
+  const [partNames, setPartNames] = useState<string[]>([]);
+  const onSelection = useCallback((s: { bar: number; barEnd: number } | null, parts: string[]) => {
+    setBars(s);
+    setPartNames(parts);
+  }, []);
 
   // 새로 고침하면 대화는 사라지므로, 진행 중이던 작업이 있으면 그 패널을 연다
   useEffect(() => {
@@ -53,14 +64,21 @@ export default function Home() {
         description: active.description ?? ARRANGEMENTS.find((a) => a.value === active.arrangement)?.label ?? active.arrangement,
         level: LEVELS.find((l) => l.value === active.level)?.label ?? active.level,
         status: active.status,
+        selection: bars,
+        parts: partNames,
       }
     : null;
 
   const split = !!(active && active.apiUrl);
+  // 맛보기가 아닌 완성된 곡(또는 거기서 다시 편곡 중인 곡)은 작업실로
+  const studio = split && !!active!.accessKey && active!.plan !== "preview"
+    && (active!.status === "done" || opened === active!.jobId || !!active!.sourceJob);
+  if (studio && opened !== active!.jobId) setOpened(active!.jobId);
 
   return (
     <AppShell
       activeJobId={chosen ?? null}
+      wide={studio}
       onNew={() => {
         setChosen(null);
         newChat(null);
@@ -78,8 +96,10 @@ export default function Home() {
         if (id === source?.jobId) setSource(null);
       }}
     >
+      {(openMenu) => (
+        <>
       {/* 좁은 화면: 대화 | 악보 전환 탭 */}
-      {split && (
+      {split && !studio && (
         <div className="flex shrink-0 border-b border-line text-sm lg:hidden">
           <MobileTab active={mobileTab === "chat"} onClick={() => setMobileTab("chat")}>
             💬 대화
@@ -90,15 +110,21 @@ export default function Home() {
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1">
-        {/* 왼쪽: 대화 */}
+      <div className={`flex min-h-0 flex-1 ${studio ? "flex-col lg:flex-row" : ""}`}>
+        {/* 왼쪽: 대화 (작업실에서는 오른쪽, 휴대폰은 아래). 대화 내용이 이 안에 있으므로 늘 같은 자리에 둔다 */}
         <section
-          className={`min-h-0 min-w-0 flex-1 overflow-y-auto ${split && mobileTab !== "chat" ? "hidden lg:block" : ""}`}
+          aria-label="대화"
+          className={
+            studio
+              ? `order-last min-h-0 shrink-0 overflow-y-auto border-line bg-white max-lg:h-[36dvh] max-lg:border-t lg:w-[340px] lg:border-l xl:w-[380px] ${chatOpen ? "" : "hidden"}`
+              : `min-h-0 min-w-0 flex-1 overflow-y-auto ${split && mobileTab !== "chat" ? "hidden lg:block" : ""}`
+          }
         >
           <Chat
             key={chatKey}
             source={source ?? undefined}
             viewing={viewing}
+            docked={studio}
             onOpenJob={openJob}
             onFirstMessage={() => {
               setChatEmpty(false);
@@ -107,8 +133,24 @@ export default function Home() {
           />
         </section>
 
-        {/* 오른쪽: 악보 패널 */}
-        {split && (
+        {studio && (
+          <Studio
+            key={active!.jobId}
+            item={active!}
+            chatOpen={chatOpen}
+            onChatOpen={setChatOpen}
+            onMenu={openMenu}
+            onClose={() => {
+              setChosen(null);
+              setMobileTab("chat");
+            }}
+            onOpenJob={openJob}
+            onSelection={onSelection}
+          />
+        )}
+
+        {/* 오른쪽: 악보 패널 (변환 중·맛보기) */}
+        {split && !studio && (
           <ScorePanel
             key={active!.jobId}
             item={active!}
@@ -125,6 +167,8 @@ export default function Home() {
           />
         )}
       </div>
+        </>
+      )}
     </AppShell>
   );
 }

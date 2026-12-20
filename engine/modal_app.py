@@ -677,9 +677,12 @@ def process_arrange(job_id: str) -> dict:
         summary = {**(st.get("summary") or {}), **res["summary"]} if st.get("edits") and not st.get("source_job") else res["summary"]
         return _set_status(job_id, status="done", progress=100, message="완료", eta_seconds=0, files=files,
                            summary=summary, timings=res["timings"], seconds=round(_now() - started, 1),
-                           version=int(st.get("version", 0)) + 1)
+                           version=int(st.get("version", 0)) + 1, edits_before=None)
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
+        if st.get("edits_before") is not None and old_files:       # 제자리 수정이 안 되면 악보를 잃지 않게 수정 전으로
+            return _set_status(job_id, status="done", progress=100, message="완료", eta_seconds=0, edits=st["edits_before"],
+                               edits_before=None, edit_error=str(e)[-300:] or "수정을 적용하지 못했습니다")
         return _set_status(job_id, status="error", error=str(e)[-1500:], seconds=round(_now() - started, 1))
 
 
@@ -747,6 +750,17 @@ def api():
         if not provided or not secrets.compare_digest(provided, st.get("access_key", "")):
             raise HTTPException(403, "이 작업을 볼 권한이 없습니다")
         return st
+
+    def check_edits(edits, song_only: bool = False) -> list[dict]:
+        """부분 수정 목록 검사 (engine/edits.py). song_only: 곡 전체에 걸리는 수정(조옮김·빠르기·코드·반주법)만 남긴다."""
+        import sys
+        sys.path.insert(0, REMOTE_ENGINE)
+        import edits as E
+        try:
+            value = E.validate(edits or [])
+        except (ValueError, TypeError, KeyError) as e:
+            raise HTTPException(400, f"수정 내용이 올바르지 않습니다: {e}") from e
+        return [e for e in value if e["op"] in E.SONG_OPS] if song_only else value
 
     def check_parts(arrangement: str, parts) -> list | None:
         """자유 편성(custom)이면 [{"role", "instrument"}] 목록을 검사한다 (문자열 JSON 또는 목록)."""
@@ -1030,7 +1044,7 @@ def api():
         st = job_auth(job_id, authorization, x_access_key, key)
         public = {k: st.get(k) for k in ("status", "progress", "message", "eta_seconds", "error", "title", "arrangement",
                                           "instrument", "level", "duration", "files", "summary", "timings", "seconds",
-                                          "created_at", "updated_at", "parts", "source_job", "plan", "sources", "edits", "version", "origin", "sound", "engine")}
+                                          "created_at", "updated_at", "parts", "source_job", "plan", "sources", "edits", "version", "origin", "sound", "engine", "edit_error")}
         if st.get("plan") == "preview":
             public["preview_measures"] = PREVIEW_MEASURES
         public["job_id"] = job_id
@@ -1082,6 +1096,7 @@ def api():
         part_list = check_parts(arrangement, body.get("parts"))
         sheet = check_sheet(body.get("chord_sheet"))
         lyr = check_lyrics(body.get("lyrics_sheet"))
+        carried = check_edits(body.get("edits"), song_only=True)     # 조옮김·빠르기·코드는 새 편성에도 이어진다
         new_id = secrets.token_urlsafe(12)
         access = secrets.token_urlsafe(24)
         _set_status(job_id, rearranged=int(st.get("rearranged", 0)) + 1)
@@ -1089,7 +1104,7 @@ def api():
                     duration=st.get("duration"), title=safe_title(body.get("title") or st.get("title", "")),
                     arrangement=arrangement, instrument=instrument, level=level, parts=part_list,
                     chord_sheet=sheet, lyrics_sheet=lyr, access_key=access, source_job=job_id, eta_seconds=15,
-                    plan=st.get("plan", "full"), user=st.get("user"))
+                    plan=st.get("plan", "full"), user=st.get("user"), edits=carried or None)
         call = process_arrange.spawn(new_id)
         _set_status(new_id, call_id=call.object_id)
         return JSONResponse({"job_id": new_id, "access_key": access}, status_code=202)
@@ -1108,22 +1123,17 @@ def api():
             body = await request.json()
         except Exception as e:  # noqa: BLE001
             raise HTTPException(400, "JSON 본문이 필요합니다") from e
-        import sys
-        sys.path.insert(0, REMOTE_ENGINE)
+        new = check_edits(body.get("edits"))
         import edits as E
-        try:
-            new = E.validate(body.get("edits") or [])
-        except (ValueError, TypeError) as e:
-            raise HTTPException(400, f"수정 내용이 올바르지 않습니다: {e}") from e
-        current = [] if body.get("reset") else list(st.get("edits") or [])
-        current += new
+        before = list(st.get("edits") or [])
+        current = ([] if body.get("reset") else list(before)) + new
         if len(current) > E.MAX_EDITS:
             raise HTTPException(429, f"한 곡에 수정은 {E.MAX_EDITS}개까지입니다")
         src = JOBS_ROOT / (st.get("source_job") or job_id) / "out" / FILE_NAMES["analysis"]
         if not _exists(src):
             raise HTTPException(410, "이 곡은 수정할 수 없습니다 (예전 방식으로 변환된 곡). 새로 변환해 주세요")
-        _set_status(job_id, edits=current, status="arranging", progress=STAGE_PROGRESS_ARRANGING, message="수정 적용 중",
-                    eta_seconds=10)
+        _set_status(job_id, edits=current, edits_before=before, edit_error=None, status="arranging",
+                    progress=STAGE_PROGRESS_ARRANGING, message="수정 적용 중", eta_seconds=10)
         call = process_arrange.spawn(job_id)
         _set_status(job_id, call_id=call.object_id)
         return JSONResponse({"job_id": job_id, "edits": E.describe(current), "count": len(current)}, status_code=202)
@@ -1165,6 +1175,53 @@ def api():
         jobs_volume.commit()
         _set_status(job_id, sound=False)
         return {"job_id": job_id, "sound": False}
+
+    def sound_file(job_id: str, st: dict) -> Path | None:
+        """남겨 둔 원곡 소리: 다시 편곡한 곡이면 원본 작업의 것."""
+        for jid in (job_id, st.get("source_job")):
+            if jid and _exists(JOBS_ROOT / jid / SOUND_FILE):
+                return JOBS_ROOT / jid / SOUND_FILE
+        return None
+
+    @web.get("/jobs/{job_id}/timeline")
+    def get_timeline(job_id: str, authorization: str | None = Header(default=None),
+                     x_access_key: str | None = Header(default=None), key: str | None = Query(default=None)):
+        """원음과 악보 견주어 듣기 (3-14): {"beats": [[악보 틱, 원음 초], …], "sound": 원음을 내려 줄 수 있는지}."""
+        import json
+        import sys
+        st = job_auth(job_id, authorization, x_access_key, key)
+        if st.get("plan") == "preview":
+            raise HTTPException(403, "맛보기 악보에서는 쓸 수 없습니다")
+        path = None
+        for jid in (st.get("source_job"), job_id):
+            path = path or (_fresh(JOBS_ROOT / jid / "out" / FILE_NAMES["analysis"]) if jid else None)
+        beats: list = []
+        if path is not None:
+            sys.path.insert(0, REMOTE_ENGINE)
+            import edits as E
+            import rhythm
+            try:
+                an = json.loads(path.read_text(encoding="utf-8"))
+                rhythm.fix_tempo(an)                       # analysis.load 와 같은 격자
+                beats = E.timeline(an)
+            except Exception as e:  # noqa: BLE001 — 예전 형식의 분석 파일: 파형 없이 악보만
+                print(f"[api] timeline {job_id}: {e!r}")
+            finally:
+                path.unlink(missing_ok=True)
+        return {"beats": beats, "sound": sound_file(job_id, st) is not None}
+
+    @web.get("/jobs/{job_id}/sound")
+    def get_sound(job_id: str, authorization: str | None = Header(default=None),
+                  x_access_key: str | None = Header(default=None), key: str | None = Query(default=None)):
+        """남겨 둔 원곡 소리 (3-10) — 올린 회원이 자기 악보와 견주어 들을 때만 쓴다."""
+        st = job_auth(job_id, authorization, x_access_key, key)
+        if st.get("plan") == "preview":
+            raise HTTPException(403, "맛보기 악보에서는 쓸 수 없습니다")
+        src = sound_file(job_id, st)
+        got = _fresh(src) if src else None
+        if got is None:
+            raise HTTPException(404, "보관 중인 원곡 소리가 없습니다")
+        return FileResponse(str(got), media_type="audio/mp4", background=BackgroundTask(got.unlink, missing_ok=True))
 
     @web.get("/jobs/{job_id}/files/{name}")
     def get_file(job_id: str, name: str, authorization: str | None = Header(default=None),

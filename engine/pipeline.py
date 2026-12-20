@@ -200,9 +200,24 @@ ARRANGEMENTS = ("score", *PARTS, "custom")
 
 def arrange(an: dict, out_base: Path, arrangement: str, instrument: str, level: str, title: str,
             parts: list[dict] | None = None, edits: list[dict] | None = None) -> dict:
+    import edits as E
+    import written
+    shift, rest = E.split_song(edits)
+    if shift:                                      # 곡 전체 조옮김: 채보 결과를 옮긴 뒤 새 조로 편곡
+        an = E.shift_analysis(an, shift)
+    summary = _arrange(an, out_base, arrangement, instrument, level, title, parts, rest, shift)
+    summary["edits"] = E.describe(edits)
+    if shift:
+        summary["transpose"] = shift
+        E.note_shift(summary.get("parts_json"), shift)
+    return summary
+
+
+def _arrange(an: dict, out_base: Path, arrangement: str, instrument: str, level: str, title: str,
+             parts: list[dict] | None, edits: list[dict], shift: int) -> dict:
     import written
     if written.wanted(an, arrangement, level):     # 올린 악보(PDF·사진·MusicXML)의 파트 그대로 (3-12)
-        return written.build(an, arrangement, instrument, out_base, title, edits)
+        return written.build(an, arrangement, instrument, out_base, title, edits, shift)
     if arrangement == "score":
         from score import build_score
         return build_score(an, level, out_base, title, edits)

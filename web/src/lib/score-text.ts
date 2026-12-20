@@ -12,6 +12,7 @@ export type PartsJson = {
   parts: Record<string, [number, number, number[]][]>;
   chords: [number, number, string][];
   key: string;
+  transpose?: number; // 곡 전체를 옮긴 반음 수 (원음보다 높으면 +)
 };
 
 export const ROLE_KO: Record<string, string> = {

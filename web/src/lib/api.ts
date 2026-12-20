@@ -30,12 +30,14 @@ export type JobStatus = {
   edits?: ScoreEdit[] | null; // 지금까지 누적된 수정
   engine?: string | null; // "muscriptor" = 관리자 시험 엔진으로 채보한 곡
   sound?: boolean | null; // 편곡 참고용 원곡 소리를 보관 중 (3-10)
+  edit_error?: string | null; // 마지막 수정을 적용하지 못한 까닭 (악보는 수정 전 그대로)
 };
 
 /** 악보 부분 수정 한 건 (3-3). 쓰지 않는 값은 비워 둔다. engine/edits.py 와 같은 뜻 */
 export type ScoreEdit = {
-  op: "set_pitch" | "delete_note" | "transpose" | "clear" | "simplify" | "set_chord" | "remove_part" | "set_tempo" | "set_style";
-  part?: "melody" | "accomp" | "piano" | "bass" | "harmony" | "drums";
+  op: "set_pitch" | "delete_note" | "transpose" | "clear" | "simplify" | "set_chord" | "remove_part" | "set_tempo" | "set_style"
+    | "add_note" | "set_length" | "transpose_song";
+  part?: string; // melody·accomp·piano·bass·harmony·drums. 같은 역할이 둘이면 "accomp 1"·"accomp 2" 로 하나만
   bar?: number;
   bar_end?: number;
   index?: number;
@@ -45,7 +47,13 @@ export type ScoreEdit = {
   beat?: number;
   tempo?: number;
   style?: "auto" | "strum" | "arpeggio" | "block" | "boomchick";
+  note?: number; // set_pitch·delete_note: 화음 안에서 고칠 음 (MIDI 번호). 없으면 맨 윗음
+  length?: number; // add_note·set_length: 길이(박)
 };
+
+/** 다른 편성으로 다시 편곡할 때도 따라가는 수정 (engine/edits.py SONG_OPS) */
+export const SONG_OPS: ScoreEdit["op"][] = ["transpose_song", "set_tempo", "set_chord", "set_style"];
+export const songEdits = (edits?: ScoreEdit[] | null) => (edits ?? []).filter((e) => SONG_OPS.includes(e.op));
 
 export type FileKind = "musicxml" | "midi" | "pdf" | "tab_pdf" | "gp5" | "analysis" | "parts" | "mp3";
 
@@ -257,7 +265,7 @@ export async function arrangeJob(
   apiUrl: string,
   jobId: string,
   accessKey: string,
-  body: { arrangement: Arrangement; instrument: Instrument; level: Level; parts?: PartSpec[]; title?: string; chord_sheet?: string[]; lyrics_sheet?: string },
+  body: { arrangement: Arrangement; instrument: Instrument; level: Level; parts?: PartSpec[]; title?: string; chord_sheet?: string[]; lyrics_sheet?: string; edits?: ScoreEdit[] },
 ): Promise<{ job_id: string; access_key: string }> {
   const res = await fetch(`${apiUrl}/jobs/${jobId}/arrange`, {
     method: "POST",
@@ -290,6 +298,20 @@ export async function fetchParts<T>(apiUrl: string, jobId: string, accessKey: st
   const res = await fetch(fileUrl(apiUrl, jobId, accessKey, "parts", version), { cache: "no-store" });
   if (!res.ok) throw new ApiError(await readError(res, "악보 음표 목록을 받지 못했습니다"), res.status);
   return res.json();
+}
+
+/** 악보 박 ↔ 원음 시각표와, 보관 중인 원음이 있는지 (작업실 3-14) */
+export async function fetchTimeline(apiUrl: string, jobId: string, accessKey: string): Promise<{ beats: [number, number][]; sound: boolean }> {
+  const res = await fetch(`${apiUrl}/jobs/${jobId}/timeline`, { headers: { "X-Access-Key": accessKey } });
+  if (!res.ok) throw new ApiError(await readError(res, "원음 시각표를 받지 못했습니다"), res.status);
+  return res.json();
+}
+
+/** 보관 중인 원곡 소리 (올린 사람만) */
+export async function fetchSound(apiUrl: string, jobId: string, accessKey: string): Promise<ArrayBuffer> {
+  const res = await fetch(`${apiUrl}/jobs/${jobId}/sound`, { headers: { "X-Access-Key": accessKey } });
+  if (!res.ok) throw new ApiError(await readError(res, "원음을 받지 못했습니다"), res.status);
+  return res.arrayBuffer();
 }
 
 /** 3) 작업 상태 조회 — access_key 로 그 작업만 읽는다. */

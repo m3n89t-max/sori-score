@@ -36,7 +36,8 @@ export type StartInput = {
 export type EditInput = {
   job_id: string;
   edits: {
-    op: "set_pitch" | "delete_note" | "transpose" | "clear" | "simplify" | "set_chord" | "remove_part" | "set_tempo" | "set_style";
+    op: "set_pitch" | "delete_note" | "transpose" | "clear" | "simplify" | "set_chord" | "remove_part" | "set_tempo" | "set_style"
+      | "add_note" | "set_length" | "transpose_song";
     part: "melody" | "accomp" | "piano" | "bass" | "harmony" | "drums" | "";
     bar: number;
     bar_end: number;
@@ -46,6 +47,7 @@ export type EditInput = {
     chord: string;
     beat: number;
     tempo: number;
+    length: number;
     style: "auto" | "strum" | "arpeggio" | "block" | "boomchick" | "";
   }[];
 };
@@ -53,8 +55,16 @@ export type EditInput = {
 /** 악보 읽기 (read_score 도구, 3-3): 한 파트의 마디 범위를 글로 받는다 */
 export type ReadInput = { job_id: string; part: "melody" | "accomp" | "piano" | "bass" | "harmony" | "drums"; bar: number; bar_end: number };
 
-/** 오른쪽 패널에 보이는 곡 — 대화 요청마다 같이 보내 "이 곡"이 무엇인지 알린다 */
-export type Viewing = { jobId: string; title: string; description: string; level: string; status: string };
+/** 악보 패널에 보이는 곡 — 대화 요청마다 같이 보내 "이 곡"이 무엇인지 알린다 */
+export type Viewing = {
+  jobId: string;
+  title: string;
+  description: string;
+  level: string;
+  status: string;
+  selection?: { bar: number; barEnd: number } | null; // 작업실에서 고른 마디 ("이 부분")
+  parts?: string[]; // 작업실에 열린 악보의 파트 ("piano = 피아노")
+};
 
 /** AI 가 끝난 곡을 다른 편성으로 다시 편곡할 때 (rearrange 도구) */
 export type RearrangeInput = {

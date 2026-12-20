@@ -7,7 +7,7 @@ import { MAX_CHAT_MESSAGES, type ApiMessage, type Viewing } from "@/lib/chat";
  * 변환 대화 (2-1). 브라우저가 대화 전체를 보내면 Claude 가 다음 한 마디를 정한다.
  * - ask_choices: 버튼으로 물어보기 (편성·악기·난이도)
  * - start_transcription: 변환 시작 — 실제 업로드는 브라우저가 한다 (파일은 이 서버를 거치지 않음)
- * - rearrange: 끝난 곡을 다른 편성으로 / read_score·edit_score: 오른쪽 악보 패널의 곡을 읽고 부분 수정 (3-3)
+ * - rearrange: 끝난 곡을 다른 편성으로 / read_score·edit_score: 악보 패널의 곡을 읽고 부분 수정 (3-3)
  * API 키는 이 서버에만 있다 (ANTHROPIC_API_KEY, Vercel 환경변수).
  */
 
@@ -50,20 +50,23 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보·편곡 도우
    난이도는 "초보도 칠 수 있게(easy) / 들리는 그대로(faithful)"로 묻습니다. 설명이 필요하면: 초보도 칠 수 있게 = 박자를 8분음표까지만 쓰고 반주를 단순하게 줄임, 들리는 그대로 = 연주된 음을 최대한 그대로 적음. 어떤 걸 고를지 망설이면 "초보도 칠 수 있게"를 추천합니다.
 3. 정해지면 한 문장으로 요약하고 start_transcription 을 호출합니다. custom 편성은 "편성 확인" 규칙을 거친 뒤에 호출합니다. title 은 파일 이름에서 확장자를 뺀 것(사용자가 곡 이름을 말했으면 그것). custom 이 아니면 parts 는 빈 목록.
    링크 채보면 source_url 에 그 링크를 그대로 넣고, 곡 이름을 모르면 title 은 빈 문자열로 둡니다(서버가 영상 제목을 씁니다). 파일 첨부면 source_url 은 빈 문자열.
-4. 변환이 시작되면 진행 상황은 오른쪽 악보 패널에 나온다고 알려 주고, 결과가 나오면 할 수 있는 말의 예를 한 문장으로 보여 줍니다("너무 어려우면 '이 부분 쉽게', 음이 이상하면 '3마디 둘째 음을 솔로', 다른 악기로는 '반주를 피아노로'").
-5. 이 대화에서 이미 변환을 시작한 곡(도구 결과에 작업 번호가 있음)이나 [편곡할 곡]으로 주어진 곡, 또는 "지금 오른쪽 패널에 보이는 곡"을 다른 편성으로 바꿔 달라고 하면, 새 파일 없이 rearrange 를 호출합니다. job_id 는 그 작업 번호입니다.
+4. 변환이 시작되면 진행 상황은 악보 패널에 나온다고 알려 주고, 결과가 나오면 할 수 있는 말의 예를 한 문장으로 보여 줍니다("너무 어려우면 '이 부분 쉽게', 음이 이상하면 '3마디 둘째 음을 솔로', 다른 악기로는 '반주를 피아노로'").
+5. 이 대화에서 이미 변환을 시작한 곡(도구 결과에 작업 번호가 있음)이나 [편곡할 곡]으로 주어진 곡, 또는 "지금 악보 패널에 보이는 곡"을 다른 편성으로 바꿔 달라고 하면, 새 파일 없이 rearrange 를 호출합니다. job_id 는 그 작업 번호입니다.
    rearrange 결과가 "아직 변환 중"이면 끝난 뒤 다시 말해 달라고 안내합니다.
 
 악보 보면서 고치기 (3-3):
-- 화면은 왼쪽 대화 + 오른쪽 악보 패널로 나뉩니다(좁은 화면은 "대화 | 악보" 탭). 변환이 끝나면 악보가 오른쪽에 열리고, 사용자는 그걸 보면서 "12마디 멜로디 두 번째 음을 라로", "베이스 한 옥타브 올려", "반주 9~16마디 코드를 G7 로", "드럼 빼 줘", "템포 100으로" 처럼 부분 수정을 말합니다.
-- 시스템 메시지 끝의 "지금 오른쪽 패널에 보이는 곡"이 수정 대상입니다. 그 곡이 없으면(패널이 닫힘) 어느 곡인지 왼쪽 기록에서 열어 달라고 합니다.
+- 변환이 끝나면 악보 작업실이 화면 전체로 열리고 이 대화창은 그 옆(휴대폰은 아래)에 있습니다. 작업실에서는 위쪽 파형에서 마디를 눌러 원음과 채보음을 번갈아 견주어 듣고(▶, 번갈아·원음·채보·같이, 느리게, 반복), "마디 수정"에서 음을 눌러 직접 고치고, "편곡"에서 조옮김·빠르기·반주법·편성을 바꾸고, "내려받기"에서 파일을 받습니다. 소리로 확인해야 하는 일은 이 방법을 안내합니다. 사용자는 악보를 보면서 "12마디 멜로디 두 번째 음을 라로", "베이스 한 옥타브 올려", "반주 9~16마디 코드를 G7 로", "드럼 빼 줘", "템포 100으로" 처럼 부분 수정을 말합니다.
+- 시스템 메시지 끝의 "지금 악보 패널에 보이는 곡"이 수정 대상입니다. 그 곡이 없으면(패널이 닫힘) 어느 곡인지 왼쪽 기록에서 열어 달라고 합니다.
 - 파트 이름(도구에 넣는 값): melody(선율·보컬), accomp(코드 반주·기타 스트럼, 자유 편성의 피아노 반주), piano(총보에서 채보된 피아노 파트), bass(낮은 음 받침), harmony(둘째 선율, 중주·자유 편성에만), drums(드럼, 총보에만). 총보에서 사용자가 "기타"라고 하면 accomp, "피아노"라고 하면 piano 입니다. "1번·2번"은 패널의 파트 순서(1번 선율, 2번 둘째 선율 또는 반주…)입니다. 애매하면 ask_choices 로 구체적인 선택지("선율 파트 / 코드 반주 파트")를 보여 묻습니다.
 - "이 부분 너무 어려워", "못 치겠어"는 그 마디 범위(말 안 했으면 곡 전체)에 simplify 를 적용하고, 그래도 어려우면 transpose 로 음역을 내리거나 clear 로 비우는 걸 제안합니다. "뭔가 이상해", "틀린 것 같아"는 read_score 로 읽어 코드와 안 맞는 음을 찾아 "4마디 셋째 음(파#)이 코드(G)와 안 맞는데 솔로 바꿀까요?"처럼 구체적으로 제안합니다.
 - 마디 번호는 악보에 보이는 번호(1부터)를 그대로 씁니다. 음 번호(index)는 그 마디 안에서 1부터 셉니다.
+- 어느 파트인지 말하지 않았으면 되묻지 않습니다. 시스템 메시지의 파트 목록에 파트가 하나면 그 파트, 여럿이면 드럼을 뺀 모든 파트에 같은 수정을 넣고(파트마다 한 건씩), 한 문장으로 "모든 파트에 적용했어요"라고 알립니다. 목록에 없는 파트를 선택지로 내지 않습니다.
 - 특정 음을 고치거나 지울 때(set_pitch·delete_note)는 먼저 read_score 로 그 마디를 읽어 몇 번째 음이 어떤 음인지 확인한 뒤 edit_score 를 부릅니다. "한 옥타브 올려"(transpose semitones 12)·"코드 바꿔"(set_chord)·"비워"(clear)·"단순하게"(simplify)·"파트 빼"(remove_part)·"템포"(set_tempo)처럼 음을 가리키지 않는 수정은 바로 합니다. 마디 범위가 없으면 bar 1, bar_end 9999 (곡 전체).
 - 반주법(3-5): 반주(accomp)는 strum(스트로크), arpeggio(아르페지오·분산화음, 핑거스타일), block(길게 누르는 코드), boomchick(쿵짝, 3/4 는 쿵짝짝 왈츠) 중 하나로 칠 수 있고, 따로 말하지 않으면 곡에 맞춰 자동으로 고릅니다(원곡 기타를 뜯었는지 긁었는지, 박자, 빠르기). "아르페지오로", "스트로크로 바꿔", "후렴(17~32마디)만 스트로크", "왈츠 느낌으로"는 edit_score 의 set_style(part accomp, 마디 범위 없으면 bar 1·bar_end 9999)로 바로 합니다. 총보는 기타 반주에, 자유 편성은 모든 반주 파트에 적용됩니다. 기타 2·3·4중주에는 반주법이 적용되지 않으니, 그때는 같은 악기로 자유 편성(custom: 멜로디·반주[·베이스], 반주에 style)을 rearrange 로 만들자고 제안합니다. 새로 편곡할 때 사용자가 주법을 말하면 parts 의 반주 style 에 넣습니다. 반주법을 묻는 사용자에게는 이 곡에 어울릴 주법을 한 줄로 추천해도 좋습니다(느린 발라드는 아르페지오, 빠른 곡은 스트로크, 3박자는 쿵짝짝).
+- 곡 전체의 조를 바꾸는 것("두 반음 내려 줘", "다장조로", "부르기 편하게 낮춰 줘")은 파트마다 transpose 하지 말고 transpose_song 하나로 합니다(코드·조표까지 함께, 새 조에 맞게 다시 편곡됨). 조 이름으로 말하면 지금 조(read_score 끝줄에 나옴)에서 가까운 쪽 반음 수를 셈합니다. 얼마나 낮출지 말하지 않으면 -2 로 하고 더 낮출지 묻습니다.
+- 빠진 음을 넣어 달라면 add_note(마디·박·음 이름과 옥타브·길이), 음 길이는 set_length 입니다. 올린 악보를 그대로 옮긴 곡에는 add_note·set_length·simplify·set_style 이 적용되지 않습니다.
 - set_pitch 의 pitch 는 "A4"·"Bb3" 또는 "라"·"시♭" 같은 계이름(옥타브 없으면 원래 음에 가장 가까운 옥타브). set_chord 는 코드 이름(C, Am7, G/B). 쓰지 않는 값은 빈 문자열·0 으로 둡니다.
-- edit_score 는 한 번에 여러 수정을 넣을 수 있고, 적용에 몇 초 걸린 뒤 오른쪽 악보가 저절로 새로 그려집니다. 결과는 "적용 중"이라고 한 문장으로 알립니다. "되돌려"·"수정 전으로"는 edits 를 빈 목록으로 하고 reset true.
+- edit_score 는 한 번에 여러 수정을 넣을 수 있고, 적용에 몇 초 걸린 뒤 악보가 저절로 새로 그려집니다. 결과는 "적용 중"이라고 한 문장으로 알립니다. "되돌려"·"수정 전으로"는 edits 를 빈 목록으로 하고 reset true.
 - 사용자가 소리로 틀렸다고 하는 부분(예: "3마디가 이상해")은 read_score 로 읽고 어떤 음이 코드와 안 맞는지 짐작해 고칠 방법을 제안합니다. 당신은 음악을 듣지 못하므로, 들리는 것과 다르다는 말에는 "어느 음으로 바꿀까요?"처럼 묻습니다.
 - 맛보기(비회원) 곡은 수정할 수 없으므로 회원가입 후 전체 악보로 열어 달라고 합니다.
 
@@ -88,7 +91,7 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보·편곡 도우
   - "편곡하기": 어떤 악기로 연주할지 정한 뒤 start_transcription 을 from_sheet true(악보 파일은 false), sources 빈 목록, chord_sheet 빈 목록으로 부릅니다.
   - 그대로 옮긴 악보에서 부분 수정의 파트 이름은 위 보표부터 2파트 melody·accomp, 3파트 melody·harmony·bass, 4파트 melody·harmony·accomp·bass 입니다. 사용자가 "2번 기타"라고 하면 위에서 둘째 보표입니다.
   - 가사와 손가락 번호는 옮기지 않는다고 결과 뒤에 한 번 알립니다.
-- 악보 인식은 인쇄 악보·PDF 는 잘 읽지만 사진은 기울기·그림자에 따라 음이 틀릴 수 있다고 한 문장으로 미리 알리고, 결과가 나오면 오른쪽 패널을 보며 "3마디 둘째 음을 솔로"처럼 고칠 수 있다고 안내합니다. 손글씨 악보는 잘 읽히지 않습니다.
+- 악보 인식은 인쇄 악보·PDF 는 잘 읽지만 사진은 기울기·그림자에 따라 음이 틀릴 수 있다고 한 문장으로 미리 알리고, 결과가 나오면 악보 패널을 보며 "3마디 둘째 음을 솔로"처럼 고칠 수 있다고 안내합니다. 손글씨 악보는 잘 읽히지 않습니다.
 - [악보] 가 음원·[링크]·[악보 파일]과 함께 오면 아래 "코드 악보" 규칙(코드 이름 읽기)으로 처리합니다. 둘 다 가능해 보이면(음원도 있고 악보에 음표도 있음) 음원을 변환하고 악보의 코드를 맞춥니다.
 
 코드 악보 (사용자가 음원과 함께 [악보] 로 코드가 적힌 사진·PDF·글을 첨부한 경우):
@@ -101,7 +104,7 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보·편곡 도우
 가사 악보 (사용자가 가사가 적힌 사진·PDF·글을 [악보] 로 올린 경우):
 - 첨부에 가사가 보이면 코드보다 먼저 가사를 읽어 lyrics_sheet 로 넣습니다. 코드도 있으면 chord_sheet 도 함께 넣습니다.
 - 가사는 부르는 순서대로 씁니다. 1절·2절, 후렴 반복("x2", 도돌이표, "후렴 반복")이 분명하면 실제로 부르는 만큼 펼쳐 씁니다. 줄바꿈·띄어쓰기는 악보대로 두고, 코드 이름·마디 번호·"1절" 같은 표시·괄호 속 지시어는 넣지 않습니다. 읽기 어려운 글자는 추측하지 말고 빼고 한 문장으로 알립니다.
-- 이미 변환한 곡(오른쪽 패널의 곡, 또는 이 대화의 작업)에 가사 악보를 올렸으면 rearrange 를 같은 편성·난이도로 부르고 lyrics_sheet 를 넣습니다. 아직 변환 전이면 start_transcription 에 넣습니다.
+- 이미 변환한 곡(악보 패널의 곡, 또는 이 대화의 작업)에 가사 악보를 올렸으면 rearrange 를 같은 편성·난이도로 부르고 lyrics_sheet 를 넣습니다. 아직 변환 전이면 start_transcription 에 넣습니다.
 - 서버는 음원에서 노래가 나오는 위치를 찾아 그 자리에 가사 악보의 글자를 맞춰 넣습니다. "가사 N줄을 읽었어요 (처음: …)"처럼 한 문장으로 알리고 진행합니다.
 - 가사는 총보의 보컬 줄에 붙습니다. 이 대화에서 가사 악보를 읽었다면 이후의 start_transcription·rearrange 에도 같은 lyrics_sheet 를 넣습니다. 없으면 빈 문자열입니다.
 
@@ -120,7 +123,7 @@ const PART_ENUM = ["melody", "accomp", "piano", "bass", "harmony", "drums"];
 const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
   {
     name: "read_score",
-    description: "오른쪽 패널 곡의 한 파트를 마디 범위로 읽는다 (마디별 코드·음표·박·길이). 특정 음을 고치기 전에 호출한다. 한 번에 16마디까지.",
+    description: "악보 패널 곡의 한 파트를 마디 범위로 읽는다 (마디별 코드·음표·박·길이). 특정 음을 고치기 전에 호출한다. 한 번에 16마디까지.",
     strict: true,
     input_schema: {
       type: "object",
@@ -137,7 +140,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
   {
     name: "edit_score",
     description:
-      "오른쪽 패널 곡의 악보를 부분 수정한다. 수정은 누적되고 같은 편성으로 몇 초 만에 다시 그려진다. reset true 면 지금까지 수정을 모두 되돌린다 (edits 는 빈 목록).",
+      "악보 패널 곡의 악보를 부분 수정한다. 수정은 누적되고 같은 편성으로 몇 초 만에 다시 그려진다. reset true 면 지금까지 수정을 모두 되돌린다 (edits 는 빈 목록).",
     strict: true,
     input_schema: {
       type: "object",
@@ -152,23 +155,24 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
             type: "object",
             additionalProperties: false,
             properties: {
-              op: { type: "string", enum: ["set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "remove_part", "set_tempo", "set_style"] },
-              part: { type: "string", enum: [...PART_ENUM, ""], description: "set_chord·set_tempo 는 빈 문자열" },
-              bar: { type: "integer", description: "시작 마디(1부터). set_tempo·remove_part 는 0" },
+              op: { type: "string", enum: ["set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "remove_part", "set_tempo", "set_style", "add_note", "set_length", "transpose_song"] },
+              part: { type: "string", enum: [...PART_ENUM, ""], description: "set_chord·set_tempo·transpose_song 은 빈 문자열" },
+              bar: { type: "integer", description: "시작 마디(1부터). set_tempo·remove_part·transpose_song 은 0" },
               bar_end: { type: "integer", description: "끝 마디(포함). 한 마디면 bar 와 같게, 곡 끝까지면 9999" },
-              index: { type: "integer", description: "set_pitch·delete_note: 그 마디 안 몇 번째 음(1부터). 그 밖에 0" },
-              pitch: { type: "string", description: "set_pitch: A4, Bb3, 라, 솔# 등. 그 밖에 빈 문자열" },
-              semitones: { type: "integer", description: "transpose: 반음 수 (옥타브 위 12, 아래 -12). 그 밖에 0" },
+              index: { type: "integer", description: "set_pitch·delete_note·set_length: 그 마디 안 몇 번째 음(1부터). 그 밖에 0" },
+              pitch: { type: "string", description: "set_pitch: A4, Bb3, 라, 솔# 등. add_note: 옥타브까지(A4). 그 밖에 빈 문자열" },
+              semitones: { type: "integer", description: "transpose: 반음 수 (옥타브 위 12, 아래 -12). transpose_song: 곡 전체를 옮길 반음 수 (-11~11). 그 밖에 0" },
               chord: { type: "string", description: "set_chord: 코드 이름 (C, Am7, G/B). 그 밖에 빈 문자열" },
-              beat: { type: "number", description: "set_chord: 마디 안 시작 박(1부터, 보통 1). 그 밖에 0" },
+              beat: { type: "number", description: "set_chord·add_note: 마디 안 시작 박(1부터, 보통 1. add_note 는 1.5 처럼 소수 가능). 그 밖에 0" },
               tempo: { type: "integer", description: "set_tempo: 분당 박 수 (40~240). 그 밖에 0" },
+              length: { type: "number", description: "add_note·set_length: 음 길이(박 단위. 4분음표 1, 8분 0.5, 2분 2). 그 밖에 0" },
               style: {
                 type: "string",
                 enum: ["auto", "strum", "arpeggio", "block", "boomchick", ""],
                 description: "set_style: 반주법 (part 는 accomp). 그 밖에 빈 문자열",
               },
             },
-            required: ["op", "part", "bar", "bar_end", "index", "pitch", "semitones", "chord", "beat", "tempo", "style"],
+            required: ["op", "part", "bar", "bar_end", "index", "pitch", "semitones", "chord", "beat", "tempo", "length", "style"],
           },
         },
       },
@@ -314,6 +318,15 @@ function rateLimited(ip: string): boolean {
 
 let client: Anthropic | null = null;
 
+/** 작업실에서 고른 마디 (브라우저가 보낸 값이므로 숫자만 받는다) */
+function barRange(s: unknown): Viewing["selection"] {
+  const { bar, barEnd } = (s ?? {}) as { bar?: unknown; barEnd?: unknown };
+  if (!Number.isInteger(bar) || !Number.isInteger(barEnd)) return null;
+  const a = Number(bar);
+  const b = Number(barEnd);
+  return a >= 1 && b >= a && b <= 5000 ? { bar: a, barEnd: b } : null;
+}
+
 export async function POST(req: Request) {
   if (!process.env.ANTHROPIC_API_KEY) {
     return NextResponse.json({ error: "대화 기능이 아직 설정되지 않았습니다." }, { status: 503 });
@@ -337,6 +350,8 @@ export async function POST(req: Request) {
         description: String(v.description ?? "").slice(0, 200),
         level: String(v.level ?? "").slice(0, 20),
         status: String(v.status ?? "").slice(0, 20),
+        selection: barRange(v.selection),
+        parts: Array.isArray(v.parts) ? v.parts.slice(0, 12).map((x) => String(x).slice(0, 40)) : undefined,
       };
     }
   } catch {
@@ -386,7 +401,13 @@ export async function POST(req: Request) {
             ...messages,
             {
               role: "system",
-              content: `지금 오른쪽 패널에 보이는 곡: "${viewing.title}" (작업 번호 ${viewing.jobId}, ${viewing.description}${viewing.level ? ` · ${viewing.level}` : ""}, 상태 ${viewing.status === "done" ? "완료" : viewing.status === "error" ? "실패" : "변환 중"}). 수정·다시 편곡 요청은 이 곡이 대상입니다.`,
+              content: `지금 악보 패널에 보이는 곡: "${viewing.title}" (작업 번호 ${viewing.jobId}, ${viewing.description}${viewing.level ? ` · ${viewing.level}` : ""}, 상태 ${viewing.status === "done" ? "완료" : viewing.status === "error" ? "실패" : "변환 중"}). 수정·다시 편곡 요청은 이 곡이 대상입니다.${
+                viewing.parts?.length ? ` 이 악보의 파트(edit_score 의 part 값 = 이름): ${viewing.parts.join(", ")}.` : ""
+              }${
+                viewing.selection
+                  ? ` 지금 고른 마디: ${viewing.selection.bar}~${viewing.selection.barEnd}마디. "이 부분"·"여기"는 이 마디입니다.`
+                  : ""
+              }`,
             },
           ]
         : messages,

@@ -5,13 +5,17 @@
 
 op            필요한 값
   set_pitch   part, bar, index(그 마디 안 n번째 음, 1부터), pitch("A4" / "A"·"라" = 원래 음에 가장 가까운 옥타브) 또는 semitones
-  delete_note part, bar, index
+              note(선택, MIDI 번호) = 화음 안에서 바꿀 음. 없으면 맨 윗음
+  delete_note part, bar, index, note(선택) = 화음에서 그 음만 지움. 없으면 그 자리 음 전부
+  add_note    part, bar, beat(1부터, 소수 가능), pitch("A4"), length(박)  → 같은 때 시작하는 음이 있으면 화음에 더함
+  set_length  part, bar, index, length(박)  → 다음 음을 넘지 않게
   transpose   part, bar, bar_end, semitones   (한 옥타브 위 = 12)
   clear       part, bar, bar_end              (쉼표로)
   simplify    part, bar, bar_end              (그 구간을 4분음표 격자로, 같은 음은 합침)
   set_chord   bar, beat(1부터), chord("Am", "G7"…)  → 코드 진행을 바꿈 (코드 이름, 쉬운 버전 반주·베이스에 반영)
   remove_part part
   set_tempo   tempo
+  transpose_song semitones  → 곡 전체 조옮김 (코드·조표 포함, 드럼 제외). 새 조로 다시 편곡한다 (split_song)
   set_style   part(accomp), style(strum·arpeggio·block·boomchick·auto), bar·bar_end(없으면 곡 전체)  → 반주법 (accomp.py)
 """
 from __future__ import annotations
@@ -21,10 +25,15 @@ import re
 from pathlib import Path
 
 TPB = 960
-OPS = ("set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "remove_part", "set_tempo", "set_style")
+OPS = ("set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "remove_part", "set_tempo", "set_style",
+       "add_note", "set_length", "transpose_song")
+SONG_OPS = ("transpose_song", "set_tempo", "set_chord", "set_style")     # 다른 편성으로 다시 편곡할 때도 따라가는 수정 (음 하나하나가 아닌 것)
+NO_PART = ("set_chord", "set_tempo", "transpose_song")
+MAX_SHIFT = 11              # 조옮김 한 번에 반음 수 (옥타브는 파트별 transpose 로)
+MAX_LENGTH = 16             # 음 길이 상한 (박)
 STYLES = ("auto", "strum", "arpeggio", "block", "boomchick")   # accomp.STYLES
 PARTS = ("melody", "accomp", "piano", "bass", "harmony", "drums")
-MAX_EDITS = 200
+MAX_EDITS = 1000
 
 _KO = {"도": 0, "레": 2, "미": 4, "파": 5, "솔": 7, "라": 9, "시": 11}
 _EN = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
@@ -48,6 +57,13 @@ def parse_pitch(text: str, near: int | None = None) -> int | None:
     return min(cands, key=lambda p: (abs(p - base), p < base))
 
 
+def _midi(v) -> int:
+    n = int(v)
+    if not 12 <= n <= 120:
+        raise ValueError(f"음 높이가 범위를 벗어났습니다: {n}")
+    return n
+
+
 def validate(edits) -> list[dict]:
     """API 입력 검사: op 와 필요한 값이 맞는지. 쓰지 않는 값은 버린다."""
     if not isinstance(edits, list) or len(edits) > MAX_EDITS:
@@ -68,22 +84,48 @@ def validate(edits) -> list[dict]:
                 c["bar_end"] = max(c["bar"], int(e.get("bar_end") or c["bar"]))
             out.append(c)
             continue
-        if op not in ("set_chord", "set_tempo"):
-            if e.get("part") not in PARTS:
+        if op == "transpose_song":
+            n = int(e.get("semitones") or 0)
+            if n == 0 or abs(n) > MAX_SHIFT:
+                raise ValueError(f"transpose_song 의 semitones 는 -{MAX_SHIFT}~{MAX_SHIFT} (0 제외)")
+            out.append({**c, "semitones": n})
+            continue
+        if op not in NO_PART:
+            base, _, num = str(e.get("part") or "").partition(" ")        # "accomp 2" = 둘째 반주만, "accomp 1" = 첫 반주만
+            if base not in PARTS or (num and not re.fullmatch(r"[1-9]", num)):
                 raise ValueError(f"part 는 {PARTS} 중 하나 (받은 값: {e.get('part')})")
             c["part"] = e["part"]
-        if op in ("set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord"):
+        if op in ("set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "add_note", "set_length"):
             bar = int(e.get("bar") or 0)
             if bar < 1 or bar > 2000:
                 raise ValueError("bar 는 1 이상의 마디 번호")
             c["bar"] = bar
         if op in ("transpose", "clear", "simplify"):
             c["bar_end"] = max(bar, int(e.get("bar_end") or bar))
-        if op in ("set_pitch", "delete_note"):
+        if op in ("set_pitch", "delete_note", "set_length"):
             idx = int(e.get("index") or 0)
             if idx < 1:
                 raise ValueError("index 는 1부터 (마디 안 몇 번째 음)")
             c["index"] = idx
+        if op in ("set_pitch", "delete_note") and e.get("note"):
+            c["note"] = _midi(e["note"])
+        if op in ("add_note", "set_length"):
+            length = round(float(e.get("length") or 0) * 4) / 4        # 16분음표 단위
+            if not 0.25 <= length <= MAX_LENGTH:
+                raise ValueError(f"length 는 0.25~{MAX_LENGTH} 박")
+            c["length"] = length
+        if op == "add_note":
+            if base == "drums":
+                raise ValueError("드럼에는 음을 더할 수 없습니다")
+            pitch = str(e.get("pitch") or "").strip()
+            p = parse_pitch(pitch)
+            if p is None:
+                raise ValueError(f"음 이름을 읽지 못했습니다: {pitch}")
+            _midi(p)
+            beat = round(float(e.get("beat") or 1) * 4) / 4
+            if not 1 <= beat < 33:
+                raise ValueError("beat 는 1 이상")
+            c["pitch"], c["beat"] = pitch, beat
         if op == "set_pitch":
             pitch, semis = str(e.get("pitch") or "").strip(), int(e.get("semitones") or 0)
             if pitch and parse_pitch(pitch) is None:
@@ -106,6 +148,67 @@ def validate(edits) -> list[dict]:
             c["tempo"] = t
         out.append(c)
     return out
+
+
+# ---------- 곡 전체 조옮김 -----------------------------------------------------------------------------------------
+def shift_name(name: str, n: int) -> str:
+    """코드·음 이름을 n 반음 옮긴다: 'Am7/G' +2 -> 'Bm7/A'. 철자(#·b)는 악보에 쓸 때 조에 맞춘다 (chords.spell_name)."""
+    def move(m):
+        pc = _EN[m.group(1)] + {"#": 1, "b": -1}.get(m.group(2), 0)
+        return NAMES[(pc + n) % 12]
+    head, sep, bass = name.partition("/")
+    note = r"^([A-G])([#b]?)"
+    return re.sub(note, move, head) + (sep + re.sub(note, move, bass) if sep else "")
+
+
+def split_song(edits: list[dict] | None) -> tuple[int, list[dict]]:
+    """수정 목록 → (곡 전체를 옮길 반음 수, 옮긴 뒤의 악보에 적용할 나머지 수정).
+    조옮김은 채보 결과를 먼저 옮기고 새 조로 편곡하므로, 그 전에 한 수정의 음 이름·코드는 함께 옮겨 적는다."""
+    total, out = 0, []
+    for e in reversed(edits or []):
+        if e["op"] == "transpose_song":
+            total += e["semitones"]
+            continue
+        if total:
+            e = dict(e)
+            if e["op"] == "set_chord":
+                e["chord"] = shift_name(e["chord"], total)
+            if e.get("pitch"):
+                old = parse_pitch(e["pitch"])
+                if _NOTE_RE.match(e["pitch"]).group(3) is None:      # 옥타브 없는 이름("라")은 이름만
+                    e["pitch"] = NAMES[(old + total) % 12]
+                elif e.get("note"):                                  # 새 조에서 옥타브가 달라져도 맞게 간격으로
+                    e["pitch"], e["semitones"] = "", old - e["note"]
+                else:
+                    e["pitch"] = f"{NAMES[(old + total) % 12]}{(old + total) // 12 - 1}"
+            if e.get("note"):
+                e["note"] += total
+        out.append(e)
+    return total, out[::-1]
+
+
+def shift_analysis(an: dict, n: int) -> dict:
+    """채보 결과(analysis)를 n 반음 옮긴 사본. 드럼·박자는 그대로, 악기 음역 아래로 내려간 기타·베이스 음은 한 옥타브 위로."""
+    if not n:
+        return an
+
+    def line(ev, low: int):
+        out = []
+        for t, l, ps in ev:
+            moved = {p + n for p in ps}
+            out.append([t, l, sorted({p + 12 if p < low else p for p in moved})])
+        return out
+    an = dict(an)
+    an["melody"] = line(an["melody"], 0)
+    an["piano"] = line(an.get("piano") or [], 21)
+    an["bass"] = line(an["bass"], 24)
+    an["guitar"] = {k: line(v, 40) for k, v in an["guitar"].items()}
+    if an.get("piano_left"):
+        an["piano_left"] = [[t, p + n + (12 if p + n < 21 else 0)] for t, p in an["piano_left"]]
+    an["chords"] = [[c[0], c[1], (c[2] + n) % 12 if c[2] >= 0 else c[2], c[3], *([shift_name(c[4], n)] if len(c) > 4 else [])]
+                    for c in an["chords"]]
+    an["key"] = [(int(an["key"][0]) + n) % 12, an["key"][1]]
+    return an
 
 
 # ---------- 적용 -------------------------------------------------------------------------------------------------
@@ -145,15 +248,46 @@ def _simplify(ev, lo: int, hi: int):
     return sorted(outside + new)
 
 
+def hits(role: str, part: str) -> bool:
+    """수정이 이 역할에 걸리나. "accomp" = 반주 모두, "accomp 2" = 둘째만, "accomp 1" = 첫째(이름은 "accomp")만."""
+    return role == part or role.startswith(part + " ") or part == role + " 1"
+
+
+def pick(ps, note: int | None) -> int:
+    """화음에서 고칠 음: note 가 있으면 그 음(없으면 같은 이름의 음), 아니면 맨 윗음."""
+    if note is None or not ps:
+        return max(ps)
+    same = [p for p in ps if p % 12 == note % 12]
+    return note if note in ps else min(same, key=lambda p: abs(p - note)) if same else min(ps, key=lambda p: abs(p - note))
+
+
+def _add(ev, e: dict, measure: int, poly: bool):
+    """음 하나 더하기. 같은 때 시작하는 음이 있으면 그 화음에, 아니면 새로. 한 줄 파트는 앞뒤 음과 겹치지 않게 자른다."""
+    import rhythm as R
+    t = R.bar_start(measure, e["bar"]) + int(round((e["beat"] - 1) * TPB))
+    if t >= R.bar_start(measure, e["bar"] + 1):
+        return ev
+    p, length = parse_pitch(e["pitch"]), int(e["length"] * TPB)
+    for i, (s, l, ps) in enumerate(ev):
+        if s == t:
+            return ev[:i] + [(s, l, sorted({*ps, p}))] + ev[i + 1:]
+    if not poly:
+        ev = [(s, t - s, ps) if s < t < s + l else (s, l, ps) for s, l, ps in ev]
+        nxt = min((x[0] for x in ev if x[0] > t), default=None)
+        if nxt is not None:
+            length = min(length, nxt - t)
+    return sorted(ev + [(t, length, [p])], key=lambda x: x[0])
+
+
 def apply_parts(parts: dict[str, list], edits: list[dict], measure: int) -> dict[str, list]:
     """역할 → 이벤트 목록(악보 좌표, 마디 1 = 틱 0)에 편집을 순서대로 적용한다."""
     out = {k: [tuple(x) for x in v] for k, v in parts.items()}
     for e in edits or []:
         op = e["op"]
-        if op in ("set_chord", "set_tempo", "set_style"):   # set_style 은 반주를 만들 때 (accomp.style_lookup)
+        if op in NO_PART or op == "set_style":   # set_style 은 반주를 만들 때 (accomp.style_lookup), 조옮김은 split_song
             continue
         for role, ev in out.items():
-            if role != e["part"] and not role.startswith(e["part"] + " "):
+            if not hits(role, e["part"]):
                 continue
             if op == "remove_part":
                 out[role] = []
@@ -165,15 +299,25 @@ def apply_parts(parts: dict[str, list], edits: list[dict], measure: int) -> dict
             elif op == "simplify":
                 import rhythm as R
                 out[role] = _simplify(ev, R.bar_start(measure, e["bar"]), R.bar_start(measure, e["bar_end"] + 1))
-            elif op in ("set_pitch", "delete_note"):
+            elif op == "add_note":
+                out[role] = _add(ev, e, measure, poly=role.startswith("piano"))
+            elif op in ("set_pitch", "delete_note", "set_length"):
                 i = _nth(ev, e, measure)
                 if i is None:
                     continue
-                if op == "delete_note":
-                    out[role] = ev[:i] + ev[i + 1:]
-                    continue
                 t, l, ps = ev[i]
-                top = max(ps)
+                if op == "set_length":
+                    nxt = min((x[0] for x in ev if x[0] > t), default=None)
+                    new_l = int(e["length"] * TPB)
+                    if nxt is not None and not role.startswith("piano"):      # 한 줄 파트는 다음 음까지만
+                        new_l = min(new_l, nxt - t)
+                    out[role] = ev[:i] + [(t, max(new_l, TPB // 4), ps)] + ev[i + 1:]
+                    continue
+                top = pick(ps, e.get("note"))
+                if op == "delete_note":
+                    rest = [p for p in ps if p != top] if e.get("note") else []
+                    out[role] = ev[:i] + ([(t, l, rest)] if rest else []) + ev[i + 1:]
+                    continue
                 new = parse_pitch(e["pitch"], top) if e.get("pitch") else top + e["semitones"]
                 if new is None:
                     continue
@@ -236,6 +380,12 @@ def describe(edits: list[dict]) -> list[str]:
             out.append(f"{e['part']} 파트 뺌")
         elif op == "set_tempo":
             out.append(f"♩= {e['tempo']}")
+        elif op == "transpose_song":
+            out.append(f"곡 전체 {e['semitones']:+d}반음 조옮김")
+        elif op == "add_note":
+            out.append(f"{e['bar']}마디 {e['beat']:g}박 {e['part']} {e['pitch']} 더함")
+        elif op == "set_length":
+            out.append(f"{e['bar']}마디 {e['part']} {e['index']}번째 음 길이 {e['length']:g}박")
         elif op == "set_style":
             ko = {"auto": "곡에 맞춰 자동", "strum": "스트로크", "arpeggio": "아르페지오", "block": "길게 누르는 코드",
                   "boomchick": "쿵짝"}[e["style"]]
@@ -251,7 +401,7 @@ def write_parts(path, parts: dict[str, list], segs, key, measure: int, tempo_bpm
     data = {
         "tpb": TPB, "measure": int(measure), "tempo": tempo_bpm,
         "parts": {role: [[t, l, ps] for t, l, ps in ev] for role, ev in parts.items() if ev},
-        "chords": [[s.tick, s.length, s.label(key.flats)] for s in segs if s.root >= 0 and s.tick >= 0],
+        "chords": [[s.tick, s.length, ch.spell_name(s.label(key.flats), key.flats)] for s in segs if s.root >= 0 and s.tick >= 0],
         "key": str(key) if not isinstance(key, str) else key,
     }
     if getattr(measure, "compound", False):
@@ -262,3 +412,22 @@ def write_parts(path, parts: dict[str, list], segs, key, measure: int, tempo_bpm
         data["bars"] = measure.starts(last)
     Path(path).write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     _ = ch
+
+
+def note_shift(path, n: int) -> None:
+    """parts.json 에 조옮김한 반음 수를 적는다 (화면이 원음과 견줘 들을 때 되돌려 소리 낸다)."""
+    if not path:
+        return
+    p = Path(path)
+    p.write_text(json.dumps({**json.loads(p.read_text(encoding="utf-8")), "transpose": n}, ensure_ascii=False,
+                            separators=(",", ":")), encoding="utf-8")
+
+
+def timeline(an: dict) -> list[list[float]]:
+    """악보 박마다 [악보 틱, 원음에서의 초] — 원음 파형 위에 마디를 그리고 함께 들을 때.
+    악보 파일에서 옮긴 곡은 원음이 없으므로 빈 목록 (영상 악보 + 소리로 합친 곡은 merge 가 남긴 대응표)."""
+    import rhythm as R
+    if an.get("origin") == "sheet":
+        return [[int(t), float(s)] for t, s in (an.get("merged") or {}).get("time_map") or []]
+    g, off = an["grid"], R.bar_offset(an)
+    return [[int((i - g["origin"]) * TPB + off), round(float(b), 3)] for i, b in enumerate(g["beats"])]
