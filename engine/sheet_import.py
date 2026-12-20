@@ -55,7 +55,9 @@ def _drum_midi(x) -> int:
     dp = getattr(x, "displayPitch", None)
     try:
         dp = dp() if callable(dp) else dp
-        return int(dp.midi)
+        # 적힌 자리 → 소리 (score.DRUM_STAFF 의 거꾸로, 흔한 드럼 악보 자리)
+        return {"E4": 36, "F4": 36, "G4": 41, "A4": 43, "B4": 45, "C5": 38, "D5": 47, "E5": 50, "F5": 51, "G5": 42,
+                "A5": 49, "B5": 49, "D4": 44}.get(dp.nameWithOctave, 38)
     except Exception:  # noqa: BLE001
         return 38
 

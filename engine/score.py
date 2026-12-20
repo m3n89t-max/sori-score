@@ -317,6 +317,22 @@ def drop_empty_voices(score) -> int:
     return removed
 
 
+# 드럼 보표 자리 (GM 타악기 번호 → 자리). 소리에서 딴 드럼은 36·38·42 뿐이지만 MIDI·시험 엔진은 여러 북·심벌을 쓴다
+DRUM_STAFF = {35: "E4", 36: "F4", 37: "C5", 38: "C5", 39: "C5", 40: "C5", 41: "G4", 42: "G5", 43: "A4", 44: "D4", 45: "B4",
+              46: "G5", 47: "D5", 48: "D5", 49: "A5", 50: "E5", 51: "F5", 52: "B5", 53: "F5", 54: "G5", 55: "B5", 56: "E5",
+              57: "A5", 59: "F5", 69: "G5", 70: "G5"}
+
+
+def drum_note(ps):
+    """드럼 한 자리. 번호는 editorial 에 적어 두어 MIDI 가 그 소리를 낸다 (balance.write_midi). 모르는 타악기는 스네어 자리."""
+    notes = []
+    for p in ps:
+        n = note.Unpitched(displayName=DRUM_STAFF.get(p, "C5"))
+        n.editorial.drum = int(p)
+        notes.append(n)
+    return percussion.PercussionChord(notes) if len(notes) > 1 else notes[0]
+
+
 HAND_SPAN = HD.SPAN   # 이보다 넓은 피아노 화음은 굴려 치는 표시
 
 
@@ -338,8 +354,7 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
         length = max(GRID, min(length, nxt - t))
         q = length / TPB
         if drums:
-            obj = percussion.PercussionChord([note.Unpitched(displayName={36: "F4", 38: "C5", 42: "G5"}[p]) for p in ps]) \
-                if len(ps) > 1 else note.Unpitched(displayName={36: "F4", 38: "C5", 42: "G5"}[ps[0]])
+            obj = drum_note(ps)
         elif len(ps) == 1:
             obj = note.Note(ps[0])
             if lyrics and t in lyrics:

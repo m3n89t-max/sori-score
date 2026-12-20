@@ -25,7 +25,11 @@ export const ROLE_KO: Record<string, string> = {
 };
 
 const NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-const DRUM: Record<number, string> = { 36: "킥", 38: "스네어", 42: "하이햇" };
+const DRUM: Record<number, string> = {
+  35: "킥", 36: "킥", 37: "림샷", 38: "스네어", 39: "손뼉", 40: "스네어", 41: "탐", 42: "하이햇", 43: "탐", 44: "하이햇(발)", 45: "탐",
+  46: "하이햇(열림)", 47: "탐", 48: "탐", 49: "크래시", 50: "탐", 51: "라이드", 52: "크래시", 53: "라이드", 54: "탬버린", 55: "크래시",
+  56: "카우벨", 57: "크래시", 59: "라이드",
+};
 
 export function noteName(p: number): string {
   return `${NAMES[((p % 12) + 12) % 12]}${Math.floor(p / 12) - 1}`;

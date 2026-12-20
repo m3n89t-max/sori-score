@@ -69,16 +69,20 @@ def write_midi(score, path: str | Path) -> None:
         elif isinstance(n, note.Unpitched):
             drums.append(n)
     for n in drums:              # 안 정해 주면 music21 이 모든 타악기를 60(봉고)으로 쓴다
-        n.storedInstrument = _drum(n.displayName)
+        n.storedInstrument = _drum(n.displayName, n.editorial.get("drum"))
     score.write("midi", fp=str(path))
     for n in drums:              # 악보(MusicXML)에는 남기지 않는다
         n.storedInstrument = None
     set_levels(path)
 
 
-def _drum(display: str):
-    """보표 자리(score.build_part) → GM 타악기: F4 킥 36, C5 스네어 38, G5 하이햇 42."""
+def _drum(display: str, gm: int | None = None):
+    """GM 타악기 번호(score.drum_note 가 적어 둠), 없으면 보표 자리로: F4 킥 36, C5 스네어 38, G5 하이햇 42."""
     from music21 import instrument
+    if gm and gm not in (36, 38, 42):
+        inst = instrument.UnpitchedPercussion()
+        inst.percMapPitch = gm
+        return inst
     inst = {"F4": instrument.BassDrum, "C5": instrument.SnareDrum}.get(display, instrument.HiHatCymbal)()
     inst.percMapPitch = {"F4": 36, "C5": 38}.get(display, 42)
     return inst

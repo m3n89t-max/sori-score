@@ -598,6 +598,9 @@ def process_job(job_id: str) -> dict:
             msg = "기타 소리를 찾지 못해 악보를 만들지 못했습니다. 기타 솔로가 아니면 악기를 고르지 말고 다시 올려 주세요(들리는 악기를 자동으로 찾습니다)"
         elif "만들 음표가 없습니다" in msg:
             msg = "악보로 옮길 음을 찾지 못했습니다. 노래나 악기 소리가 또렷한 음원인지 확인해 주세요"
+        elif not any("가" <= c <= "힣" for c in msg):     # 프로그램 안의 오류 글("37")은 사용자에게 뜻이 없다 — 기록에만
+            print(f"[job] {job_id} failed: {type(e).__name__}: {msg[-500:]}", flush=True)
+            msg = "악보를 만드는 중에 프로그램 오류가 났습니다. 다시 시도해도 같으면 알려 주세요"
         return _set_status(job_id, status="error", error=msg[-1500:], seconds=round(_now() - started, 1))
 
 
