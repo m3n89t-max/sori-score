@@ -46,6 +46,32 @@
 - 보관: 완성 악보는 사용자가 지울 때까지 보관, 원본(input.*·page_*)은 변환 직후 + 매일 cleanup 에서 삭제, 비회원 맛보기만 30일. 회원이 직접 올린 곡은 편곡 참고용 소리만 `jobs/<id>/sound.m4a` 로 남김(3-10, `keeps_sound`·`KEEP_SOUND_FROM` = 2026-12-16 부터, 사용자 결정으로 7일 공지 없이 시작; `DELETE /jobs/{id}/sound`). 작업 상태는 Modal Dict(7일 미사용 시 만료) + Volume `jobs/<id>/status.json`(영구) — `_job_status()` 로 읽을 것
 - `docs/PRD.md` — 기획 문서
 
+## 파인튜닝 (3-14, `engine/finetune.py`, 계획·약관 초안 `docs/TRAINING.md`)
+
+YourMT3+ 를 원래 체크포인트에서 출발해 사용자가 고친 마디(`trainset.py` 묶음)로 더 훈련한다. 서비스와 따로 배포하는 Modal 앱 `sori-score-train`.
+
+- 볼륨: `sori-score-jobs`(묶음 `/jobs/train/<job>/<n>.json·.flac`, 읽기만) · `sori-score-models`(`data/` YourMT3+ 형식 자료, `runs/<exp>/` 체크포인트·`train.log`·`eval.json`, `current.json` 서비스 모델)
+- 서비스 `transcribe_multi` 는 `sori-score-models` 만 붙인다(사용자 파일 볼륨은 여전히 안 붙임). `current.json` 이 있으면 그 체크포인트를 `amt/logs/2024/<YMT3_CK>/checkpoints/sori_ft.ckpt` 로 링크해 읽고, 없으면 원래 모델
+- 절차 (PC, `modal` CLI):
+  ```
+  modal deploy engine/finetune.py
+  modal run engine/finetune.py::stats                         # 모인 양 (곡·묶음·분)
+  modal run engine/finetune.py::prepare                       # 묶음 50개 미만이면 거절 (--force)
+  modal run engine/finetune.py::train --exp ft-YYYYMMDD --steps 2000 --lr 5e-5 --bsz 4   # L4(bf16), 6시간 한도
+  modal run engine/finetune.py::evaluate --exp ft-YYYYMMDD    # 검증 곡에서 원래 vs 파인튜닝 F1 (고친 구간 따로)
+  modal run engine/finetune.py::promote --exp ft-YYYYMMDD     # +1점 미만이면 거절 → 그다음 bench --full 로 확인
+  modal run engine/finetune.py::rollback                      # 한 단계 앞 모델 (없으면 원래 모델)
+  ```
+- 자료: 정답은 묶음의 `after`(잘라 낸 소리 전체, 고친 구간은 `edited`), 악기는 `programs`(역할 → GM 번호, 멜로디는 `an["lead"]` 악기 무리). 학습/검증은 **곡 단위**로 나눔(`split_of`, 10%). 2초(32000 샘플) 이하 소리는 YourMT3+ 가 못 받아 묶음은 최소 2.5초
+- `train.py` 는 스페이스 판을 고쳐 쓴다(`train_script`, 바뀌면 assert 로 멈춤). 시험에서 찾은 함정:
+  - 이 판의 데이터 모듈은 `-bsz` 를 무시하고 전역 `shared_cfg["BSZ"]` 를 쓴다 → 트레이너 만들기 **전에** 전역 설정을 바꾼다(`PRESET`). 캐시가 4×배치 파일을 채워야 해서 `-se` ≥ 8×bsz²
+  - 학습률 일정 기본값은 10만 걸음용 → `LR_SCHEDULE` 을 걸음 수에 맞춤(예열 10%)
+  - 로거가 없으면 체크포인트가 `lightning_logs/` 로 감 → `CHECKPOINT.dirpath` 를 실험 폴더로, 가중치만 저장(386MB)
+  - 원래 모델은 `runs/<exp>/checkpoints/base.ckpt` 를 `exp@base.ckpt` 로 읽음. 못 찾으면 YourMT3+ 는 조용히 **처음부터** 학습 → 미리 확인하고, 로그에 "Starting from scratch" 가 있으면 결과를 버림. 옛 링크는 `_link` 가 바꿈
+  - 체크포인트는 `map_location="cpu"` 로 읽음 (GPU 없는 곳·메모리)
+- GPU 없이 경로 시험: `python engine/finetune_smoke.py --ymt3 <스페이스 받은 폴더>` (Python 3.11, 8GB 면 `SORI_WORKERS=0`, ~1분 15초). 배음 있는 합성음 묶음으로 prepare→train 3걸음→evaluate→promote/rollback. 순수 사인파는 모델이 못 들어 점수 0 이 나온다. 2026-12-21 결과: 원래 88.7 → 3걸음 90.0 (경로 확인용일 뿐)
+- 아직: 동의 화면(`set_train_consent`, 수정 요청 `train_ok`)이 없어 묶음이 쌓이지 않는다. 공개 자료(Slakh·MAESTRO 등)를 섞는 설정은 아직 없음 — 우리 자료만으로 오래 학습하면 원래 실력을 잊을 수 있으니 걸음 수를 작게, 평가·bench 로 막는다
+
 ## 엔진 파이프라인
 
 ffmpeg(동영상→소리) → Demucs htdemucs_6s(악기 분리) → Guitab(기타 → .gp5) + GAPS(기타, 합의용)

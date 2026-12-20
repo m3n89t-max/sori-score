@@ -161,7 +161,8 @@ image = (
 )
 
 # 합주곡 채보(3-8): 다악기 모델 YourMT3+ (Apache-2.0, 허깅페이스 스페이스). 의존성이 달라 이미지를 따로 둔다.
-# 남의 코드·가중치를 그대로 실행하므로 판(revision)을 고정하고, 이 함수에는 Volume·Secret 을 주지 않는다.
+# 남의 코드·가중치를 그대로 실행하므로 판(revision)을 고정하고, 이 함수에는 사용자 파일 Volume·Secret 을 주지 않는다
+# (파인튜닝 모델만 담은 sori-score-models 만 붙인다, 3-14).
 YMT3_REV = "5e66c1ea173a8186e0d20432b841d3180cc015b5"
 YMT3_CK = "mc13_256_g4_all_v7_mt3f_sqr_rms_moe_wf4_n8k2_silu_rope_rp_b36_nops"
 YMT3_ROOT = "/opt/yourmt3"
@@ -186,6 +187,7 @@ multi_image = (
 # 작업 파일(입력·결과)은 Volume, 작업 상태는 Dict(빠른 조회) + Volume 의 jobs/<id>/status.json(영구 보관).
 # Modal Dict 항목은 7일 동안 읽기·쓰기가 없으면 사라지므로, Dict 에 없으면 status.json 에서 되살린다.
 jobs_volume = modal.Volume.from_name("sori-score-jobs", create_if_missing=True)
+models_volume = modal.Volume.from_name("sori-score-models", create_if_missing=True)   # 파인튜닝 모델 (3-14, finetune.py)
 status_dict = modal.Dict.from_name("sori-score-status", create_if_missing=True)
 api_secret = modal.Secret.from_name("sori-score")   # TRANSCRIBE_API_TOKEN
 JOBS_ROOT = Path("/data/jobs")
@@ -364,9 +366,10 @@ def fetch_link_audio(url: str, dst_dir: Path) -> dict:
 
 
 # ---------- 합주곡 다악기 채보 (3-8) ----------------------------------------------------------------------------
-@app.function(image=multi_image, gpu=GPU, cpu=2.0, memory=12288, timeout=900)
+@app.function(image=multi_image, gpu=GPU, cpu=2.0, memory=12288, timeout=900, volumes={"/models": models_volume})
 def transcribe_multi(flac: bytes) -> list:
     """16 kHz 모노 소리(FLAC) → [[시작 초, 끝 초, 음, GM program(드럼 128)], ...]."""
+    import json
     import os
     import sys
     import tempfile
@@ -386,8 +389,19 @@ def transcribe_multi(flac: bytes) -> list:
     torchaudio.load = load
     from model_helper import load_model_checkpoint, transcribe as ymt3
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    ckpt_name = "last.ckpt"                   # 파인튜닝 모델이 지정돼 있으면 그것 (finetune.py promote/rollback, 3-14)
+    try:
+        cur = json.loads(Path("/models/current.json").read_text())
+        if Path(cur["ckpt"]).exists():
+            dst = Path(YMT3_ROOT) / "amt" / "logs" / "2024" / YMT3_CK / "checkpoints" / "sori_ft.ckpt"
+            dst.unlink(missing_ok=True)
+            dst.symlink_to(cur["ckpt"])
+            ckpt_name = "sori_ft.ckpt"
+            print(f"[transcribe_multi] fine-tuned model {cur.get('exp')}")
+    except (OSError, ValueError, KeyError):
+        pass
     model = load_model_checkpoint(args=[
-        f"{YMT3_CK}@last.ckpt", "-p", "2024", "-tk", "mc13_full_plus_256", "-dec", "multi-t5", "-nl", "26",
+        f"{YMT3_CK}@{ckpt_name}", "-p", "2024", "-tk", "mc13_full_plus_256", "-dec", "multi-t5", "-nl", "26",
         "-enc", "perceiver-tf", "-sqr", "1", "-ff", "moe", "-wf", "4", "-nmoe", "8", "-kmoe", "2", "-act", "silu",
         "-epe", "rope", "-rp", "1", "-ac", "spec", "-hop", "300", "-atc", "1",
         "-pr", "16" if device == "cuda" else "32"], device=device).to(device)

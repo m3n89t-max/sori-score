@@ -6,7 +6,7 @@
 - 고친 마디만 정답이다. 안 고친 마디는 맞았는지 모르므로 담지 않는다.
 
 묶음: /data/train/<job_id>/<n>.json + <n>.flac (16 kHz 모노, YourMT3+ 입력과 같은 형식)
-  json: {job_id, n, bars:[처음, 끝], clip:[시작 초, 끝 초], ops:[...], before:{역할:[[초, 끝 초, 음]]}, after:{...},
+  json: {job_id, n, bars:[처음, 끝], clip:[시작 초, 끝 초], edited:[고친 구간 초], ops, before:{역할:[[초, 끝 초, 음]]}, after,
          engine, created}
   음표 시각은 잘라 낸 소리 파일 기준 초 → 파인튜닝 때 그대로 MIDI 정답이 된다 (`to_midi`).
 곡을 지우거나 동의를 거두면 `forget(job_id)` 로 묶음을 지운다.
@@ -22,6 +22,8 @@ from pathlib import Path
 
 TRAIN_ROOT = Path("/data/train")
 MARGIN = 1.0                 # 잘라 낼 소리 앞뒤 여유 (초)
+MIN_CLIP = 2.5               # 가장 짧은 소리 (초) — YourMT3+ 학습 자료는 2초(32000 샘플) 넘어야 한다
+ROLE_PROGRAM = {"piano": 0, "guitar": 25, "bass": 33, "vocals": 100, "vocal": 100}   # 역할 → GM 악기 번호 (학습 정답의 악기)
 SKIP_OPS = {"transpose", "remove_part", "set_tempo", "set_style", "set_chord", "simplify"}
 
 
@@ -38,6 +40,20 @@ def _seconds(an: dict, off: int, tpb: int):
     return f
 
 
+def _ticks(an: dict, off: int, tpb: int):
+    """원음 초 → 악보 틱 (_seconds 의 역함수)."""
+    import bisect
+    g = an["grid"]
+    beats = [float(b) for b in g["beats"]]
+    origin = int(g.get("origin", 0))
+
+    def f(s: float) -> int:
+        i = max(0, min(len(beats) - 2, bisect.bisect_right(beats, s) - 1))
+        x = i + (s - beats[i]) / max(1e-6, beats[i + 1] - beats[i])
+        return int(round((x - origin) * tpb + off))
+    return f
+
+
 def _bars_of(edit: dict) -> tuple[int, int] | None:
     if edit.get("op") in SKIP_OPS or "bar" not in edit:
         return None
@@ -46,9 +62,10 @@ def _bars_of(edit: dict) -> tuple[int, int] | None:
 
 
 def _notes_in(parts: dict, t0: int, t1: int, sec) -> dict:
+    """[t0, t1) 안에서 시작하는 음. 끝이 t1 을 넘으면 t1 에서 자른다 (잘라 낸 소리 밖은 모른다)."""
     out = {}
     for role, events in (parts.get("parts") or {}).items():
-        notes = [[round(sec(t), 3), round(sec(t + d), 3), p] for t, d, ps in events if t0 <= t < t1 for p in ps]
+        notes = [[round(sec(t), 3), round(sec(min(t + d, t1)), 3), p] for t, d, ps in events if t0 <= t < t1 for p in ps]
         if notes:
             out[role] = sorted(notes)
     return out
@@ -68,7 +85,8 @@ def collect(job_id: str, st: dict, analysis: Path, old_parts: Path | None, new_p
     an = json.loads(analysis.read_text(encoding="utf-8"))
     old, cur = json.loads(old_parts.read_text(encoding="utf-8")), json.loads(new_parts.read_text(encoding="utf-8"))
     tpb = int(cur.get("tpb") or an.get("tpb") or 960)
-    sec = _seconds(an, R.bar_offset(an), tpb)
+    off = R.bar_offset(an)
+    sec, tick = _seconds(an, off, tpb), _ticks(an, off, tpb)
     starts = list(cur.get("bars") or [])
     if not starts:
         return 0
@@ -85,10 +103,15 @@ def collect(job_id: str, st: dict, analysis: Path, old_parts: Path | None, new_p
     for e in new:
         a, b = _bars_of(e)
         t0, t1 = tick_of(a), tick_of(b + 1)
-        before, after = _notes_in(old, t0, t1, sec), _notes_in(cur, t0, t1, sec)
-        if before == after:
+        if _notes_in(old, t0, t1, sec) == _notes_in(cur, t0, t1, sec):
             continue
         s0, s1 = max(0.0, sec(t0) - MARGIN), sec(t1) + MARGIN
+        if s1 - s0 < MIN_CLIP:                     # YourMT3+ 학습은 2초 넘는 소리만 받는다
+            s1 = s0 + MIN_CLIP
+        # 정답은 잘라 낸 소리 전체(여유 구간 포함)에 대해 남긴다 — 비워 두면 "여기엔 음이 없다"로 배운다.
+        # 고친 마디는 edited 구간, 나머지는 사용자가 보고 둔 지금 악보.
+        c0, c1 = tick(s0), tick(s1)
+        before, after = _notes_in(old, c0, c1, sec), _notes_in(cur, c0, c1, sec)
         n = n0 + saved
         flac = out_dir / f"{n}.flac"
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{s0:.3f}", "-to", f"{s1:.3f}", "-i", str(sound),
@@ -96,11 +119,21 @@ def collect(job_id: str, st: dict, analysis: Path, old_parts: Path | None, new_p
         shift = lambda notes: {r: [[round(x - s0, 3), round(y - s0, 3), p] for x, y, p in v] for r, v in notes.items()}  # noqa: E731
         (out_dir / f"{n}.json").write_text(json.dumps({
             "job_id": job_id, "n": n, "bars": [a, b], "clip": [round(s0, 3), round(s1, 3)],
+            "edited": [round(sec(t0) - s0, 3), round(sec(t1) - s0, 3)],
             "ops": [e], "before": shift(before), "after": shift(after),
+            "programs": programs(an, after),
             "engine": (st.get("summary") or {}).get("multi") or st.get("engine"), "created": time.time(),
         }, ensure_ascii=False), encoding="utf-8")
         saved += 1
     return saved
+
+
+def programs(an: dict, notes: dict) -> dict:
+    """역할마다 GM 악기 번호. 멜로디(lead)는 채보 때 고른 악기 무리(multi.FAMILIES)의 첫 번호, 모르면 현악기 합주(48)."""
+    import multi
+    fam = {f: r.start for f, _, r in multi.FAMILIES}
+    lead = fam.get(an.get("lead") or "", 48)
+    return {r: ROLE_PROGRAM.get(r, lead) for r in notes}
 
 
 def forget(job_id: str, root: Path = TRAIN_ROOT) -> None:
@@ -137,6 +170,8 @@ def _test() -> None:
     assert _bars_of({"op": "transpose", "bar": 3}) is None and _bars_of({"op": "heard", "bar": 2, "bar_end": 3}) == (2, 3)
     parts = {"parts": {"piano": [[0, 480, [60, 64]], [3840, 960, [67]]]}}
     assert _notes_in(parts, 3840, 7680, sec) == {"piano": [[2.0, 2.5, 67]]}
+    tick = _ticks(an, 0, 960)
+    assert tick(2.0) == 3840 and tick(0.25) == 480
     print("trainset ok")
 
 
