@@ -389,6 +389,13 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
 
     from music21 import key as m21key
     keys = ch.key_sections(allev, key, measure, segs)   # 곡 중간 조 바뀜
+    import taps as TP                                   # 3-19: 기타 "탁" 소리 → 들린 반주를 맡은 첫 기타에 x 표
+    tapped, xs = next((i for i, (p, ev) in enumerate(content) if ev and p["role"] == "accomp" and not style_at
+                       and p["instrument"] in ("guitar", "classical") and p.get("style", "auto") == "auto"), None), {}
+    plain = content[tapped][1] if tapped is not None else []
+    if tapped is not None:
+        ev_x, xs = TP.place(plain, TP.ticks(an, off, level))
+        content[tapped] = (content[tapped][0], ev_x)
     # 3) music21 parts; piano roles share one grand staff
     ts = measure.time_signatures()
     counts: dict[str, int] = {}
@@ -452,6 +459,8 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
             pitches = [x for e in ev for x in e[2]]
             clef_cls = clef.BassClef if sum(pitches) / len(pitches) < 60 else clef.TrebleClef
         m21parts.append(build_part(label, inst.make(), ev, clef_cls(), ts, end))
+        if xs and ev is content[tapped][1]:
+            TP.mark(m21parts[-1], xs)
 
     add_tempo(m21parts[0], R.tempo_marks(an, bpm, off), bool(an["grid"].get("compound")))     # 곡 중간 빠르기 바뀜 (rhythm.fix_sections)
     if piano_roles:                              # 줄마다 긴 이름이 자리를 차지하지 않게: 둘째 줄부터는 Pno.
@@ -477,7 +486,8 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     score = score.makeNotation()
     out = Path(out)
     drop_empty_voices(score)
-    balance.write_midi(score, out.with_suffix(".mid"))      # 3-7: sounding pitch, before the chord names (they would sound)
+    TP.tidy(score)
+    balance.write_midi(score, out.with_suffix(".mid"), TP.click_part(xs, score) if xs else None, xs)      # 3-7: sounding pitch, before the chord names (they would sound)
     n_symbols = ch.add_symbols(score.parts[0], segs, key, TPB, end, keys)   # after bars exist: into each bar
     drop_empty_voices(score)
     score.atSoundingPitch = True                                   # everything above was built at sounding pitch
@@ -495,16 +505,22 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
             ks_now = next(iter(m.recurse().getElementsByClass(m21key.KeySignature)), ks_now)
             m.makeAccidentals(inPlace=True, overrideStatus=True, cautionaryNotImmediateRepeat=False,
                               useKeySignature=ks_now if ks_now is not None else True)
+    if xs:
+        TP.tidy(written)
     write_xml(written, out.with_suffix(".musicxml"))      # 셋잇단이 섞인 악보 입력도 저장되게
+    if xs:
+        TP.silent_xml(out.with_suffix(".musicxml"))
     # TAB for guitar / ukulele parts (ukulele: chord diagrams on the accompaniment)
     tab_tracks = []
-    for p, ev in content:
+    for i, (p, ev) in enumerate(content):
         if p["instrument"] in fretted.TUNINGS and ev:
+            mine = xs if i == tapped else {}
+            ev = plain if mine else ev
             name = f"{fretted.EN[p['instrument']]} - {p['role'].capitalize()}"   # GP5 text is single-byte
             diagrams = p["instrument"] == "ukulele" and (p["role"] == "accomp" or not any(
                 q["instrument"] == "ukulele" and q["role"] == "accomp" for q in parts))
-            tab_tracks.append((name, p["instrument"], fretted.fret_events(ev, level, fretted.TUNINGS[p["instrument"]]),
-                               diagrams))
+            tab_tracks.append((name, p["instrument"], fretted.with_taps(
+                fretted.fret_events(ev, level, fretted.TUNINGS[p["instrument"]]), mine), diagrams))
     tab_path = None
     if tab_tracks:
         tab_path = out.with_name(out.name + "_tab.gp5")
@@ -514,7 +530,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     return {"arrangement": "custom", "parts": parts, "tab_gp5": str(tab_path) if tab_path else None, "description": describe(parts), "key": str(key),
             "parts_json": str(parts_path), "edits": E.describe(edits),
             "tempo": bpm, "time_signature": R.bars(an).name, "measures": R.bar_number(measure, end) - 1, "chord_symbols": n_symbols,
-            "chords": ch.to_json(segs, key, TPB), "as_heard": heard,
+            "chords": ch.to_json(segs, key, TPB), "as_heard": heard, "taps": len(xs),
             "notes": {f"{ROLE_KO[p['role']]} {CATALOG[p['instrument']].ko}": sum(len(e[2]) for e in ev)
                       for p, ev in content}}
 

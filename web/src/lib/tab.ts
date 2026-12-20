@@ -39,6 +39,12 @@ function midiOf(note: Element): number | null {
   return (oct + 1) * 12 + step + Number(p.querySelector("alter")?.textContent ?? 0);
 }
 
+/** x 표(막고 치는 소리)의 프렛 자리에 넣는 번호: 그림에서 "×" 로 바꾼다 (Verovio 는 TAB 에 x 를 그리지 못함) */
+export const TAP_FRET = 99;
+export function drawTaps(svg: string): string {
+  return svg.replaceAll(`>${TAP_FRET}</tspan>`, ">×</tspan>");
+}
+
 type Pos = { string: number; fret: number };   // string: 1 = 가장 높은 줄
 
 /** 한 순간의 음들(높은 음부터)에 줄·프렛 배정. hand = 지금 손 위치(프렛). 못 치는 음은 옥타브를 옮겨 맞춘다. */
@@ -149,7 +155,8 @@ function toTab(part: Element, inst: Instrument) {
       if (notes[i].querySelector(":scope > rest") || !notes[i].querySelector(":scope > pitch")) continue;
       const group = [notes[i]];
       while (i + 1 < notes.length && notes[i + 1].querySelector(":scope > chord")) group.push(notes[++i]);
-      const withPitch = group.map((el) => ({ el, midi: midiOf(el) })).filter((x): x is { el: Element; midi: number } => x.midi !== null);
+      const isTap = (el: Element) => el.querySelector(":scope > notehead")?.textContent?.trim() === "x";
+      const withPitch = group.filter((el) => !isTap(el)).map((el) => ({ el, midi: midiOf(el) })).filter((x): x is { el: Element; midi: number } => x.midi !== null);
       withPitch.sort((a, b) => b.midi - a.midi);
       const pos = place(withPitch.map((x) => x.midi), inst, hand);
       const frets = pos.filter((p) => p.fret > 0).map((p) => p.fret);
@@ -173,6 +180,19 @@ function toTab(part: Element, inst: Instrument) {
         notations.append(tech);
       });
       // 첫 음이 빠졌으면 다음 음의 <chord/> 를 떼어 묶음 머리로
+      const used = new Set(pos.slice(0, withPitch.length).map((p) => p.string));
+      for (const el of group.filter(isTap)) {
+        const free = [3, 4, 2, 5, 1, 6].find((s) => s <= n && !used.has(s));
+        if (!free) {
+          el.remove();
+          continue;
+        }
+        used.add(free);
+        el.querySelectorAll(":scope > stem, :scope > beam, :scope > accidental, :scope > notations").forEach((e) => e.remove());
+        const notations = doc.createElement("notations");
+        notations.innerHTML = `<technical><string>${free}</string><fret>${TAP_FRET}</fret></technical>`;
+        el.append(notations);
+      }
       const left = group.filter((el) => el.isConnected);
       if (left.length && left[0].querySelector(":scope > chord")) left[0].querySelector(":scope > chord")?.remove();
     }

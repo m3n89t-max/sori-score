@@ -15,6 +15,8 @@ import argparse
 import json
 from pathlib import Path
 
+import numpy as np
+
 VERSION = 1
 
 
@@ -32,6 +34,21 @@ class GridInfo:
 
 
 SOURCES = ("vocals", "guitar", "bass", "drums", "piano")   # what a song can contain (pipeline 이 자동 감지)
+
+
+def lead_in(grid, first: float) -> None:
+    """박 추적이 첫 음보다 늦게 시작한 곡('살아있다는 느낌': 첫 음 0.2초, 첫 박 5.9초): 첫 박 간격으로 앞을 이어 전주의
+    코드·세기도 듣게 한다. 앞에 붙인 만큼 origin 을 옮기므로 마디선과 틱은 그대로다."""
+    beats = [float(b) for b in grid.beats]
+    if len(beats) < 5:
+        return
+    step = float(np.median(np.diff(beats[:5])))
+    front: list[float] = []
+    while (front[0] if front else beats[0]) - first > 0.5 * step and (front[0] if front else beats[0]) - step >= 0:
+        front.insert(0, (front[0] if front else beats[0]) - step)
+    if front:
+        grid.beats = np.asarray(front + beats)
+        grid.origin = int(grid.origin) + len(front)
 
 
 def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, sources=None,
@@ -83,6 +100,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         import sys
         print(f"[analysis] beat grid check skipped: {e!r}", file=sys.stderr)
     if guitar_notes:
+        lead_in(grid, min(n[0] for n in guitar_notes))
         from score import guitar_tab
         raw_gp5 = tab_dir / "guitar.gp5"
         grid.tab_shift = guitar_tab(guitar_notes, grid, raw_gp5)
@@ -181,6 +199,12 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
     except Exception as e:  # noqa: BLE001 — 채우기는 덤: 실패해도 들린 그대로의 악보는 만든다
         import sys
         print(f"[analysis] fill skipped: {e!r}", file=sys.stderr)
+    try:                      # 3-19: 드럼 없는 기타 곡의 "탁" 소리(뮤트·몸통 치기)를 x 표로 (taps.py)
+        import taps
+        an["taps"] = taps.find(an, stems)
+    except Exception as e:  # noqa: BLE001 — 덤: 실패해도 악보는 만든다
+        import sys
+        print(f"[analysis] taps skipped: {e!r}", file=sys.stderr)
     return an
 
 

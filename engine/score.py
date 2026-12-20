@@ -481,17 +481,21 @@ DENSE_NOTES = 8       # 가장 바쁜 파트가 마디마다 평균 이만큼 �
 PRINT_BARS = 4
 
 
-def tab_part(gtr, level: str, ts, end_tick: int):
-    """기타 음(실음)과 같은 박자의 TAB 보표. 돌려주는 값: (파트, {틱: {음높이: (줄, 프렛)}})."""
+def tab_part(gtr, level: str, ts, end_tick: int, xs: dict[int, int] | None = None):
+    """기타 음(실음)과 같은 박자의 TAB 보표. 돌려주는 값: (파트, {틱: {음높이: (줄, 프렛)}}).
+    xs: 막고 치는 소리(taps.py) — 그 줄에 x 음머리, pipeline.render_pdf 가 TAB 의 X 로 바꾼다."""
     import fretted
-    fr = fretted.fret_events(gtr, level, fretted.GUITAR)
-    evs, frets = [], {}
+    import taps as TP
+    fr = fretted.with_taps(fretted.fret_events(gtr, level, fretted.GUITAR), xs or {})
+    evs, frets, tap_at = [], {}, {}
     for t, l, sf in fr:
-        ps = [fretted.GUITAR[s_ - 1] + f for s_, f in sf]
-        frets[t] = {p: (s_, f) for p, (s_, f) in zip(ps, sf)}
+        ps = [fretted.GUITAR[s_ - 1] + (f or 0) for s_, f in sf]      # f None = x (개방현 자리에 적는다)
+        tap_at.update({t: p for p, (_, f) in zip(ps, sf) if f is None})
+        frets[t] = {p: (s_, f or 0) for p, (s_, f) in zip(ps, sf)}
         evs.append((t, l, sorted(set(ps))))
     inst = instrument.AcousticGuitar()
     part = build_part(TAB_ID, inst, evs, clef.TabClef(), ts, end_tick)
+    TP.mark(part, tap_at)
     part.insert(0, layout.StaffLayout(staffLines=6))
     return part, frets
 
@@ -568,6 +572,8 @@ def print_version(score, path: Path, tab=None) -> Path:
     if tab is not None:
         tp, frets = tab
         tp = tp.makeNotation()
+        import taps as TP
+        TP.tidy(tp)
         score.insert(0, tp)
         added = tp
     if busiest > DENSE_NOTES:
@@ -685,6 +691,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     score = stream.Score()
     score.insert(0, md)
     parts = []
+    import taps as TP                                       # 3-19: 기타의 "탁" 소리 → x 표
+    gtr_x, xs = TP.place(gtr, TP.ticks(an, off, level)) if gtr and not rewritten else (gtr, {})
     if voc:
         lead = {f: (ko, make) for (f, ko, _), make in zip(multi.FAMILIES, (
             instrument.Piano, instrument.AcousticGuitar, instrument.Violin, instrument.Trumpet, instrument.Clarinet,
@@ -719,7 +727,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         if (an.get("sheet") or {}).get("video") and voc:      # 영상 악보의 아래 보표(3-9): 무슨 악기인지 모르므로 적힌 높이 그대로
             parts.append(build_part("둘째 선율", instrument.Flute(), gtr, clef.TrebleClef(), ts, end, ks=ks))
         else:
-            parts.append(build_part("기타", instrument.AcousticGuitar(), gtr, clef.Treble8vbClef(), ts, end, ks=ks))
+            parts.append(build_part("기타", instrument.AcousticGuitar(), gtr_x, clef.Treble8vbClef(), ts, end, ks=ks))
+            TP.mark(parts[-1], xs)
     if bas:
         parts.append(build_part("베이스", instrument.ElectricBass(), bas, clef.Bass8vbClef(), ts, end, ks=ks))
     if drm:
@@ -736,7 +745,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     score = score.makeNotation()
     drop_empty_voices(score)
     add_ottava(score)
-    balance.write_midi(score, out.with_suffix(".mid"))      # 3-7: 코드 이름을 넣기 전에 (넣은 뒤면 화음으로 울린다)
+    TP.tidy(score)
+    balance.write_midi(score, out.with_suffix(".mid"), TP.click_part(xs, score) if xs else None, xs)      # 3-7: 코드 이름을 넣기 전에 (넣은 뒤면 화음으로 울린다)
     # 임시표는 코드 이름을 넣기 전에 (넣은 뒤면 'C#m' 의 G# 이 마디 안 임시표로 세어져 뒤의 G 에 ♮ 가 붙는다),
     # 마디마다 따로 (앞 마디 D# 때문에 다음 마디 D 에 ♮ 를 붙이지 않게)
     for p in score.parts:
@@ -749,23 +759,27 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
                               useKeySignature=True, searchKeySignatureByContext=True)
     n_symbols = ch.add_symbols(score.parts[0], segs, ckey, TPB, end, keys)   # after bars exist: into each bar
     drop_empty_voices(score)
+    if xs:
+        TP.tidy(score)                                     # 임시표를 다시 매기며 x 에 붙은 것
     write_xml(score, out.with_suffix(".musicxml"))
+    if xs:
+        TP.silent_xml(out.with_suffix(".musicxml"))
     try:                     # 인쇄용(PDF): 기타 아래 TAB 보표, 음 많은 곡은 한 줄 4마디 — 안 되면 화면용으로 PDF
         guitar_staff = gtr and not ((an.get("sheet") or {}).get("video") and voc)
         print_version(score, out.with_name(out.name + "_print.musicxml"),
-                      tab_part(gtr, level, ts, end) if guitar_staff else None)
+                      tab_part(gtr, level, ts, end, xs) if guitar_staff else None)
     except Exception as e:  # noqa: BLE001
         print(f"[score] print version skipped: {e!r}", flush=True)
     tab_path = None
     if gtr:   # TAB that matches the staff (the Guitab tab is at the raw rhythm / old tempo)
         tab_path = out.with_name(out.name + "_tab.gp5")
-        fretted.write_gp5([("Guitar", "guitar", fretted.fret_events(gtr, level, fretted.GUITAR), False)],
+        fretted.write_gp5([("Guitar", "guitar", fretted.with_taps(fretted.fret_events(gtr, level, fretted.GUITAR), xs), False)],
                           segs, ckey, bpm, bpb, TPB, end, title, tab_path)
     parts_path = out.with_name(out.name + "_parts.json")
     E.write_parts(parts_path, roles, segs, ckey, measure, bpm)
     return {"key": str(ckey), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
             "parts": [p for p, ev in (("vocals", voc), ("piano", pno), ("guitar", gtr), ("bass", bas), ("drums", drm)) if ev],
-            "lyrics": len(lyr),
+            "lyrics": len(lyr), "taps": len(xs),
             "tab_gp5": str(tab_path) if tab_path else None, "parts_json": str(parts_path),
             "edits": E.describe(edits),
             "tempo_fix": an.get("tempo_fix", 1.0),

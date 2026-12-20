@@ -58,10 +58,17 @@ def role_of(name: str) -> str | None:
     return "accomp"
 
 
-def write_midi(score, path: str | Path) -> None:
+def write_midi(score, path: str | Path, extra=None, mute: dict[int, int] | None = None) -> None:
     """MIDI 저장 + 파트별 세기. 코드 이름(chords.add_symbols)을 넣기 전의 악보를 줄 것:
-    music21 은 코드 이름도 화음으로 소리 내서 멜로디 트랙에 섞는다."""
+    music21 은 코드 이름도 화음으로 소리 내서 멜로디 트랙에 섞는다. extra: 소리만 내는 파트 (taps.click_part).
+    mute: {틱: 음높이} 반주 파트에서 음으로 울리지 않을 x 표 자리 (taps.place)."""
     from music21 import note, percussion
+    if extra is not None:
+        score.insert(0, extra)
+        try:
+            return write_midi(score, path, mute=mute)
+        finally:
+            score.remove(extra)
     drums = []
     for n in score.recurse().notes:
         if isinstance(n, percussion.PercussionChord):
@@ -73,7 +80,7 @@ def write_midi(score, path: str | Path) -> None:
     score.write("midi", fp=str(path))
     for n in drums:              # 악보(MusicXML)에는 남기지 않는다
         n.storedInstrument = None
-    set_levels(path)
+    set_levels(path, mute)
 
 
 def _drum(display: str, gm: int | None = None):
@@ -88,7 +95,7 @@ def _drum(display: str, gm: int | None = None):
     return inst
 
 
-def set_levels(path: str | Path) -> bool:
+def set_levels(path: str | Path, mute: dict[int, int] | None = None) -> bool:
     """MIDI 를 제자리에서 고친다. 멜로디 파트가 없는 악보(기타 솔로 등)는 그대로 둔다."""
     from music21 import midi
     mf = midi.MidiFile()
@@ -103,7 +110,16 @@ def set_levels(path: str | Path) -> bool:
         name = next((e.data for e in tr.events if e.type == meta), b"")
         tracks.append((tr, role_of(name.decode("utf-8", "ignore") if isinstance(name, bytes) else str(name))))
     melody = next((i for i, (_, r) in enumerate(tracks) if r == "melody"), None)
+    for tr, role in tracks if mute else ():
+        now = 0
+        for e in tr.events:
+            if e.isDeltaTime():
+                now += e.time
+            elif e.type == voice and role == "accomp" and mute.get(round(now * 960 / mf.ticksPerQuarterNote)) == e.pitch:
+                e.velocity = 0
     if melody is None:
+        if mute:
+            _save(mf, path)
         return False
     for i, (tr, role) in enumerate(tracks):
         if role == "melody" and i != melody:
@@ -118,9 +134,13 @@ def set_levels(path: str | Path) -> bool:
             top = max(e.pitch for e in evs)
             for e in evs:
                 e.velocity = LEVELS["accomp" if role == "melody" and e.pitch != top else role]
+    _save(mf, path)
+    return True
+
+
+def _save(mf, path: str | Path) -> None:
     mf.open(str(path), "wb")
     try:
         mf.write()
     finally:
         mf.close()
-    return True

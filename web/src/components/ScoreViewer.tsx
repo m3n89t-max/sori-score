@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { VerovioToolkit } from "verovio/esm";
 import { parseMidi, Player } from "@/lib/playback";
+import { drawTaps } from "@/lib/tab";
 
 /** 악보에서 누른 자리: 마디 번호(1부터), 음표를 눌렀으면 그 음의 시작(4분음표 단위)과 높이 */
 export type ScorePick = { bar: number; onset?: number; pitch?: number; extend: boolean };
@@ -192,7 +193,7 @@ export default function ScoreViewer({ xml, playable = true, selection, playingBa
         }
         const pages = tk.getPageCount();
         const p = Math.min(Math.max(1, page), Math.max(1, pages));
-        const svg = tk.renderToSVG(p);
+        const svg = drawTaps(tk.renderToSVG(p));
         if (alive) setRendered({ xml, width, page: p, svg, pages, error: null, bars: barIds.current });
       } catch (e) {
         if (alive) setRendered({ xml, width, page, svg: "", pages: 0, bars: [], error: e instanceof Error ? e.message : "악보를 그리지 못했습니다" });

@@ -254,9 +254,7 @@ def _quantize_onsets(ev: list[Event], level: str) -> list[Event]:
     out = []
     for t, length, ps in ev:
         u = unit * 2 if length >= long_len else unit
-        q = _snap(t, u)
-        if q < 0:
-            q = 0
+        q = _snap(t, u)                         # 첫 박(틱 0) 앞의 전주는 음수 그대로: 0 으로 밀면 한 화음으로 뭉친다
         out.append((q, length - (q - t), ps))   # 시작이 뒤로 가면 그만큼 짧아지고, 앞으로 가면 길어진다
     return out
 
@@ -340,7 +338,7 @@ def clean_strums(ev: list[Event], level: str, coarse_long: bool = True) -> list[
         if length <= 0 or not ps:
             continue
         u = unit * 2 if coarse_long and length >= LONG[level] else unit
-        q = max(0, _snap(int(t), u))
+        q = _snap(int(t), u)                    # 전주는 음수 자리일 수 있다 (bar_offset 이 1마디부터로 옮긴다)
         cur = by.get(q)
         by[q] = (max(int(length), cur[0]) if cur else int(length), (cur[1] if cur else set()) | set(ps))
     out: list[Event] = []
@@ -362,7 +360,7 @@ def clean_drums(ev: list[Event], level: str) -> list[Event]:
     unit = UNIT[level]
     by: dict[int, set[int]] = {}
     for t, _, ps in ev:
-        by.setdefault(max(0, _snap(int(t), unit)), set()).update(ps)
+        by.setdefault(_snap(int(t), unit), set()).update(ps)
     ticks = sorted(by)                # 길이는 다음 타까지, 박은 넘지 않게 — 타악기는 울림이 없어 쉼표로 쪼개면 읽기만 어렵다
     return [(t, max(unit, min(b, (t // TPB + 1) * TPB) - t), sorted(by[t])) for t, b in zip(ticks, ticks[1:] + [10 ** 12])]
 

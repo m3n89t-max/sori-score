@@ -197,6 +197,31 @@ def guitar_notes(guitar_wav: Path, out_dir: Path, device: str) -> list | None:
     return notes or None
 
 
+# 들린 악기마다 가장 나은 모델 (정답 곡 채점, docs/BENCH.md). 사람이 고르지 않는다: 원음을 나눠 들어 악기를 알아낸 뒤 정한다.
+ENGINE_KO = {"ours-guitar": "기타 전용 모델", "guitab": "Guitab", "yourmt3": "다악기 모델(YourMT3+)", "ours-lead": "멜로디 전용 모델",
+             "basic_pitch": "Basic Pitch", "drums": "타격 분석", "muscriptor": "MuScriptor"}
+
+
+def engines_used(srcs: list[str], multi_by: str | None, guitar_by: str | None, lead_by: str | None,
+                 heard_parts: dict) -> dict[str, str]:
+    """{파트: 쓴 모델} — 화면이 "원음을 듣고 고른 엔진"으로 보여 준다."""
+    if multi_by in ("heard", "heard-piano"):
+        return {s: "muscriptor" for s in srcs}
+    out = {}
+    for s in srcs:
+        if s in heard_parts:
+            out[s] = "yourmt3"
+        elif s == "guitar":
+            out[s] = guitar_by or "guitab"
+        elif s == "lead":
+            out[s] = lead_by or ("yourmt3" if multi_by in ("yourmt3", "yourmt3-lead") else "basic_pitch")
+        elif s == "piano":
+            out[s] = "yourmt3" if multi_by in ("yourmt3", "yourmt3-piano") else "basic_pitch"
+        else:
+            out[s] = "drums" if s == "drums" else "basic_pitch"
+    return out
+
+
 def correct_fingering(gp5: Path, out_gp5: Path, level: str) -> dict:
     import fingering
     return fingering.correct(str(gp5), str(out_gp5), level)
@@ -261,6 +286,8 @@ def render_pdf(musicxml: Path, pdf: Path) -> Path:
     printed = musicxml.with_name(musicxml.stem + "_print.musicxml")
     if printed.exists():
         try:
+            if ">x</notehead>" in printed.read_text(encoding="utf-8"):
+                printed = _tab_crosses(printed)
             _sh(["mscore3", "-o", str(pdf), str(printed)], env={"QT_QPA_PLATFORM": "offscreen"}, timeout=600)
             if pdf.exists() and pdf.stat().st_size > 0:
                 return pdf
@@ -268,6 +295,24 @@ def render_pdf(musicxml: Path, pdf: Path) -> Path:
             print(f"[pipeline] print version pdf failed: {e!r}", file=sys.stderr)
     _sh(["mscore3", "-o", str(pdf), str(musicxml)], env={"QT_QPA_PLATFORM": "offscreen"}, timeout=600)
     return pdf
+
+
+def _tab_crosses(printed: Path) -> Path:
+    """MuseScore 는 MusicXML 의 x 음머리를 TAB 보표에서 숫자 0 으로 그린다: 제 파일(.mscx)로 바꾼 뒤 그 음을
+    '막은 음'(ghost)으로 적으면 X 로 그린다. 안 되면 받은 파일 그대로."""
+    import re
+    own = printed.with_suffix(".mscx")
+    try:
+        _sh(["mscore3", "-o", str(own), str(printed)], env={"QT_QPA_PLATFORM": "offscreen"}, timeout=600)
+        s = own.read_text(encoding="utf-8")
+        fixed = re.sub(r"<Note>(?:(?!</Note>).)*?<head>cross</head>(?:(?!</Note>).)*?</Note>",
+                       lambda m: m.group(0) if "<ghost>" in m.group(0) else
+                       re.sub(r"(\s*)<head>cross</head>", r"\1<head>cross</head>\1<ghost>1</ghost>", m.group(0)), s, flags=re.S)
+        own.write_text(fixed, encoding="utf-8")
+        return own
+    except Exception as e:  # noqa: BLE001
+        print(f"[pipeline] tab crosses skipped: {e!r}", file=sys.stderr)
+        return printed
 
 
 def render_tab_pdf(gp5: Path, pdf: Path) -> Path | None:
@@ -342,7 +387,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
         srcs = ["piano"] if piano_heard else detect_sources(levels) if auto else asked
 
     import multi
-    notes, multi_by, words = None, None, None
+    notes, multi_by, words, lead_by = None, None, None, None
     heard_parts: dict = {}
     if heard_all:
         heard_parts, multi_by = multi.parts(heard_all), "heard"
@@ -396,7 +441,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
             import crnn
             ours = crnn.lead(stems, device)
             if ours:
-                notes, multi_by = ours, "yourmt3-lead"
+                notes, multi_by, lead_by = ours, "yourmt3-lead", "ours-lead"
         if auto and "vocals" in srcs and multi_model is not None and not {"guitar", "piano", "lead"} & set(srcs) \
                 and sum(levels.get(n, {}).get("share", 0) for n in ("guitar", "piano", "other")) >= PRESENT_SHARE:
             try:                                 # 신시사이저 반주처럼 여러 스템에 흩어져 하나도 못 찾은 반주 (multi.backing)
@@ -456,7 +501,8 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     return {"files": {k: str(v) for k, v in files.items()},
             "summary": {**summary, "fingering": an["fingering"].get(level, {}), "arrangement": arrangement,
                         "chord_sheet": an.get("chord_sheet"), "sources": srcs, "detected": auto and levels is not None,
-                        "filled": {k: v.get("notes", 0) for k, v in (an.get("filled") or {}).items()}, "ai_review": an.get("ai_review"), "stem_levels": levels, "multi": multi_by, "lead": an.get("lead"), "lyrics": len(an.get("lyrics") or []), "lyrics_sheet": an.get("lyrics_sheet"),
+                        "filled": {k: v.get("notes", 0) for k, v in (an.get("filled") or {}).items()}, "ai_review": an.get("ai_review"), "stem_levels": levels, "multi": multi_by, "lead": an.get("lead"),
+                        "engines": engines_used(srcs, multi_by, "ours-guitar" if gtr_notes else None, lead_by, heard_parts), "lyrics": len(an.get("lyrics") or []), "lyrics_sheet": an.get("lyrics_sheet"),
                         "tempo_fix": an.get("tempo_fix", 1.0),
                         "instrument": instrument, "level": level},
             "timings": secs}

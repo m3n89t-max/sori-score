@@ -184,6 +184,11 @@ export function ResultNotes({ status }: { status: JobStatus }) {
   const ADDED_KO: Record<string, string> = { bass: "베이스", drums: "드럼", chords: "코드", tempo: "빠르기" };
   const addedKo = merged?.ok ? (merged.added ?? []).map((a) => ADDED_KO[a]).filter(Boolean) : [];
   const mergeNote = addedKo.length ? `악보에 없어 영상의 소리에서 채보해 더한 것: ${addedKo.join("·")}` : null;
+  // 원음을 나눠 듣고 악기마다 고른 채보 모델 (엔진 pipeline.engines_used)
+  const PART_KO: Record<string, string> = { vocals: "노래", guitar: "기타", bass: "베이스", drums: "드럼", piano: "피아노", lead: "멜로디" };
+  const ENGINE_KO: Record<string, string> = { "ours-guitar": "기타 전용 모델", guitab: "Guitab", yourmt3: "다악기 모델", "ours-lead": "멜로디 전용 모델", basic_pitch: "Basic Pitch", drums: "타격 분석" };
+  const engines = Object.entries((s.engines ?? {}) as Record<string, string>).filter(([p, e]) => PART_KO[p] && ENGINE_KO[e]);
+  const engineNote = engines.length ? `원음을 듣고 고른 엔진: ${engines.map(([p, e]) => `${PART_KO[p]} → ${ENGINE_KO[e]}`).join(" · ")}` : null;
   const meterChanges = Array.isArray(s.meter_changes) ? s.meter_changes.length : 0;
   const meterNote = meterChanges ? `곡 중간에 박자표가 바뀌는 곳 ${meterChanges}군데를 찾아 표시했습니다.` : null;
   return (
@@ -191,9 +196,11 @@ export function ResultNotes({ status }: { status: JobStatus }) {
       {summaryLine && <p className="text-xs text-muted">{summaryLine}</p>}
       {status.engine === "muscriptor" && (
         <p className="text-xs text-accent-ink">
-          시험 엔진(MuScriptor)으로 채보한 악보입니다. 기본 엔진으로 하려면 계정 상자의 &ldquo;시험&rdquo; 체크를 끄고 다시 올려 주세요.
+          예전 시험 엔진(MuScriptor)으로 채보한 악보입니다. 다시 올리면 원음을 듣고 악기에 맞는 엔진을 골라 채보합니다.
         </p>
       )}
+      {engineNote && <p className="text-xs text-muted">{engineNote}</p>}
+      {Number(s.taps) > 0 && <p className="text-xs text-muted">× 표는 줄을 막거나 몸통을 쳐서 내는 기타의 &ldquo;탁&rdquo; 소리입니다 ({Number(s.taps)}번).</p>}
       {videoNote && <p className="text-xs text-muted">{videoNote}</p>}
       {mergeNote && <p className="text-xs text-muted">{mergeNote}</p>}
       {meterNote && <p className="text-xs text-muted">{meterNote}</p>}

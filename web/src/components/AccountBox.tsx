@@ -1,7 +1,5 @@
 "use client";
 
-import { useState } from "react";
-import { TEST_ENGINE_KEY, testEngine } from "@/lib/api";
 import { authEnabled, kakaoEnabled, signIn, signOut, useAuth } from "@/lib/auth";
 
 /** 사이드바 아래 회원 영역: 비회원이면 구글·카카오 가입 버튼, 회원이면 남은 곡 수 */
@@ -45,35 +43,9 @@ export default function AccountBox() {
           <a href="/admin" className="block text-accent-ink hover:underline">
             관리 화면 (회원·사용 현황) →
           </a>
-          <TestEngineSwitch />
         </>
       )}
     </div>
-  );
-}
-
-/** 관리자 시험: 다음 변환부터 MuScriptor(비상업 모델)로 채보. 이 브라우저에만 저장된다. */
-function TestEngineSwitch() {
-  // 계정 정보를 받은 뒤(브라우저)에만 그려지므로 처음 값을 바로 읽어도 된다
-  const [on, setOn] = useState(() => testEngine() === "muscriptor");
-  const flip = (v: boolean) => {
-    setOn(v);
-    try {
-      if (v) localStorage.setItem(TEST_ENGINE_KEY, "muscriptor");
-      else localStorage.removeItem(TEST_ENGINE_KEY);
-    } catch {
-      /* 무시 */
-    }
-  };
-  return (
-    <label className="flex cursor-pointer items-start gap-2 pt-1 text-muted">
-      <input type="checkbox" checked={on} onChange={(e) => flip(e.target.checked)} className="mt-0.5" />
-      <span>
-        시험: <b className="text-foreground">MuScriptor</b> 로 채보
-        <br />
-        <span className="text-[11px]">비상업 모델 · 권리 있는 음원만</span>
-      </span>
-    </label>
   );
 }
 

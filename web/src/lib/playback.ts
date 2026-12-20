@@ -101,7 +101,11 @@ export function parseMidi(base64: string): { tracks: Track[]; duration: number }
       drums: t.instrument.percussion || t.channel === 9,
       notes: t.notes.map((n) => ({ midi: n.midi, time: n.time, duration: n.duration, velocity: Math.round(n.velocity * 127) })),
     }));
+  // 세기 1 = 악보의 x 표(기타의 "탁" 소리, 엔진 taps.silent_xml): 음 대신 타악기(사이드 스틱)로 낸다
+  const taps = tracks.flatMap((t) => (t.drums ? [] : t.notes.filter((n) => n.velocity <= 1)));
+  for (const t of tracks) if (!t.drums) t.notes = t.notes.filter((n) => n.velocity > 1);
   balance(tracks);
+  if (taps.length) tracks.push({ role: "drums", program: 0, drums: true, notes: taps.map((n) => ({ ...n, midi: 37, velocity: LEVELS.drums })) });
   return { tracks, duration: midi.duration };
 }
 

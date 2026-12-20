@@ -92,6 +92,27 @@ def fret_events(events, level: str, tuning=UKULELE):
     return out
 
 
+def with_taps(fr: list, xs: dict[int, int]) -> list:
+    """운지(fret_events)에 막고 치는 소리(taps.place 의 자리)를 얹는다: 안 쓰는 줄에 (줄, None) → TAB 의 X."""
+    if not xs:
+        return fr
+    out, starts = [], sorted({*(e[0] for e in fr), *xs})
+    for t, length, sf in fr:
+        cut = next((s for s in starts if t < s < t + length), None)
+        sf = list(sf)
+        if t in xs:
+            used = {s for s, _ in sf}
+            s = next((s for s in (3, 4, 2, 5, 1, 6) if s not in used), None)
+            if s:
+                sf.append((s, None))
+        out.append((t, cut - t if cut is not None else length, sf))
+    have = {e[0] for e in fr}
+    for t in sorted(set(xs) - have):
+        nxt = next((s for s in starts if s > t), t + 960)
+        out.append((t, min(nxt - t, (t // 960 + 1) * 960 - t), [(3, None)]))
+    return sorted(out, key=lambda e: e[0])
+
+
 def _pieces(start16: int, n16: int, bar16: int):
     """Split a duration into notatable pieces that do not cross the bar line."""
     while n16 > 0:
@@ -177,7 +198,10 @@ def write_gp5(tracks: list[tuple[str, str, list, bool]], segs, key: ch.Key, temp
                 else:
                     beat.status = gm.BeatStatus.normal
                     kind = gm.NoteType.normal if first else gm.NoteType.tie
-                    beat.notes = [gm.Note(beat, value=f, velocity=95, string=s, type=kind) for s, f in fr]
+                    beat.notes = [gm.Note(beat, value=f or 0, velocity=95, string=s, type=kind if f is not None else gm.NoteType.dead)
+                                  for s, f in fr if f is not None or first]
+                    if not beat.notes:
+                        beat.status = gm.BeatStatus.rest
                 if diagrams and fr is not None and first:   # diagram on the first chord played in each chord
                     due = None
                     while nxt_seg < len(chord_segs) and chord_segs[nxt_seg].tick // g16 <= p16:
