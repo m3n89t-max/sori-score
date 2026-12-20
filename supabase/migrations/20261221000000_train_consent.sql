@@ -21,3 +21,20 @@ begin
 end $$;
 revoke all on function public.set_train_consent(boolean) from public, anon;
 grant execute on function public.set_train_consent(boolean) to authenticated;
+
+-- me(): 화면이 동의 여부를 알도록 train_consent 를 더한다 (나머지는 20261214 판과 같음)
+create or replace function public.me() returns json
+language plpgsql security definer set search_path = '' as $$
+declare r public.profiles;
+begin
+  if auth.uid() is null then return null; end if;
+  update public.profiles p
+     set last_seen_at = now(),
+         is_admin = p.is_admin or exists (select 1 from public.admin_emails a where lower(a.email) = lower(p.email))
+   where p.id = auth.uid()
+  returning * into r;
+  if r.id is null then return null; end if;
+  return json_build_object('email', r.email, 'name', r.name, 'provider', r.provider, 'credits', r.credits,
+                           'used', r.used, 'is_admin', r.is_admin, 'created_at', r.created_at,
+                           'train_consent', r.train_consent);
+end $$;

@@ -1072,6 +1072,18 @@ def api():
         status_dict.pop(job_id, None)
         return {"job_id": job_id, "deleted": True}
 
+    @web.delete("/jobs/{job_id}/train")
+    def forget_train(job_id: str, authorization: str | None = Header(default=None),
+                     x_access_key: str | None = Header(default=None), key: str | None = Query(default=None)):
+        """학습 참여를 끄면 화면이 회원의 곡마다 부른다: 그 곡에서 모은 학습 묶음을 지우고 더는 모으지 않는다 (3-13)."""
+        st = job_auth(job_id, authorization, x_access_key, key)
+        jobs_volume.reload()
+        shutil.rmtree(JOBS_ROOT.parent / "train" / job_id, ignore_errors=True)
+        jobs_volume.commit()
+        if st.get("train_ok"):
+            _set_status(job_id, train_ok=False)
+        return {"job_id": job_id, "train": False}
+
     @web.delete("/jobs/{job_id}/sound")
     def delete_sound(job_id: str, authorization: str | None = Header(default=None),
                      x_access_key: str | None = Header(default=None), key: str | None = Query(default=None)):

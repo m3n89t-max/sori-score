@@ -14,7 +14,7 @@
   - `rhythm.py` 박자 정리 (3-1): 템포 절반·두 배 검사(`fix_tempo`, 저장·불러올 때 한 번), 틈 메우기·같은 음 합치기·난이도별 격자 양자화, 쉬운 버전 반주·베이스를 코드 진행으로 새로 씀(`strum_pattern`·`root_bass`), 음표 거의 없는 파트 제외(`parts_present`). 총보·중주·자유 편성은 모두 `melody_line`·`guitar_events`·`bass_line`·`drum_events`로 재료를 받는다
   - `balance.py` 멜로디 또렷하게 (3-7): 파트별 MIDI 세기(`LEVELS`, 화면 재생용 같은 규칙이 `web/src/lib/playback.ts` 에도 있음 — 같이 고칠 것), 새로 쓴 반주를 멜로디 아래로(`keep_under`). MIDI 는 `write_midi` 로 코드 이름을 넣기 **전에** 저장(넣은 뒤면 music21 이 코드 이름을 화음으로 소리 냄)
   - `cleanup.py` 다악기 채보 뒤 군더더기 음 정리 (3-12): `pipeline.run` 이 `multi_by` 가 있을 때 `clean_analysis(an)`. ① 틈 없이 이어진 같은 음(16분 이하 3개+, 8분 이하 5개+)을 한 음으로 ② 2박보다 짧고 앞뒤보다 10반음 넘게 높은 멜로디 음은 같은 순간 피아노에 한 옥타브 아래 음이 있을 때만 내림(진짜 옥타브 도약 보호) ③ 피아노 화음 맨 윗소리가 멜로디와 동음·옥타브거나 더 높으면 지움(안쪽 화음·베이스는 남김). 결과 an["cleanup"]. 실측 '가을의 전설': 피아노 1223→1031음, 쪼개진 음 98→41, 멜로디 겹침 249→114, 멜로디 바뀐 음 10개(95→83·96→84 등)
-  - `trainset.py` 학습용 자료 모으기 (3-13, 계획 `docs/TRAINING.md`): 학습 동의 회원(`profiles.train_consent` → 수정 요청 `train_ok`, status `train_ok`)이 마디를 짚어 고치면 `process_arrange` 가 고치기 전·후 parts.json 과 원음(sound.m4a) 구간을 `/data/train/<job_id>/<n>.json`+`.flac`(16kHz 모노, ±1초)로 남김. 조옮김·파트 삭제·빠르기·코드 이름은 뺌. 곡·소리 삭제·동의 철회 때 `forget`. 정답 MIDI `to_midi`, 모인 양 `stats()`. 실패해도 수정은 끝냄
+  - `trainset.py` 학습용 자료 모으기 (3-13, 계획 `docs/TRAINING.md`): 학습 동의 회원(`profiles.train_consent` → 수정 요청 `train_ok`, status `train_ok`)이 마디를 짚어 고치면 `process_arrange` 가 고치기 전·후 parts.json 과 원음(sound.m4a) 구간을 `/data/train/<job_id>/<n>.json`+`.flac`(16kHz 모노, ±1초)로 남김. 조옮김·파트 삭제·빠르기·코드 이름은 뺌. 곡·소리 삭제·동의 철회 때 `forget`. 정답 MIDI `to_midi`, 모인 양 `stats()`. 실패해도 수정은 끝냄. 화면: 사이드바 `AccountBox` 의 "채보 품질 개선 참여" 스위치(기본 꺼짐, `auth.setTrainConsent` → DB `set_train_consent`, `me()` 가 `train_consent` 돌려줌) → `Chat.tsx` 가 `editJob(..., trainOk)` 로 실음. 끄면 내 악보함 곡마다 `DELETE /jobs/{id}/train`(`api.forgetTraining`)으로 모은 자료를 바로 지움
   - `multi.py` 합주곡 채보 (3-8): 보컬 없이 현·관악기(Demucs other)가 35% 이상이면(`wanted`) 원음 전체를 YourMT3+(`modal_app.transcribe_multi`, 별도 이미지·판 고정, 실패하면 Basic Pitch)로 채보 → `melody`(맨 위 선율) + `piano`(나머지, 총보 이름 "합주"). analysis.json `sources` 는 `lead`·`piano`, `lead` 는 멜로디 악기 무리
   - 반주 음원(MR) 멜로디 (`multi.lead_in_other`): 노래 없이 other 가 음 있는 스템 중 가장 크면(비율 10%·활동 25% 이상) 베이스·드럼은 스템 그대로 두고 멜로디만 YourMT3+ 음표에서 기타·베이스·드럼을 뺀 맨 위 선율(`lead_line`, 안 되면 other 스템 Basic Pitch). analysis `lead`="melody", 총보 이름 "멜로디", 템포 판단에서 제외. 코드 크로마는 베이스를 빼고 만든다(베이스는 근음 힌트만). 실측 '그 겨울의 찻집' MR vs 영상 악보: 코드 41%→81%, 멜로디 0→54%
   - 피아노 독주 (`multi.solo_piano`: 들린 악기가 피아노뿐, 노래 없음): 피아노 스템 Basic Pitch 대신 원음 전체 YourMT3+ → `piano_events`(큰보표). 실측 '썸머' 피아노 영상 악보와 페이지별 음 비교 F1 76%→85%. 템포: 80 이하로 잡히고 16분 자리 30% 이상이면 두 배(`tempo_scale`)
@@ -70,7 +70,7 @@ YourMT3+ 를 원래 체크포인트에서 출발해 사용자가 고친 마디(`
   - 원래 모델은 `runs/<exp>/checkpoints/base.ckpt` 를 `exp@base.ckpt` 로 읽음. 못 찾으면 YourMT3+ 는 조용히 **처음부터** 학습 → 미리 확인하고, 로그에 "Starting from scratch" 가 있으면 결과를 버림. 옛 링크는 `_link` 가 바꿈
   - 체크포인트는 `map_location="cpu"` 로 읽음 (GPU 없는 곳·메모리)
 - GPU 없이 경로 시험: `python engine/finetune_smoke.py --ymt3 <스페이스 받은 폴더>` (Python 3.11, 8GB 면 `SORI_WORKERS=0`, ~1분 15초). 배음 있는 합성음 묶음으로 prepare→train 3걸음→evaluate→promote/rollback. 순수 사인파는 모델이 못 들어 점수 0 이 나온다. 2026-12-21 결과: 원래 88.7 → 3걸음 90.0 (경로 확인용일 뿐)
-- 아직: 동의 화면(`set_train_consent`, 수정 요청 `train_ok`)이 없어 묶음이 쌓이지 않는다. 공개 자료(Slakh·MAESTRO 등)를 섞는 설정은 아직 없음 — 우리 자료만으로 오래 학습하면 원래 실력을 잊을 수 있으니 걸음 수를 작게, 평가·bench 로 막는다
+- 동의 화면은 2026-12-21 추가(위 `trainset.py`). 배포 전에 약관·개인정보처리방침에 학습 항목을 넣을 것(`docs/TRAINING.md` 초안). 공개 자료(Slakh·MAESTRO 등)를 섞는 설정은 아직 없음 — 우리 자료만으로 오래 학습하면 원래 실력을 잊을 수 있으니 걸음 수를 작게, 평가·bench 로 막는다
 
 ## 엔진 파이프라인
 
