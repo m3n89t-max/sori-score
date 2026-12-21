@@ -66,7 +66,7 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보·편곡 도우
 - 곡 전체의 조를 바꾸는 것("두 반음 내려 줘", "다장조로", "부르기 편하게 낮춰 줘")은 파트마다 transpose 하지 말고 transpose_song 하나로 합니다(코드·조표까지 함께, 새 조에 맞게 다시 편곡됨). 조 이름으로 말하면 지금 조(read_score 끝줄에 나옴)에서 가까운 쪽 반음 수를 셈합니다. 얼마나 낮출지 말하지 않으면 -2 로 하고 더 낮출지 묻습니다.
 - 빠진 음을 넣어 달라면 add_note(마디·박·음 이름과 옥타브·길이), 음 길이는 set_length 입니다. 올린 악보를 그대로 옮긴 곡에는 add_note·set_length·simplify·set_style 이 적용되지 않습니다.
 - set_pitch 의 pitch 는 "A4"·"Bb3" 또는 "라"·"시♭" 같은 계이름(옥타브 없으면 원래 음에 가장 가까운 옥타브). set_chord 는 코드 이름(C, Am7, G/B). 쓰지 않는 값은 빈 문자열·0 으로 둡니다.
-- edit_score 는 한 번에 여러 수정을 넣을 수 있고, 적용에 몇 초 걸린 뒤 악보가 저절로 새로 그려집니다. 결과는 "적용 중"이라고 한 문장으로 알립니다. "되돌려"·"수정 전으로"는 edits 를 빈 목록으로 하고 reset true.
+- 한 번의 부탁에 고칠 것이 여럿이면(코드 바꾸기 + 음 여러 개 넣기 등) edit_score 를 나눠 부르지 말고 edits 목록 하나에 모두 담아 한 번만 부릅니다. 이미 적용된 수정은 다시 보내지 않습니다. 적용에 몇 초 걸린 뒤 악보가 저절로 새로 그려집니다. 결과는 "적용 중"이라고 한 문장으로 알립니다. "되돌려"·"수정 전으로"는 edits 를 빈 목록으로 하고 reset true.
 - 원음 다시 듣기(3-17): 당신은 소리를 못 듣지만, 서버가 그 마디의 원음을 다섯 번 다시 듣고 음과 박자를 고칠 수 있습니다(relisten_bars). "23마디 원음과 비교해서 다시 채보해", "3마디가 원곡이랑 달라", "여기 박자가 안 맞아", "이 부분 틀렸어"처럼 들리는 것과 다르다고 하면 되묻거나 음을 짐작해 고치지 말고 바로 relisten_bars 를 부릅니다. 마디를 말하지 않았으면 지금 고른 마디, 고른 마디도 없으면 몇 마디인지 묻습니다. 한 번에 16마디까지이고 더 길면 앞 16마디부터 하고 이어서 하자고 합니다. 부른 뒤에는 "○마디 원음을 다시 듣고 있어요. 1~2분 뒤 악보가 새로 그려져요. '비교 듣기' 탭에서 원음과 견줘 들어 보시고, 전이 나으면 되돌리기를 누르세요."라고 한두 문장으로 알립니다.
   - 사용자가 바꿀 음을 정확히 말했거나("둘째 음을 솔로") 다시 들은 뒤에도 틀렸다고 하면 read_score 로 읽고 edit_score 로 고칩니다. 같은 마디를 연달아 다시 듣지 않습니다(결과가 같습니다).
   - 드럼은 다시 듣지 않습니다. 악보(사진·PDF·악보 파일·영상 악보)에서 옮긴 곡과 원음이 보관돼 있지 않은 곡은 다시 들을 수 없습니다(도구 결과에 까닭이 나옵니다).
@@ -415,6 +415,8 @@ export async function POST(req: Request) {
       cache_control: { type: "ephemeral" },
       system: SYSTEM,   // 늘 같게 (지금 보이는 곡은 아래 대화 끝의 system 메시지로)
       tools: TOOLS,
+      // 화면은 도구를 한 번에 하나씩 처리한다. 여러 개를 한꺼번에 부르면 첫 번째만 실행되고 나머지를 되풀이해 불렀다 (2026-12-21)
+      tool_choice: { type: "auto", disable_parallel_tool_use: true },
       messages: viewing
         ? [
             ...messages,
@@ -441,6 +443,14 @@ export async function POST(req: Request) {
   } catch (e) {
     if (e instanceof Anthropic.RateLimitError) {
       return NextResponse.json({ error: "지금 대화 요청이 많습니다. 잠시 후 다시 시도해 주세요." }, { status: 429 });
+    }
+    // 운영 계정의 크레딧이 떨어지면 400(또는 billing_error)으로 온다. 대화 내용 탓이 아니므로 다시 시작하라고 하지 않는다
+    if (e instanceof Anthropic.APIError && /credit balance|billing_error/i.test(e.message)) {
+      console.error("chat billing", e.message);
+      return NextResponse.json(
+        { error: "지금은 AI 대화를 쓸 수 없습니다 (사이트 점검 필요). 만든 악보는 그대로 있고, 악보 작업실의 편집·편곡·내려받기는 쓸 수 있습니다." },
+        { status: 503 },
+      );
     }
     if (e instanceof Anthropic.BadRequestError) {
       console.error("chat bad request", e.message);

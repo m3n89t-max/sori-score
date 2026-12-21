@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import JobCard from "./JobCard";
-import { MAX_RELISTEN_BARS, arrangeJob, attachJob, createTicket, editJob, fetchParts, getJob, logArrangement, readMediaDuration, refundTicket, relistenJob, songEdits, uploadJob, uploadJobFromLink, type ScoreEdit } from "@/lib/api";
+import { MAX_RELISTEN_BARS, arrangeJob, attachJob, createTicket, editJob, fetchParts, getJob, logArrangement, readMediaDuration, refundTicket, relistenJob, songEdits, uploadJob, uploadJobFromLink, waitReady, whenReady, type ScoreEdit } from "@/lib/api";
 import { currentProfile, providersLabel, refreshProfile } from "@/lib/auth";
 import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, EditInput, ReadInput, RearrangeInput, RelistenInput, StartInput, Viewing } from "@/lib/chat";
 import { describeBars, type PartsJson } from "@/lib/score-text";
@@ -29,6 +29,7 @@ type Run =
   | { state: "uploading"; ratio: number; title: string }
   | { state: "started"; jobId: string }
   | { state: "edited"; summary: string[] }
+  | { state: "waiting" }
   | { state: "failed"; error: string };
 
 type ToolUse = Extract<AssistantBlock, { type: "tool_use" }>;
@@ -105,6 +106,8 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
   const [rec, setRec] = useState<{ seconds: number } | null>(null);
   const recRef = useRef<{ recorder: MediaRecorder; stream: MediaStream; chunks: Blob[]; timer: number; started: number; mime: string } | null>(null);
   const [thinking, setThinking] = useState(false);
+  // 도구(올리기·수정·다시 듣기)를 처리하는 중인 수. 그동안 새 말을 보내면 도구 결과가 대화에서 빠지므로 막는다
+  const [working, setWorking] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
@@ -132,11 +135,9 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
       setMessages(withReply);
       const action = body.content.find((b): b is ToolUse => b.type === "tool_use" && TOOL_NAMES.has(b.name));
       if (action) {
-        if (action.name === "rearrange") void runRearrange(action, withReply);
-        else if (action.name === "edit_score") void runEdit(action, withReply);
-        else if (action.name === "read_score") void runRead(action, withReply);
-        else if (action.name === "relisten_bars") void runRelisten(action, withReply);
-        else void runStart(action, withReply);
+        const run = { rearrange: runRearrange, edit_score: runEdit, read_score: runRead, relisten_bars: runRelisten }[action.name] ?? runStart;
+        setWorking((n) => n + 1);
+        void run(action, withReply).finally(() => setWorking((n) => n - 1));
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "AI 응답을 받지 못했습니다");
@@ -324,7 +325,9 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
         return out;
       });
       try {
-        const res = await editJob(job.apiUrl, job.jobId, job.accessKey, edits, !!input.reset, !!currentProfile()?.train_consent);
+        const { apiUrl, jobId, accessKey } = job;
+        setRuns((r) => ({ ...r, [tool.id]: { state: "waiting" } }));
+        const res = await whenReady(apiUrl, jobId, accessKey, () => editJob(apiUrl, jobId, accessKey, edits, !!input.reset, !!currentProfile()?.train_consent));
         history.touch(job.jobId);
         logArrangement({
           kind: "edit", job: job.jobId, request: recentUserWords(current), arrangement: job.arrangement, level: job.level,
@@ -360,7 +363,9 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
     let result: { content: string; is_error?: boolean };
     try {
       if (!job?.accessKey || !job.apiUrl) throw new Error("곡을 찾지 못했습니다. 왼쪽 기록에서 곡을 열어 주세요");
-      await relistenJob(job.apiUrl, job.jobId, job.accessKey, bar, end);
+      const { apiUrl, jobId, accessKey } = job;
+      setRuns((r) => ({ ...r, [tool.id]: { state: "waiting" } }));
+      await whenReady(apiUrl, jobId, accessKey, () => relistenJob(apiUrl, jobId, accessKey, bar, end));
       history.touch(job.jobId);
       logArrangement({
         kind: "edit", job: job.jobId, request: recentUserWords(current), arrangement: job.arrangement, level: job.level,
@@ -391,6 +396,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
       result = { content: "그 작업 번호의 곡을 이 브라우저 기록에서 찾지 못했습니다.", is_error: true };
     } else {
       try {
+        await waitReady(job.apiUrl, job.jobId, job.accessKey); // 고치는 중이면 고친 뒤의 악보를 읽는다
         const data = await fetchParts<PartsJson>(job.apiUrl, job.jobId, job.accessKey, Date.now());
         const bar = Math.max(1, input.bar || 1);
         const end = Math.min(Math.max(bar, input.bar_end || bar), bar + READ_MAX_BARS - 1);
@@ -408,7 +414,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
 
   /** 사용자 입력(글 또는 버튼 선택)을 보낸다. 대기 중인 도구 호출에는 결과를 붙여 대화 형식을 맞춘다. */
   function send(opts: { text?: string; choice?: { label: string; value: string }; linkAccepted?: boolean }) {
-    if (thinking || looking) return;
+    if (thinking || looking || working > 0) return;
     const typed = opts.text?.trim() ?? "";
     // 링크 채보 (2-4): 글에 변환할 수 있는 링크가 있으면 [링크] 로 표시해 AI 에게 알린다. 처음엔 안내 문구부터.
     const link = !file && typed ? findMediaLink(typed) : null;
@@ -736,7 +742,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
         <button
           type="button"
           onClick={() => send({ text })}
-          disabled={thinking || looking || (!text.trim() && !file && sheets.length === 0)}
+          disabled={thinking || looking || working > 0 || (!text.trim() && !file && sheets.length === 0)}
           aria-label="보내기"
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-white transition hover:bg-accent-ink disabled:cursor-not-allowed disabled:opacity-30"
         >
@@ -861,6 +867,13 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
                       return (
                         <p key={j} className="text-sm text-red-600">
                           {b.name === "relisten_bars" ? "원음을 다시 듣지 못했습니다" : b.name === "edit_score" ? "수정을 적용하지 못했습니다" : `${b.name === "rearrange" ? "편곡을" : "변환을"} 시작하지 못했습니다`}: {run.error}
+                        </p>
+                      );
+                    }
+                    if (run.state === "waiting") {
+                      return (
+                        <p key={j} className="text-sm text-muted" role="status">
+                          앞의 수정이 끝나면 이어서 적용합니다…
                         </p>
                       );
                     }

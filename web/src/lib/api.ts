@@ -306,6 +306,31 @@ export async function editJob(
 
 export const MAX_RELISTEN_BARS = 16; // engine/relisten.py MAX_BARS
 
+/** 앞서 보낸 수정·다시 듣기가 끝날 때까지 기다린다. 서버는 한 번에 하나만 받는다 (그 사이에 보내면 409). 첫 채보 중인 곡은 기다리지 않는다. */
+export async function waitReady(apiUrl: string, jobId: string, accessKey: string, limitMs = 180_000): Promise<void> {
+  const until = Date.now() + limitMs;
+  for (;;) {
+    const s = await getJob(apiUrl, jobId, accessKey);
+    if (s.status === "done") return;
+    if (s.status === "error") throw new ApiError("변환에 실패한 곡이라 고칠 수 없습니다", 409);
+    if (s.status !== "arranging" && !Object.keys(s.files ?? {}).length) throw new ApiError("아직 채보하는 중입니다. 악보가 나온 뒤에 고칠 수 있습니다", 409);
+    if (Date.now() > until) throw new ApiError("앞의 수정이 아직 끝나지 않았습니다. 잠시 뒤 다시 말해 주세요", 409);
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+}
+
+/** 곡이 준비되면 보내고, 그 사이 다른 수정이 끼어들었으면(409) 한 번 더 기다렸다 보낸다. */
+export async function whenReady<T>(apiUrl: string, jobId: string, accessKey: string, post: () => Promise<T>): Promise<T> {
+  await waitReady(apiUrl, jobId, accessKey);
+  try {
+    return await post();
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.status !== 409) throw e;
+    await waitReady(apiUrl, jobId, accessKey);
+    return post();
+  }
+}
+
 /** 고른 마디를 원음에서 다시 듣고 고치기 (3-17). 1~2분 뒤 version 이 오르거나, 고칠 것이 없으면 edit_error 에 까닭. */
 export async function relistenJob(apiUrl: string, jobId: string, accessKey: string, bar: number, barEnd: number, edits: ScoreEdit[] = []): Promise<void> {
   const res = await fetch(`${apiUrl}/jobs/${jobId}/relisten`, {

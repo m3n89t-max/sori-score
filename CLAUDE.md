@@ -65,6 +65,8 @@
   - `requirements.txt` 엔진 의존성 (Python 3.11, Linux)
 - `web/` — Next.js 화면 (Vercel 프로젝트 `sori-score`, 팀 saerons-projects-5494f259). 메인(`app/page.tsx`)은 왼쪽 대화(`Chat.tsx`) + 오른쪽 악보 패널(1024px 미만은 "대화 | 악보" 탭). 대화 도구는 `api/chat/route.ts`(ask_choices·start_transcription·rearrange·read_score·edit_score), 수정은 `POST /jobs/{id}/edit`(Modal)로 제자리 재생성 → `status.version` 이 오르면 `ResultPanel` 이 악보를 다시 받음. 배포 주소 https://soriscore.com (Vercel에서 구입, www→대표 주소 308), 예비 주소 https://sori-score-sooty.vercel.app
   - 악보 보기 오선보 / TAB / 오선+TAB (`lib/tab.ts`, ResultPanel "보기"): 기타·베이스·우쿨렐레 파트에 화면에서 줄·프렛을 매김(서버 MusicXML 엔 운지 없음, 예전 곡도 됨). 오선+TAB 의 복사 보표 이름은 "TAB" 이고 재생에서 뺀다(`playback.ts parseMidi`)
+  - 대화의 수정은 한 번에 하나씩 (2026-12-21): 서버는 앞 수정이 끝나기 전의 `/edit`·`/relisten` 을 409 로 거절하므로 `Chat.tsx` 는 `api.ts whenReady`(끝날 때까지 기다렸다 보냄)로 보내고, AI 는 도구를 한 번에 하나만 부른다(`disable_parallel_tool_use` — 화면이 첫 도구만 실행해 나머지를 되풀이해 불렀음). 도구 처리 중에는 새 말을 막는다(`working`). 시험 `sample/studio/chat_queue.mjs`(AI 대신 대본, web/ 에서)
+  - Anthropic 크레딧이 떨어지면 대화 전체가 멈춘다: API 400 "credit balance is too low" → 503 "지금은 AI 대화를 쓸 수 없습니다". 확인은 `npx vercel logs --environment production --since 2h --query "chat billing" --json`. 충전은 사용자만 할 수 있음(console.anthropic.com → Plans & Billing). 애매한 코드 검토(review.py)도 같은 이유로 멈출 수 있음(채보는 됨)
   - 대화 기록에서 도구 호출 결과가 빠지면 API 가 400 → `route.ts repairToolPairs` 가 채움 ("대화를 이어가지 못했습니다" 원인, 2026-12-16)
   - `src/app/api/tickets`(회원이면 곡 1개 차감 후 plan=member, 비회원 plan=preview)·`api/account`(되돌리기)·`api/jobs/[id]/unlock` 서버 토큰은 여기서만 사용. `scripts/e2e.mjs` 배포 사이트 끝-끝 시험
   - 회원: `src/lib/auth.ts`(브라우저, 구글·카카오) · `server-auth.ts`(사용자 토큰으로 DB 함수 호출, 비밀 키 안 씀) · `app/admin` 관리 화면
