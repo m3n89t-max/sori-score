@@ -9,6 +9,8 @@
 `enrich`: 그 악기 소리는 울리는데(analysis activity) 한 성부만 코드 하나 내내 비어 있으면, 그 코드의 음으로 받친다
 (공통음 유지 > 가까운 코드 음, 위 성부와 같은 음·병행 5·8도 피함, 맨 아래 성부는 근음). 음이 풍성해지되 들린 음은
 그대로다.
+노래·밴드 곡(`heard_parts`, 2026-12-21 사용자 요청 "화성에 맞게 채워야"): 노래가 쉬는 전주·간주·후주는 1번 기타가 들린
+기타 맨 윗소리를 맡고(`solo`), 맨 아래는 들린 베이스, 그래도 비는 곳은 그 자리 코드로 반주·근음을 쓴다(`fill_gaps`).
 """
 from __future__ import annotations
 
@@ -252,22 +254,125 @@ def _active_fn(an: dict, part: str = "guitar"):
     return active
 
 
-def heard_parts(an: dict, n: int, level: str, segs, lo: int, hi: int, measure=None, off: int = 0) -> tuple[list[list[Event]], dict]:
-    """같은 기타 n 대: [맨 위(멜로디), ..., 맨 아래]. 노래가 있으면 맨 위는 노래 멜로디, 나머지는 들린 기타.
-    음은 악기 음역(lo~hi)으로 옥타브만 옮기고, 한 번에 잡기 어려운 화음은 가운데 음부터 뺀다."""
+def _sounding_fn(an: dict):
+    """곡에서 어느 악기든 울리는가 (다들 쉬는 곳은 채우지 않는다). 세기 기록이 없는 옛 곡은 늘 참."""
+    fns = [_active_fn(an, k) for k in (an.get("activity") or {})]
+    return (lambda s, e: any(f(s, e) for f in fns)) if fns else (lambda s, e: True)
+
+
+SOLO_REST = 6 * 960       # 노래가 이만큼(1.5마디) 넘게 쉬는 곳은 1번이 들린 기타·피아노의 맨 윗소리를 맡는다
+FILL_GAP = 1440           # 반주·베이스가 이만큼(1.5박) 넘게 비면 그 자리 코드로 채운다
+
+
+def solo(an: dict, level: str, line: list[Event]) -> list[Event]:
+    """노래가 쉬는 전주·간주·후주에서 1번이 칠 가락 (들린 기타, 없으면 피아노의 맨 윗소리). 노래 없는 곡은 []."""
+    import rhythm as R
+    if not line or not R.parts_present(an)["vocals"] or an.get("origin") == "sheet":
+        return []
+    top = R.melody_line({**an, "melody": [], "sources": [s for s in an.get("sources") or ("guitar", "piano")
+                                                        if s not in ("vocals", "lead")]}, level)
+    if not top:
+        return []
+    start, end = min(top[0][0], line[0][0]), max(t + l for t, l, _ in top)
+    out = []
+    for a, b in _free(line, start, end):
+        if b - a >= SOLO_REST:
+            out += [(t, min(l, b - t), ps[-1:]) for t, l, ps in top if a <= t < b]
+    return out
+
+
+def fill_gaps(ev: list[Event], written: list[Event], sounding, end: int) -> tuple[list[Event], int]:
+    """ev 가 FILL_GAP 넘게 비고 곡은 울리는 자리에 written(코드로 쓴 반주·근음)을 넣는다. 들린 음은 그대로."""
+    add = []
+    for a, b in _free(ev, 0, end):
+        if b - a < FILL_GAP:
+            continue
+        for t, l, ps in written:
+            cut = min(l, b - t)
+            if a <= t < b and cut >= 240 and sounding(t, t + cut):
+                add.append((t, cut, list(ps)))
+    return sorted(list(ev) + add, key=lambda e: e[0]), len(add)
+
+
+def _above(ev: list[Event], bass: list[Event]) -> list[Event]:
+    """화음에서 그때 울리는 베이스보다 낮거나 같은 음을 뺀다 (베이스가 맡은 음; 홑음은 그대로)."""
+    bass = sorted(bass)
+    out, i = [], 0
+    for t, l, ps in sorted(ev, key=lambda e: e[0]):
+        while i < len(bass) and bass[i][0] + bass[i][1] <= t:
+            i += 1
+        low = bass[i][2][0] if i < len(bass) and bass[i][0] <= t else -1
+        out.append((t, l, [p for p in ps if p > low] or ps[-1:]))
+    return out
+
+
+def _root_notes(segs, bpb: int, lo: int = 40, hi: int = 55) -> list[Event]:
+    import rhythm as R
+    from ensemble import fold
+    return [(t, l, [fold(ps[0], lo, hi)]) for t, l, ps in R.root_bass(segs, bpb)]
+
+
+def _band(an: dict, n: int, level: str, segs, gtr: list[Event], line: list[Event]) -> tuple[list[list[Event]], dict]:
+    """노래가 있는 곡의 기타 n 대: 노래(쉬는 곳은 기타 가락) · 들린 기타 · 맨 아래 들린 베이스 + 코드로 채우기."""
+    import accomp as AC
+    import balance
+    import rhythm as R
+    from ensemble import fold
+    lead = solo(an, level, line)
+    top = sorted(list(line) + lead, key=lambda e: e[0])
+    rest = without(gtr, lead)
+    sounding, bpb = _sounding_fn(an), int(an["grid"]["num_beats"])
+    end = max(t + l for t, l, _ in top + gtr)
+    info = {"solo": len(lead)}
+    low: list[list[Event]] = []
+    if n >= 3 and R.parts_present(an)["bass"]:
+        played = _active_fn(an, "bass")          # 베이스가 안 울리는 전주·후주에 새어 든 기타 소리는 뺀다
+        has = bool((an.get("activity") or {}).get("bass"))
+        low = [[(t, l, [fold(ps[0], 40, 64)]) for t, l, ps in R.bass_line(an, level, segs)
+                if not has or played(t, t + min(l, 960))]]
+        info["bass"] = "heard"
+    mid = split(rest, n - 1 - len(low))
+    vs = [top] + mid + low
+    if n >= 3:                                   # 맨 아래: 빈 곳은 코드의 근음
+        vs[-1], info["bass_fill"] = fill_gaps(vs[-1], _root_notes(segs, bpb), sounding, end)
+    k = n - 2 if n >= 3 else 1                   # 반주를 맡은 성부 (3중주 2번, 4중주 3번, 2중주 2번)
+    written = AC.write(segs, an, "guitar", level, lo=45 if n >= 3 else 40)
+    vs[k], info["chord_fill"] = fill_gaps(vs[k], balance.keep_under(written, top, 40), sounding, end)
+    if low:
+        vs[k] = _above(vs[k], vs[-1])
+    info["added"] = 0
+    if n >= 4:                                   # 가운데 화음 성부는 긴 코드 음으로 받친다
+        vs, info["added"] = enrich(vs, segs, sounding)
+        import chords as ch
+        under = []                               # 사이에 낄 자리가 없어 못 받친 곳은 멜로디 아래 3~9반음의 코드 음
+        for t, l, ps in top:
+            seg = ch.at(segs, t)
+            tones = [ps[0] - d for d in range(3, 10) if seg and seg.root >= 0 and (ps[0] - d) % 12 in seg.pcs]
+            if tones:
+                under.append((t, l, [tones[0]]))
+        vs[1], more = fill_gaps(vs[1], under, sounding, end)
+        info["added"] += more
+    return vs, info
+
+
+def heard_parts(an: dict, n: int, level: str, segs, lo: int, hi: int, measure=None, off: int = 0,
+                line: list[Event] | None = None) -> tuple[list[list[Event]], dict]:
+    """같은 기타 n 대: [맨 위(멜로디), ..., 맨 아래]. 노래가 있으면 맨 위는 노래 멜로디(line: 편곡기가 옥타브를 맞춘 것),
+    나머지는 들린 기타·베이스. 음은 악기 음역(lo~hi)으로 옥타브만 옮기고, 잡기 어려운 화음은 가운데 음부터 뺀다."""
     import ensemble
     import rhythm as R
     gtr = R.guitar_events(an, level, segs)
-    line = R.melody_line(an, level)
-    if R.parts_present(an)["vocals"]:
-        vs = [list(line)] + split(gtr, n - 1)
+    line = R.melody_line(an, level) if line is None else line
+    info: dict = {}
+    if R.parts_present(an)["vocals"] and n >= 2 and line and gtr:
+        vs, info = _band(an, n, level, segs, gtr, line)
     else:
         vs = as_heard(gtr, line, n)
-    bar_end = None
-    if measure is not None:
-        def bar_end(t):
-            return R.bar_start(measure, R.bar_number(measure, t + off) + 1) - off
-    vs, added = enrich(vs, segs, _active_fn(an), bar_ticks=bar_end)
+        bar_end = None
+        if measure is not None:
+            def bar_end(t):
+                return R.bar_start(measure, R.bar_number(measure, t + off) + 1) - off
+        vs, info["added"] = enrich(vs, segs, _active_fn(an), bar_ticks=bar_end)
     out = []
     for i, v in enumerate(vs):
         ev = []
@@ -277,4 +382,4 @@ def heard_parts(an: dict, n: int, level: str, segs, lo: int, hi: int, measure=No
             if q:
                 ev.append((t, l, q))
         out.append(ev)
-    return out, {"voices": [sum(len(e[2]) for e in v) for v in out], "added": added}
+    return out, {"voices": [sum(len(e[2]) for e in v) for v in out], **info}

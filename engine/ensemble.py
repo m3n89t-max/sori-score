@@ -134,12 +134,13 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     import voices as VC
     heard = None
     if VC.wanted(an, level, [instrument]):      # 원곡 충실: 들린 음을 그대로 성부로 나눈다 (화음 선율을 짓지 않음)
-        vs, heard = VC.heard_parts(an, parts, level, segs, lo, hi, measure, off)
-        if R.parts_present(an)["vocals"]:
-            vs[0] = line                          # 노래 멜로디는 위에서 옥타브·코드 맞춘 것
+        vs, heard = VC.heard_parts(an, parts, level, segs, lo, hi, measure, off,      # 노래 멜로디는 위에서 옥타브·코드 맞춘 것
+                                   line if R.parts_present(an)["vocals"] else None)
         line = vs[0]
         harmony, accomp, bass = (vs[1], vs[2], vs[3]) if parts == 4 else ([], vs[1], vs[2] if parts == 3 else [])
     else:
+        # 노래가 쉬는 전주·간주·후주: 1번이 기타 가락을 맡는다 (안 그러면 후주 내내 비어 곡이 잘린 것처럼 보인다)
+        line = sorted(line + [(t, l, [fold(ps[0], 52, hi)]) for t, l, ps in VC.solo(an, level, line)], key=lambda e: e[0])
         accomp, bass, harmony = arrange(gtr, line, parts, level, scale)
 
     line, accomp, bass, harmony = ([(t + off, l, p) for t, l, p in ev if t + off >= 0]

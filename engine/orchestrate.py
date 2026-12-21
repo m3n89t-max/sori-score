@@ -318,14 +318,24 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     if VC.wanted(an, level, [p["instrument"] for p in parts]):
         # 같은 기타 여러 대 + 원곡 충실: 들린 음을 높이 순서로 나눈다 (멜로디 > 화음 선율 > 반주 > 베이스 순서로 자리)
         order = sorted(range(len(parts)), key=lambda i: (ROLES.index(parts[i]["role"]), i))
-        vs, heard = VC.heard_parts(an, len(parts), level, segs, 40, 83, measure, off)
+        sung = R.parts_present(an)["vocals"] and parts[order[0]]["role"] == "melody"
+        vs, heard = VC.heard_parts(an, len(parts), level, segs, 40, 83, measure, off,
+                                   melody_part(melody, CATALOG[parts[order[0]]["instrument"]], level) if sung else None)
         evs: list = [None] * len(parts)
         for rank, i in enumerate(order):
             evs[i] = vs[rank]
-        if R.parts_present(an)["vocals"] and parts[order[0]]["role"] == "melody":
-            evs[order[0]] = melody_part(melody, CATALOG[parts[order[0]]["instrument"]], level)
         content = [(p, ev) for p, ev in zip(parts, evs)]
     style_at = AC.style_lookup(edits, ("accomp",), measure, off)     # 반주법 수정(set_style)
+    if heard:                                    # 반주법을 정했으면 그 반주(곡 전체 또는 정한 마디)는 코드로 쓴다
+        top = next((ev for p, ev in content if p["role"] == "melody"), melody)
+        for i, (p, ev) in enumerate(content):
+            st = p.get("style", "auto")
+            if p["role"] != "accomp" or (st == "auto" and not style_at):
+                continue
+            new = accomp_part(an, segs, top, CATALOG[p["instrument"]], level, bpb, has_bass, style=st, style_at=style_at)
+            if st == "auto":
+                new = sorted([e for e in ev if not style_at(e[0])] + [e for e in new if style_at(e[0])], key=lambda e: e[0])
+            content[i] = (p, new)
     hands = None
     if not heard and all(p["instrument"] == "piano" for p in parts) \
             and sorted(p["role"] for p in parts) in (["accomp", "melody"], ["accomp", "bass", "melody"]):
@@ -353,6 +363,9 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
         inst = CATALOG[p["instrument"]]
         if p["role"] == "melody":
             ev = melody_part(melody, inst, level)
+            if inst.family == "guitar":          # 노래가 쉬는 전주·간주·후주는 기타 가락으로 (voices.solo)
+                lead = [(t, l, [fold(ps[0], 52, inst.hi)]) for t, l, ps in VC.solo(an, level, melody)]
+                ev = sorted(ev + lead, key=lambda e: e[0])
             mel_ref = ev
         elif p["role"] == "harmony":
             ev = None  # 3-7: built under the melody's final octave, below
