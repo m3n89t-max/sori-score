@@ -22,7 +22,7 @@ from compound import HOP, MIN_BEATS, SR, _flux, _load
 
 TIGHT = 400
 SLIP = 0.15            # 이웃 박들의 간격에서 이만큼(비율) 벗어나면 '튄 곳'
-EVEN = 0.85            # 박 간격의 이 비율 이상이 가운데값의 8% 안이어야 (빠르기가 흔들리는 연주는 건드리지 않음)
+EVEN = 0.85            # 박 간격의 이 비율 이상이 가운데값의 8% 안이어야 (못 미치면 FAR 배 더 맞을 때만 — 빠르기가 흔들리는 연주)
 WINDOW = 32            # 새 박이 이만큼(박)의 구간마다 옛 박보다 소리 시작에 덜 맞으면(WORSE 배 아래) 버린다
 WORSE = 0.85
 SPAN = 0.04            # 한 빠르기를 찾는 범위 (추적한 빠르기의 위아래 비율)
@@ -54,13 +54,16 @@ def slips(beats) -> np.ndarray:
     return np.flatnonzero(np.abs(d / near - 1) > SLIP)
 
 
+def uneven(beats) -> bool:
+    d = np.diff(np.asarray(beats, float))
+    return bool(np.mean(np.abs(d / np.median(d) - 1) < 0.08) < EVEN)
+
+
 def retrack(env: np.ndarray, beats: np.ndarray) -> np.ndarray | None:
     """고른 간격으로 새로 따라간 박. 옛 박보다 못하면 None."""
     import librosa
     d = np.diff(beats)
     period = float(np.median(d))
-    if np.mean(np.abs(d / period - 1) < 0.08) < EVEN:
-        return None
     _, new = librosa.beat.beat_track(onset_envelope=env, sr=SR, hop_length=HOP, bpm=60.0 / period, tightness=TIGHT,
                                      trim=False, units="time")
     new = np.asarray(new, float)
@@ -71,7 +74,40 @@ def retrack(env: np.ndarray, beats: np.ndarray) -> np.ndarray | None:
         x, y = beats[(beats >= a) & (beats < b)], new[(new >= a) & (new < b)]
         if not len(y) or _at(env, y).mean() < WORSE * _at(env, x).mean():
             return None
+    if uneven(beats) and _at(env, new).mean() < FAR * _at(env, beats).mean():
+        return None      # 박 간격이 들쭉날쭉한 곡은 새 박이 소리 시작에 훨씬 잘 맞을 때만 ('꿈꾸던 어른' 6.95 → 11.4)
     return new
+
+
+def keep_ends(new: np.ndarray, old: np.ndarray, drums: np.ndarray) -> np.ndarray:
+    """드럼이 없는 앞뒤는 추적한 박 그대로: 새 박은 드럼·베이스를 따라가므로 기타뿐인 전주에서 어긋나고 후주 앞에서 끊긴다
+    ('꿈꾸던 어른' 전주의 음 자리 오차 9 → 30ms, 끝 20초 빠짐). 두 박이 가장 잘 겹치는 자리에서 잇는다."""
+    period = float(np.median(np.diff(new)))
+    n = int(period * SR)
+    loud = np.sqrt(np.array([np.mean(drums[i: i + n] ** 2) for i in range(0, max(1, len(drums) - n), n)]))
+    on = np.flatnonzero(loud > 0.2 * np.percentile(loud, 95))
+    if not len(on):
+        return new
+    first, last = on[0] * period, (on[-1] + 1) * period
+
+    def joint(t: float) -> tuple[int, int] | None:
+        """t 가까이(8박)에서 가장 가까운 (옛 박, 새 박). 0.1박 안에 없으면 None."""
+        i = np.flatnonzero(np.abs(new - t) <= 8 * period)
+        if not len(i):
+            return None
+        gap = np.abs(old[:, None] - new[i][None])
+        a, b = np.unravel_index(int(gap.argmin()), gap.shape)
+        return (int(a), int(i[b])) if gap[a, b] < 0.1 * period else None
+
+    out, tail = new, joint(min(last, new[-1]))
+    if tail and not len(slips(old[tail[0]:])):
+        out = np.concatenate([new[: tail[1]], old[tail[0]:]])
+    elif old[-1] - new[-1] > period:             # 이을 자리가 없으면 같은 간격으로 곡 끝까지
+        out = np.concatenate([new, np.arange(new[-1] + period, old[-1] + period / 2, period)])
+    head = joint(first)
+    if head and first > 8 * period and not len(slips(old[: head[0] + 1])):
+        out = np.concatenate([old[: head[0]], out[head[1]:]])
+    return out
 
 
 def metronome(env: np.ndarray, beats: np.ndarray) -> np.ndarray | None:
@@ -164,6 +200,17 @@ def _false_meters(heard: dict, grid) -> list:
     return keep
 
 
+def backbeat(heard: dict, grid) -> list[list[float]] | None:
+    """마디마다 [2·4박 스네어(1.5~8kHz), 1·3박 스네어, 1·3박 킥(30~120Hz), 2·4박 킥] 세기 (틱 0 의 마디부터).
+    rhythm.has_backbeat 가 '지금 박이 곡의 박인가'를 곡 전체·구간마다 본다."""
+    if "drums" not in heard or grid.num_beats != 4 or getattr(grid, "compound", False) or len(grid.beats) < MIN_BEATS:
+        return None
+    drums, b = heard["drums"], np.asarray(grid.beats, float)[int(grid.origin):]
+    k, h = (_at(_flux(drums, *r), b) for r in ((30, 120), (1500, 8000)))
+    return [[round(float(v), 2) for v in (h[i + 1] + h[i + 3], h[i] + h[i + 2], k[i] + k[i + 2], k[i + 1] + k[i + 3])]
+            for i in range(0, len(b) - 3, 4)]
+
+
 def fix(grid, heard: dict, stems: str | Path):
     """박이 미끄러진 곡이면 새 grid, 아니면 받은 그대로 (잘못 잡힌 3/4 구간만 뺄 수 있음)."""
     from score import Grid
@@ -175,6 +222,8 @@ def fix(grid, heard: dict, stems: str | Path):
         new = metronome(env, old)
         if new is None:
             new = retrack(env, old)
+            if new is not None and uneven(old):
+                new = keep_ends(new, old, heard["drums"])
         if new is not None:
             grid = Grid(new, first_beat(_changes(Path(stems), new), new, grid, 4), 4, 0, [])
     if grid.meters:

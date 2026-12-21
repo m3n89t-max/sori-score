@@ -25,6 +25,19 @@ Event = tuple[int, int, list[int]]
 
 
 # ---------- 템포 절반·두 배 --------------------------------------------------------------------------------
+BACKBEAT_KEEP = 1.2    # 스네어가 2·4박에서, 킥이 1·3박에서 이만큼 배 세면 지금 박이 곡의 박이다 → 두 배로 나누지 않는다
+
+
+def has_backbeat(g: dict, a: int = 0, b: int | None = None) -> bool:
+    """마디 [a, b) 에서 드럼이 지금 박으로 쿵-짝을 치는가 (grid "backbeat" = steady.backbeat).
+    스네어·킥 배수: '그 겨울의 찻집' 1.22·2.88, '꿈꾸던 어른' 1.70·1.27, 두 배가 맞는 'Canon Rock' 0.92·1.00."""
+    bars = np.asarray(g.get("backbeat") or [], float)[a:b]
+    if not len(bars):
+        return False
+    snare, snare_off, kick, kick_off = bars.sum(axis=0)
+    return bool(snare >= BACKBEAT_KEEP * snare_off and kick >= BACKBEAT_KEEP * kick_off and kick > 0)
+
+
 def tempo_scale(an: dict) -> float:
     """2.0 = 두 배로(느리게 잡혀 16분음표투성이), 0.5 = 절반으로, 1.0 = 그대로."""
     tempo = an["grid"]["tempo"]
@@ -38,11 +51,13 @@ def tempo_scale(an: dict) -> float:
         onsets += [t for t, _, _ in an.get("piano", [])]
     if len(onsets) < 40:
         return 1.0
+    backbeat = has_backbeat(an["grid"])
     off16 = sum(1 for t in onsets if t % 480) / len(onsets)      # 16분 위치(1·3)에서 시작하는 비율
     off8 = sum(1 for t in onsets if t % 960) / len(onsets)       # 박 밖에서 시작하는 비율
-    if tempo <= 95 and off16 >= 0.35:
+    # 쿵-짝이 지금 박이면 16분음표가 많아도 느린 곡 그대로 ('꿈꾸던 어른' 72)
+    if not backbeat and tempo <= 95 and off16 >= 0.35:
         return 2.0
-    if tempo <= 80 and off16 >= 0.30:            # 아주 느리게 잡힌 곡은 조금 덜 16분이어도 절반 템포
+    if not backbeat and tempo <= 80 and off16 >= 0.30:    # 아주 느리게 잡힌 곡은 조금 덜 16분이어도 절반 템포
         return 2.0                               # ('썸머' 피아노: 77로 잡힘·16분 자리 31%, 영상 악보는 4마디에 16박 → 실제 약 155)
     if tempo >= 160 and off16 < 0.04 and off8 < 0.12:
         return 0.5
@@ -76,6 +91,7 @@ def fix_tempo(an: dict) -> float:
         segs.append([_snap(int(c[0] * s)), max(GRID, _snap(int(c[1] * s)))] + list(c[2:]))
     an["chords"] = segs
     g = an["grid"]
+    g.pop("backbeat", None)      # 마디 번호가 바뀐다
     beats = list(g["beats"])
     if s == 2.0:
         mids = [(a + b) / 2 for a, b in zip(beats, beats[1:])]
@@ -148,7 +164,7 @@ def fast_sections(an: dict) -> list[tuple[int, int]]:
             a += 1
         while b > a and (n[b - 1] == 0 or off[b - 1] / n[b - 1] < SEC_REST):
             b -= 1
-        if b - a >= SEC_BARS and bpm(a, b) <= SEC_MAX_BPM:
+        if b - a >= SEC_BARS and bpm(a, b) <= SEC_MAX_BPM and not has_backbeat(g, a, b):
             out.append((a, b))
         a = max(b, a + 1)
     rest = np.ones(nb, bool)

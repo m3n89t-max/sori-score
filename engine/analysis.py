@@ -96,6 +96,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         heard = compound._sources(stems)
         grid = compound.fix(grid, stems, heard)
         grid = steady.fix(grid, heard, stems)      # 추적이 중간에 한 박 놓쳐 마디선이 밀린 곡
+        grid.backbeat = steady.backbeat(heard, grid)
     except Exception as e:  # noqa: BLE001 — 실패하면 추적한 박 그대로
         import sys
         print(f"[analysis] beat grid check skipped: {e!r}", file=sys.stderr)
@@ -177,7 +178,8 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         "grid": {"beats": [float(b) for b in grid.beats], "origin": int(grid.origin), "num_beats": int(grid.num_beats),
                  "tab_shift": int(grid.tab_shift), "tempo": int(grid.tempo),
                  "meters": [list(map(int, m)) for m in getattr(grid, "meters", [])],
-                 **({"compound": True} if grid.compound else {})},
+                 **({"compound": True} if grid.compound else {}),
+                 **({"backbeat": grid.backbeat} if getattr(grid, "backbeat", None) else {})},
         "melody": melody,
         "vocal_stats": {"noise_removed": quiet + dropped, "octave_slips_fixed": moved},
         "guitar": guitar,
