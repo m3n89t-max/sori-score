@@ -523,6 +523,20 @@ def _multi_model(wav) -> list:
     return transcribe_multi.remote(flac.read_bytes())
 
 
+def _multi_many(files) -> list:
+    """여러 소리를 한꺼번에(컨테이너마다 하나씩) 듣는다 — 재검증용 (verify.py). 실패한 것은 None."""
+    out = []
+    for got in transcribe_multi.map([Path(f).read_bytes() for f in files], return_exceptions=True):
+        if isinstance(got, BaseException):
+            print(f"[transcribe_multi] one listen failed: {got!r}", flush=True)
+            got = None
+        out.append(got)
+    return out
+
+
+_multi_model.many = _multi_many
+
+
 # ---------- 변환 작업 (GPU) -------------------------------------------------------------------------------------
 # ANTHROPIC_API_KEY: 애매한 코드 AI 검토 (review.py). Modal secret sori-score-claude 를 만든 뒤 SORI_CLAUDE=1 로 배포하면 켜진다
 _claude = [modal.Secret.from_name("sori-score-claude")] if os.environ.get("SORI_CLAUDE") == "1" else []

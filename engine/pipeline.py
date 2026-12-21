@@ -387,6 +387,8 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
         srcs = ["piano"] if piano_heard else detect_sources(levels) if auto else asked
 
     import multi
+    import verify
+    checked: list[tuple[list, dict | None]] = []      # 재검증한 파트마다 (음, 기록) (verify.py)
     notes, multi_by, words, lead_by = None, None, None, None
     heard_parts: dict = {}
     if heard_all:
@@ -403,7 +405,8 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
         try:
             if multi_model is None:
                 raise RuntimeError("no multi-instrument model here")
-            notes, multi_by = multi_model(wav), "yourmt3"
+            (notes, rep), multi_by = verify.multi(wav, multi_model), "yourmt3"
+            checked.append((notes, rep))
         except Exception as e:  # noqa: BLE001 — 모델 서버가 안 되면 대신할 것이 있다
             print(f"[pipeline] multi-instrument model skipped: {e!r}", file=sys.stderr)
         if not notes:
@@ -427,7 +430,8 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
             try:
                 if multi_model is None:
                     raise RuntimeError("no multi-instrument model here")
-                notes, multi_by = multi_model(wav), "yourmt3-piano"
+                (notes, rep), multi_by = verify.multi(wav, multi_model), "yourmt3-piano"
+                checked.append((notes, rep))
             except Exception as e:  # noqa: BLE001 — 안 되면 피아노 스템 Basic Pitch
                 print(f"[pipeline] multi-instrument model skipped (piano): {e!r}", file=sys.stderr)
         if "lead" in srcs and not notes:
@@ -460,6 +464,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     if multi_by in ("yourmt3", "basic_pitch", "yourmt3-lead"):   # 합주·멜로디 악기 곡의 군더더기 음 정리 (cleanup.py)
         import cleanup
         cleanup.clean_analysis(an)
+    verify.record(an, checked)                   # 재검증: 더한 음·뺀 음, 다섯 번이 갈린 마디
     if chord_sheet:                              # 코드 악보를 같이 올렸으면 그 코드로 (소리와 순서 맞춤)
         A.apply_sheet(an, chord_sheet)
     elif os.environ.get("ANTHROPIC_API_KEY"):    # 소리로 애매한 코드만 Claude 가 화성 흐름으로 고른다 (review.py)
@@ -504,7 +509,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     return {"files": {k: str(v) for k, v in files.items()},
             "summary": {**summary, "fingering": an["fingering"].get(level, {}), "arrangement": arrangement,
                         "chord_sheet": an.get("chord_sheet"), "sources": srcs, "detected": auto and levels is not None,
-                        "filled": {k: v.get("notes", 0) for k, v in (an.get("filled") or {}).items()}, "ai_review": an.get("ai_review"), "stem_levels": levels, "multi": multi_by, "lead": an.get("lead"),
+                        "filled": {k: v.get("notes", 0) for k, v in (an.get("filled") or {}).items()}, "ai_review": an.get("ai_review"), "verify": an.get("verify"), "stem_levels": levels, "multi": multi_by, "lead": an.get("lead"),
                         "engines": engines_used(srcs, multi_by, "ours-guitar" if gtr_notes else None, lead_by, heard_parts), "lyrics": len(an.get("lyrics") or []), "lyrics_sheet": an.get("lyrics_sheet"),
                         "tempo_fix": an.get("tempo_fix", 1.0),
                         "instrument": instrument, "level": level},
@@ -641,7 +646,8 @@ def rearrange(analysis_json: str | Path, workdir: str | Path, arrangement: str =
         files["parts"] = Path(summary["parts_json"])
     return {"files": {k: str(v) for k, v in files.items()},
             "summary": {**summary, "arrangement": arrangement, "instrument": instrument, "level": level,
-                        "chord_sheet": an.get("chord_sheet"), "lyrics_sheet": an.get("lyrics_sheet")},
+                        "chord_sheet": an.get("chord_sheet"), "lyrics_sheet": an.get("lyrics_sheet"),
+                        **({"verify": an["verify"]} if an.get("verify") else {})},
             "timings": {"arranging": round(t1 - t0, 1), "rendering": round(time.time() - t1, 1)}}
 
 

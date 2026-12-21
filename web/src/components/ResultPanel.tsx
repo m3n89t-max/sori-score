@@ -189,6 +189,11 @@ export function ResultNotes({ status }: { status: JobStatus }) {
   const ENGINE_KO: Record<string, string> = { "ours-guitar": "기타 전용 모델", guitab: "Guitab", yourmt3: "다악기 모델", "ours-lead": "멜로디 전용 모델", basic_pitch: "Basic Pitch", drums: "타격 분석" };
   const engines = Object.entries((s.engines ?? {}) as Record<string, string>).filter(([p, e]) => PART_KO[p] && ENGINE_KO[e]);
   const engineNote = engines.length ? `원음을 듣고 고른 엔진: ${engines.map(([p, e]) => `${PART_KO[p]} → ${ENGINE_KO[e]}`).join(" · ")}` : null;
+  // 재검증(engine/verify.py): 원음을 다섯 번 다시 듣고 채보와 대조한 결과
+  const checked = (s.verify ?? null) as { passes?: number; added?: number; removed?: number; bars?: number[] } | null;
+  const verifyNote = checked?.passes
+    ? `원음을 ${checked.passes}번 다시 듣고 대조했습니다: 빠진 음 ${checked.added ?? 0}개를 더하고 잘못 들은 음 ${checked.removed ?? 0}개를 뺐습니다.${checked.bars?.length ? ` 들을 때마다 달라 확인해 볼 마디: ${checked.bars.join(", ")}` : ""}`
+    : null;
   const meterChanges = Array.isArray(s.meter_changes) ? s.meter_changes.length : 0;
   const meterNote = meterChanges ? `곡 중간에 박자표가 바뀌는 곳 ${meterChanges}군데를 찾아 표시했습니다.` : null;
   return (
@@ -201,6 +206,7 @@ export function ResultNotes({ status }: { status: JobStatus }) {
       )}
       {engineNote && <p className="text-xs text-muted">{engineNote}</p>}
       {Number(s.taps) > 0 && <p className="text-xs text-muted">× 표는 줄을 막거나 몸통을 쳐서 내는 기타의 &ldquo;탁&rdquo; 소리입니다 ({Number(s.taps)}번).</p>}
+      {verifyNote && <p className="text-xs text-muted">{verifyNote}</p>}
       {videoNote && <p className="text-xs text-muted">{videoNote}</p>}
       {mergeNote && <p className="text-xs text-muted">{mergeNote}</p>}
       {meterNote && <p className="text-xs text-muted">{meterNote}</p>}

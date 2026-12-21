@@ -226,7 +226,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
     }));
   }, [data, map, infos]);
   const orig = map?.synced ? sound : null;
-  const summary = (done?.summary ?? {}) as { written?: boolean; key?: string; tempo?: number; check_bars?: number[]; sheet?: { check_bars?: number[] } };
+  const summary = (done?.summary ?? {}) as { written?: boolean; key?: string; tempo?: number; check_bars?: number[]; sheet?: { check_bars?: number[] }; verify?: { bars?: number[] } | null };
   const asWritten = !!summary.written;
   const serverEdits = done?.edits ?? [];
   const busy = working || !!sending || !base || base.version !== version;
@@ -629,7 +629,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
     );
   }
 
-  const checks = (summary.check_bars ?? summary.sheet?.check_bars ?? []).slice(0, 12);
+  const checks = (summary.check_bars ?? summary.sheet?.check_bars ?? summary.verify?.bars ?? []).slice(0, 12);
   const bars = selection ? `${selection.bar}${selection.barEnd > selection.bar ? `~${selection.barEnd}` : ""}마디` : null;
   const withScore = tab === "score" || tab === "compare";
   const listening = working && status?.status === "transcribing";
