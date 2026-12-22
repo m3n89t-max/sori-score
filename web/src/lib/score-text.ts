@@ -13,6 +13,7 @@ export type PartsJson = {
   chords: [number, number, string][];
   key: string;
   transpose?: number; // 곡 전체를 옮긴 반음 수 (원음보다 높으면 +)
+  sounding?: Record<string, number>; // 적힌 높이보다 소리가 다른 역할 (남자 노래 높은음자리표 아래 8: melody -12)
 };
 
 export const ROLE_KO: Record<string, string> = {

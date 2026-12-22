@@ -396,6 +396,17 @@ def add_tempo(part, marks, compound: bool = False) -> None:
             home.insert(q - home.offset, _mark(b, compound))
 
 
+def sound_octave_lower(part) -> None:
+    """높은음자리표 보표를 '아래 8'(Treble8vb)로 바꾸고 음을 한 옥타브 내린다 — 악보에 보이는 자리는 그대로, 소리·MusicXML 높이는
+    실음. 남자 노래를 한 옥타브 올려 높은음자리표에 적던 것('꿈꾸던 어른' 파바로티: 보컬 평균 D5, 송스크립션 합창 C#4 —
+    음이름은 49% 맞고 높이는 0%)을 테너 악보 적는 법으로."""
+    from music21 import clef as m21clef
+    for c in list(part.recurse().getElementsByClass(m21clef.TrebleClef)):
+        c.activeSite.replace(c, m21clef.Treble8vbClef())
+    for n in part.recurse().notes:
+        n.transpose(-12, inPlace=True)
+
+
 def two_voice_part(name, inst, upper, lower, clef_obj, ts, end_tick, ks=None, part_cls=stream.PartStaff):
     """한 보표에 두 성부: upper(멜로디, 꼬리 위)와 lower(반주, 꼬리 아래). 반주가 없는 마디는 한 성부로.
     반주 성부의 쉼표는 숨긴다(손으로 쓴 피아노 악보처럼 멜로디 쉼표만 보이게)."""
@@ -710,6 +721,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         if lead and v_inst.transposition is not None:        # 실음으로 적는다
             v_inst.transposition = None
         parts.append(build_part(v_name, v_inst, voc, clef.TrebleClef(), ts, end, ks=ks, lyrics=lyr))
+        if k == 12:                 # 남자 노래: 보이는 자리는 그대로, 높이음자리표 아래 8 (한 옥타브 낮게 소리남) — 실음으로 적는다
+            sound_octave_lower(parts[-1])
     groups = []
     if pno:   # 큰보표: 가운데 도(60)부터 오른손
         # 오른손: 멜로디(꼬리 위)와 반주(꼬리 아래)를 나눠 적는다 (rhythm.piano_melody — 편곡의 멜로디와 같은 규칙)
@@ -788,7 +801,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         fretted.write_gp5([("Guitar", "guitar", fretted.with_taps(fretted.fret_events(gtr, level, fretted.guitar_strings()), xs), False)],
                           segs, ckey, bpm, bpb, TPB, end, title, tab_path)
     parts_path = out.with_name(out.name + "_parts.json")
-    E.write_parts(parts_path, roles, segs, ckey, measure, bpm)
+    E.write_parts(parts_path, roles, segs, ckey, measure, bpm, {"melody": -12} if k == 12 and voc else None)
     return {"key": str(ckey), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
             "parts": [p for p, ev in (("vocals", voc), ("piano", pno), ("guitar", gtr), ("bass", bas), ("drums", drm)) if ev],
             "lyrics": len(lyr), "taps": len(xs),

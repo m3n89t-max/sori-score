@@ -222,7 +222,8 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
       program: i.program,
       notes: (data.parts[i.role] ?? []).flatMap(([t, l, ps]) => {
         const time = map.toSec(t);
-        return ps.map((p) => ({ midi: isDrums(i.role) ? p : p - back, time, duration: map.toSec(t + l) - time }));
+        const sound = data.sounding?.[i.role] ?? 0; // 남자 노래는 한 옥타브 낮게 소리 남
+        return ps.map((p) => ({ midi: isDrums(i.role) ? p : p - back + sound, time, duration: map.toSec(t + l) - time }));
       }),
     }));
   }, [data, map, infos]);

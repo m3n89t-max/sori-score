@@ -524,8 +524,9 @@ def describe(edits: list[dict]) -> list[str]:
 
 
 # ---------- 파트별 음표 목록 (대화에서 악보를 읽을 때) ------------------------------------------------------------------
-def write_parts(path, parts: dict[str, list], segs, key, measure: int, tempo_bpm: int) -> None:
-    """<out>_parts.json: 역할별 이벤트(악보 좌표)와 코드. 화면이 이걸 읽어 "12마디에 뭐가 있나"를 글로 만든다."""
+def write_parts(path, parts: dict[str, list], segs, key, measure: int, tempo_bpm: int, sounding: dict | None = None) -> None:
+    """<out>_parts.json: 역할별 이벤트(악보 좌표)와 코드. 화면이 이걸 읽어 "12마디에 뭐가 있나"를 글로 만든다.
+    sounding: 적힌 높이와 소리 높이가 다른 역할({"melody": -12} = 높은음자리표 아래 8, 남자 노래) — 화면이 소리 낼 때 더한다."""
     import chords as ch
     data = {
         "tpb": TPB, "measure": int(measure), "tempo": tempo_bpm,
@@ -533,6 +534,8 @@ def write_parts(path, parts: dict[str, list], segs, key, measure: int, tempo_bpm
         "chords": [[s.tick, s.length, ch.spell_name(s.label(key.flats), key.flats)] for s in segs if s.root >= 0 and s.tick >= 0],
         "key": str(key) if not isinstance(key, str) else key,
     }
+    if sounding:
+        data["sounding"] = sounding
     if getattr(measure, "compound", False):
         data["meter"] = measure.name     # 6/8 (마디 틱만 보면 3/4 로 읽힌다)
     runs = getattr(measure, "runs", None)
