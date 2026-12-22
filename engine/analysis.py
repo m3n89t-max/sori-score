@@ -207,6 +207,12 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
     except Exception as e:  # noqa: BLE001 — 덤: 실패해도 악보는 만든다
         import sys
         print(f"[analysis] taps skipped: {e!r}", file=sys.stderr)
+    try:                      # 기타 이음줄: 해머링·풀링·슬라이드 (legato.py)
+        import legato
+        an["legato"] = legato.find(an, stems)
+    except Exception as e:  # noqa: BLE001 — 덤: 실패해도 악보는 만든다
+        import sys
+        print(f"[analysis] legato skipped: {e!r}", file=sys.stderr)
     return an
 
 

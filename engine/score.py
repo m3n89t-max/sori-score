@@ -496,7 +496,7 @@ DENSE_NOTES = 8       # 가장 바쁜 파트가 마디마다 평균 이만큼 �
 PRINT_BARS = 4
 
 
-def tab_part(gtr, level: str, ts, end_tick: int, xs: dict[int, int] | None = None):
+def tab_part(gtr, level: str, ts, end_tick: int, xs: dict[int, int] | None = None, slurs: list | None = None):
     """기타 음(실음)과 같은 박자의 TAB 보표. 돌려주는 값: (파트, {틱: {음높이: (줄, 프렛)}}).
     xs: 막고 치는 소리(taps.py) — 그 줄에 x 음머리, pipeline.render_pdf 가 TAB 의 X 로 바꾼다."""
     import fretted
@@ -511,6 +511,9 @@ def tab_part(gtr, level: str, ts, end_tick: int, xs: dict[int, int] | None = Non
     inst = instrument.AcousticGuitar()
     part = build_part(TAB_ID, inst, evs, clef.TabClef(), ts, end_tick)
     TP.mark(part, tap_at)
+    if slurs:
+        import legato as LG
+        LG.mark(part, slurs)
     part.insert(0, layout.StaffLayout(staffLines=6))
     return part, frets
 
@@ -711,6 +714,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     parts = []
     import taps as TP                                       # 3-19: 기타의 "탁" 소리 → x 표
     gtr_x, xs = TP.place(gtr, TP.ticks(an, off, level)) if gtr and not rewritten else (gtr, {})
+    import legato as LG                                     # 해머링·풀링(이음줄)·슬라이드(선)
+    slurs = LG.ticks(an, off, level) if gtr and not rewritten else []
     if voc:
         lead = {f: (ko, make) for (f, ko, _), make in zip(multi.FAMILIES, (
             instrument.Piano, instrument.AcousticGuitar, instrument.Violin, instrument.Trumpet, instrument.Clarinet,
@@ -754,6 +759,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
             else:
                 parts.append(build_part("기타", instrument.AcousticGuitar(), gtr_x, clef.Treble8vbClef(), ts, end, ks=ks))
             TP.mark(parts[-1], xs)
+            LG.mark(parts[-1], slurs)
     if bas:
         parts.append(build_part("베이스", instrument.ElectricBass(), bas, clef.Bass8vbClef(), ts, end, ks=ks))
     if drm:
@@ -792,7 +798,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     try:                     # 인쇄용(PDF): 기타 아래 TAB 보표, 음 많은 곡은 한 줄 4마디 — 안 되면 화면용으로 PDF
         guitar_staff = gtr and not ((an.get("sheet") or {}).get("video") and voc)
         print_version(score, out.with_name(out.name + "_print.musicxml"),
-                      tab_part(gtr, level, ts, end, xs) if guitar_staff else None)
+                      tab_part(gtr, level, ts, end, xs, slurs) if guitar_staff else None)
     except Exception as e:  # noqa: BLE001
         print(f"[score] print version skipped: {e!r}", flush=True)
     tab_path = None

@@ -426,6 +426,8 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     if tapped is not None:
         ev_x, xs = TP.place(plain, TP.ticks(an, off, level))
         content[tapped] = (content[tapped][0], ev_x)
+    import legato as LG                                 # 해머링·풀링·슬라이드: 들린 기타를 그대로 쓴 보표에만
+    slurs = LG.ticks(an, off, level) if tapped is not None else []
     # 3) music21 parts; piano roles share one grand staff
     ts = measure.time_signatures()
     counts: dict[str, int] = {}
@@ -447,6 +449,8 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
                                   ks=[(t, k.m21()) for t, k in keys], part_cls=stream.Part)
             if xs:
                 TP.mark(part, xs)
+            if not R.parts_present(an)["vocals"]:
+                LG.mark(part, slurs)
             m21parts.append(part)
             break
         if name_inst == "piano":
@@ -503,6 +507,8 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
         m21parts.append(build_part(label, inst.make(), ev, clef_cls(), ts, end))
         if xs and ev is content[tapped][1]:
             TP.mark(m21parts[-1], xs)
+        if slurs and ev is content[tapped][1]:
+            LG.mark(m21parts[-1], slurs)
 
     add_tempo(m21parts[0], R.tempo_marks(an, bpm, off), bool(an["grid"].get("compound")))     # 곡 중간 빠르기 바뀜 (rhythm.fix_sections)
     if piano_roles:                              # 줄마다 긴 이름이 자리를 차지하지 않게: 둘째 줄부터는 Pno.
