@@ -53,9 +53,11 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
 
 /** 파트 탭 + 보기(오선보·TAB) + 악보. 작업실에서는 고른 마디 표시·마디 누르기가 더해진다. */
 export function ScoreBlock({
-  apiUrl, jobId, accessKey, version, reloadKey, playable = true, viewer, tuning = "standard",
+  apiUrl, jobId, accessKey, version, reloadKey, playable = true, viewer, tuning = "standard", onPart,
 }: {
   tuning?: Tuning; // 기타 조율 (TAB 보기의 줄·프렛)
+  /** 파트 탭을 고르면 ("all" = 전체) 악보와 함께 알린다 — 작업실이 그 파트만 소리 낸다 */
+  onPart?: (id: string, xml: string | null) => void;
   apiUrl: string;
   jobId: string;
   accessKey: string;
@@ -94,6 +96,9 @@ export function ScoreBlock({
   // 보이는 파트 중 줄 악기가 있을 때만 TAB 전환을 보여 준다
   const canTab = parts.some((p) => (chosen === "all" || p.id === chosen) && fretted(p.name));
   const mode: TabMode = canTab ? view : "staff";
+  useEffect(() => {
+    onPart?.(chosen, xml);
+  }, [onPart, chosen, xml]);
   const shown = useMemo(
     () => (xml ? prepareForVerovio(applyTabMode(chosen !== "all" ? extractPart(xml, chosen) : xml, mode, tuning)) : null),
     [xml, chosen, mode, tuning],

@@ -45,3 +45,84 @@ export function extractPart(xml: string, partId: string): string {
   });
   return new XMLSerializer().serializeToString(doc);
 }
+
+const STEP: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+
+/** 한 파트의 음 [틱, 음이름(0~11, 타악기 -1)] — 악보 탭에서 고른 보표를 역할(parts.json)에 맞출 때 */
+function partOnsets(doc: Document, id: string, tpb: number): [number, number][] {
+  const part = Array.from(doc.querySelectorAll("score-partwise > part")).find((p) => p.getAttribute("id") === id);
+  if (!part) return [];
+  const out: [number, number][] = [];
+  let div = 1;
+  let start = 0; // 마디 시작 (틱)
+  for (const m of Array.from(part.children).filter((e) => e.tagName === "measure")) {
+    let pos = 0;
+    let last = 0;
+    let longest = 0;
+    for (const e of Array.from(m.children)) {
+      if (e.tagName === "attributes") {
+        const d = Number(e.querySelector("divisions")?.textContent);
+        if (d > 0) div = d;
+      } else if (e.tagName === "backup" || e.tagName === "forward") {
+        const d = Number(e.querySelector("duration")?.textContent) || 0;
+        pos += e.tagName === "backup" ? -d : d;
+      } else if (e.tagName === "note") {
+        if (e.querySelector("grace")) continue;
+        const d = Number(e.querySelector(":scope > duration")?.textContent) || 0;
+        const at = e.querySelector(":scope > chord") ? last : pos;
+        if (!e.querySelector(":scope > chord")) {
+          last = pos;
+          pos += d;
+        }
+        longest = Math.max(longest, pos);
+        if (e.querySelector(":scope > rest")) continue;
+        const p = e.querySelector(":scope > pitch");
+        const pc = p ? ((STEP[p.querySelector("step")?.textContent ?? "C"] ?? 0) + Number(p.querySelector("alter")?.textContent ?? 0) + 120) % 12 : -1;
+        out.push([start + Math.round((at / div) * tpb), pc]);
+      }
+    }
+    start += Math.round((longest / div) * tpb);
+  }
+  return out;
+}
+
+/**
+ * 악보(MusicXML) 파트 id → 그 보표에 적힌 역할들. 이름은 편성마다 달라("멜로디 (현악기)", "기타 한 대" …)
+ * 음이 시작하는 자리와 음이름이 가장 많이 겹치는 보표에 역할을 붙인다 (한 보표에 두 성부면 역할이 둘).
+ */
+export function rolesByPart(xml: string, parts: Record<string, [number, number, number[]][]>, tpb: number): Record<string, string[]> {
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  const ids = listParts(xml).map((p) => p.id);
+  const onsets = ids.map((id) => partOnsets(doc, id, tpb));
+  const xmlFirst = Math.min(...onsets.flatMap((o) => o.map(([t]) => t)));
+  const roleFirst = Math.min(...Object.values(parts).flatMap((ev) => ev.map(([t]) => t)));
+  const shift = Number.isFinite(xmlFirst) && Number.isFinite(roleFirst) ? xmlFirst - roleFirst : 0;
+  const near = tpb / 8; // 32분음표 안
+  const sets = onsets.map((o) => {
+    const at = new Map<number, Set<number>>();
+    for (const [t, pc] of o) {
+      const k = Math.round(t / near);
+      if (!at.has(k)) at.set(k, new Set());
+      at.get(k)!.add(pc);
+    }
+    return at;
+  });
+  const out: Record<string, string[]> = Object.fromEntries(ids.map((id) => [id, []]));
+  for (const [role, ev] of Object.entries(parts)) {
+    let best = -1;
+    let score = 0;
+    sets.forEach((at, i) => {
+      let s = 0;
+      for (const [t, , ps] of ev) {
+        const k = Math.round((t + shift) / near);
+        const here = [at.get(k - 1), at.get(k), at.get(k + 1)].filter((x): x is Set<number> => !!x);
+        if (!here.length) continue;
+        s += ps.some((p) => here.some((h) => h.has(((p % 12) + 12) % 12) || h.has(-1))) ? 1 : 0.5;
+      }
+      s /= Math.max(1, ev.length);
+      if (s > score) [best, score] = [i, s];
+    });
+    if (best >= 0 && score >= 0.3) out[ids[best]].push(role);
+  }
+  return out;
+}

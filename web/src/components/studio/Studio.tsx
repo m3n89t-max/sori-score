@@ -9,6 +9,7 @@ import { currentProfile } from "@/lib/auth";
 import { MAX_RELISTEN_BARS, editJob, fetchParts, fetchSound, fetchTimeline, logArrangement, relistenJob, type JobStatus, type ScoreEdit } from "@/lib/api";
 import { ComparePlayer, decodeMono, peaksOf, type CompareMode, type CompareTrack, type Where } from "@/lib/compare-player";
 import { history, useHistory, type HistoryItem } from "@/lib/history";
+import { rolesByPart } from "@/lib/musicxml";
 import type { PartsJson } from "@/lib/score-text";
 import { ARRANGEMENTS, LEVELS } from "@/lib/site";
 import {
@@ -131,6 +132,8 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   const [loop, setLoop] = useState(false);
   const [balance, setBalance] = useState(0.5);
   const [muted, setMuted] = useState<Set<string>>(new Set());
+  const [scorePart, setScorePart] = useState<{ id: string; xml: string | null }>({ id: "all", xml: null }); // 악보의 파트 탭
+  const onScorePart = useCallback((id: string, xml: string | null) => setScorePart({ id, xml }), []);
   const [play, setPlay] = useState<"idle" | "loading" | "playing">("idle");
   const [cursor, setCursor] = useState(0);
   const [now, setNow] = useState<{ bar: number; source: Where["source"] } | null>(null);
@@ -241,9 +244,16 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   useEffect(() => {
     getPlayer().setOriginal(orig?.buffer ?? null);
   }, [orig]);
+  // 악보에서 한 파트만 고르면 그 보표에 적힌 역할만 소리 낸다 (멜로디만 보면 멜로디만 들림)
+  const offScore = useMemo(() => {
+    if (scorePart.id === "all" || !scorePart.xml || !base) return NONE;
+    const mine = new Set(rolesByPart(scorePart.xml, base.data.parts, base.data.tpb)[scorePart.id] ?? []);
+    return mine.size ? new Set(infos.map((i) => i.role).filter((r) => !mine.has(r))) : NONE;
+  }, [scorePart, base, infos]);
   useEffect(() => {
-    getPlayer().setMuted(tab === "compare" ? muted : NONE); // 파트 끄기는 비교 듣기에서만
-  }, [muted, tab]);
+    const off = tab === "compare" ? new Set([...muted, ...offScore]) : tab === "score" ? offScore : NONE; // 파트 끄기는 비교 듣기에서만
+    getPlayer().setMuted(off);
+  }, [muted, tab, offScore]);
   useEffect(() => {
     const onHide = () => {
       if (!document.hidden || !player.current?.playing) return;
@@ -912,6 +922,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
               version={version}
               viewer={{ selection, playingBar: now?.bar ?? null, onPick: pickOnScore }}
               tuning={tuningOf(serverEdits)}
+              onPart={onScorePart}
             />
           </div>
         </div>
