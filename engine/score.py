@@ -740,12 +740,12 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         hands = R.written_hands(an, pno, off)
         if hands:                                # 원본 악보의 보표 그대로, 멜로디는 오른손 보표에서만
             mel = {(t, ps[0]) for t, _, ps in R.piano_melody(hands[0], TPB)}
-        rh, lh = hands or R.split_hands(pno, TPB, mel)
+        ensemble = R.is_ensemble(an)
+        rh, lh = hands or (R.ensemble_hands(pno) if ensemble else R.split_hands(pno, TPB, mel))
         rh_mel = [(t, l, [p for p in ps if (t, p) in mel]) for t, l, ps in rh]
         rh_acc = [(t, l, [p for p in ps if (t, p) not in mel]) for t, l, ps in rh]
         rh_mel, rh_acc = [e for e in rh_mel if e[2]], [e for e in rh_acc if e[2]]
-        ensemble = bool(an.get("lead")) and an.get("lead") != "melody"
-        if not hands and not ensemble:                       # 한 손에 안 닿는 음은 다른 손으로
+        if not hands:                                        # 한 손에 안 닿는 음은 다른 손으로
             rh_acc, lh = HD.fit_hands(rh_acc, [e for e in lh if e[2]], rh_mel)
         p_name = "합주" if ensemble else "피아노"
         ps_r = two_voice_part(p_name, instrument.Piano(), rh_mel, rh_acc, clef.TrebleClef(), ts, end, ks=ks)

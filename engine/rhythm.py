@@ -361,7 +361,7 @@ def _merge_same(ev: list[Event]) -> list[Event]:
 
 
 # ---------- 기타 스트럼 ------------------------------------------------------------------------------------
-def clean_strums(ev: list[Event], level: str, coarse_long: bool = True) -> list[Event]:
+def clean_strums(ev: list[Event], level: str, coarse_long: bool = True, end_unit: int | None = None) -> list[Event]:
     """기타(다성) 박자 정리: 같은 격자 칸의 스트럼은 하나로 합치고, 다음 스트럼까지 울린다(한 마디 이내).
     coarse_long=False: 길게 울린 음도 한 단계 굵은 격자로 옮기지 않는다 (피아노 — 페달로 길게 잡힌 16분음표가
     8분 자리로 옮겨져 옆 음과 화음으로 뭉쳤다, '비밀' 23~30마디)."""
@@ -378,7 +378,7 @@ def clean_strums(ev: list[Event], level: str, coarse_long: bool = True) -> list[
     ticks = sorted(by)
     for i, t in enumerate(ticks):
         length, ps = by[t]
-        end = _snap(t + length, unit)
+        end = _snap(t + length, max(unit, end_unit or 0))
         if i + 1 < len(ticks):
             nxt = ticks[i + 1]
             if nxt - end < TPB:
@@ -759,6 +759,40 @@ def split_hands(events: list[Event], tpb: int = 960, melody=None) -> tuple[list[
     return [e for e in rh if e[2]], [e for e in lh if e[2]]
 
 
+ENS_LOW = 60        # 합주를 두 손으로 줄일 때 왼손이 맡는 안쪽 음의 위 끝 (가운데 도 아래, 베이스에서 한 옥타브 안)
+
+
+def is_ensemble(an: dict) -> bool:
+    """합주곡(3-8): '피아노' 파트가 실제 피아노가 아니라 선율 밖의 악기들을 모은 것 (반주 음원 멜로디 lead=melody 는 아님)."""
+    return bool(an.get("lead")) and an.get("lead") != "melody"
+
+
+def ensemble_hands(events: list[Event]) -> tuple[list[Event], list[Event]]:
+    """합주(현·관악기 여럿)를 피아노 두 손으로 줄이기: 왼손은 화음의 맨 아래 음(베이스)과 그 위 한 옥타브 안의 가운데 도
+    아래 음만, 더 높은 안쪽 음은 가운데 도 아래라도 오른손. 가운데 도로만 나누면 현악기 안쪽 성부가 모두 왼손으로 가
+    오른손은 쉼표, 왼손은 두 옥타브 넘는 화음마다 굴려 치기 표시가 붙었다('가을의 전설': 굴려 치기 126→0,
+    오른손 음 213→315, 16분·겹점 쉼표 51→25). 경계를 G3 로 내리면 오른손에 덧줄 둘 넘는 음이 100개로 늘었다(56)."""
+    at: dict[int, set[int]] = {}             # 같은 순간 친 음 모두 (손마다 나뉜 이벤트로 받아도 같은 결과가 나오게)
+    for t, _, ps in events:
+        at.setdefault(t, set()).update(ps)
+    left_at = {}
+    for t, ps in at.items():
+        b = min(ps)
+        if len(ps) == 1 or b >= PIANO_SPLIT:
+            left_at[t] = {b} if b < PIANO_SPLIT else set()
+        else:
+            left_at[t] = {p for p in ps if p == b or (p < ENS_LOW and p - b <= 12)}
+    rh, lh = [], []
+    for t, l, ps in events:
+        left = sorted(p for p in ps if p in left_at[t])
+        right = sorted(p for p in ps if p not in left_at[t])
+        if left:
+            lh.append((t, l, left))
+        if right:
+            rh.append((t, l, right))
+    return rh, lh
+
+
 def written_hands(an: dict, events: list[Event], off: int = 0) -> tuple[list[Event], list[Event]] | None:
     """악보에서 옮긴 피아노(영상 악보 3-9): 원본이 적힌 보표 그대로 (오른손, 왼손). 손이 안 적힌 곡이면 None.
     박자 정리·수정으로 자리나 높이가 조금 바뀐 음은 가까운 원본 음의 보표를 따른다. off: events 가 밀린 tick."""
@@ -810,8 +844,11 @@ def piano_events(an: dict, level: str) -> list[Event]:
     if an.get("origin") != "sheet" and not an.get("sheet"):      # 악보에서 읽은 음은 그대로
         raw = drop_stray_harmonics(raw)
     out: list[Event] = []
-    for hand_ev in written_hands(an, raw) or split_hands(raw, int(an.get("tpb", 960))):
-        ev = clean_strums(hand_ev, level, coarse_long=False)
+    ens = is_ensemble(an)
+    hands = written_hands(an, raw) or (ensemble_hands(raw) if ens else split_hands(raw, int(an.get("tpb", 960))))
+    for hand_ev in hands:
+        # 합주는 길게 끄는 현·관악기라 음 끝을 8분 자리로 (16분·겹점 쉼표가 마디마다 생겼다)
+        ev = clean_strums(hand_ev, level, coarse_long=False, end_unit=TPB // 2 if ens else None)
         if level == "easy":
             ev = [(t, l, ps if len(ps) <= 4 else [ps[0], *ps[-3:]]) for t, l, ps in ev]
         out += ev
