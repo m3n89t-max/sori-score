@@ -11,6 +11,9 @@
   python engine/bench.py --full       전체 채점: 곡마다 지금 엔진 코드로 Modal 에서 처음부터 채보(GPU, 곡당 1~3분) → analysis 갱신
   python engine/bench.py --song winter    한 곡만
 
+다른 서비스 악보와 견주기(품질 목표, docs/QUALITY.md): meta.json "rivals": {"songscription": "songscription.mxl"} 이면
+우리 총보(원곡 충실)와 그 악보를 원음 박에 맞춰 같은 정답으로 채점해 비율을 낸다 (90% 미만 ✗).
+
 결과는 sample/bench/history.jsonl 에 쌓이고, 지난번·최고 기록과 비교해 떨어진 항목을 ▼ 로 표시한다(2점 넘게 떨어지면 끝에 경고).
 점수 기준:
   코드  반마디마다 근음+장단 일치(이름까지 = 7화음 등 이름도 일치). 처음 몇 반마디 어긋남(±8)은 가장 잘 맞는 자리로 맞춤
@@ -39,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 NOTE = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 PCS = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
 DROP_WARN = 2.0
+TARGET = 90.0     # 품질 목표: 정답에서 다른 서비스(송스크립션) 점수의 90% 이상 — 넘는 것이 목표
 PAGE_TOL = 0.75   # 초
 RHYTHM_TOL = 0.125   # 박 (32분음표)   # 점(%) — 이보다 많이 떨어지면 경고
 
@@ -350,12 +354,15 @@ def score_piano_solo(ref: dict, an: dict) -> float:
     return score_piano(ref, an, [(t - off, l, ps) for ev in data.values() for t, l, ps in ev], "x")["x"]
 
 
-def arranges(an: dict) -> str:
+def arranges(an: dict, keep: Path | None = None) -> str:
+    """총보 두 난이도를 만들어 본다. keep 이면 원곡 충실 총보 MusicXML 을 거기 남긴다 (다른 서비스 악보와 견줄 때)."""
     import pipeline
     tmp = Path(tempfile.mkdtemp())
     try:
         for level in ("faithful", "easy"):
             pipeline.arrange(json.loads(json.dumps(an)), tmp / f"s_{level}", "score", "guitar", level, "bench")
+        if keep:
+            shutil.copy(tmp / "s_faithful.musicxml", keep)
         return "ok"
     except Exception as e:   # noqa: BLE001 — 어떤 오류든 기록
         return f"실패: {type(e).__name__}: {e}"[:200]
@@ -379,6 +386,90 @@ def full_run(song: Path) -> None:
         raise RuntimeError(f"{song.name} 채보 실패:\n{(r.stdout + r.stderr)[-1500:]}")
     shutil.copy(found[0], song / "analysis.json")
     shutil.rmtree(out, ignore_errors=True)
+
+
+def score_all(meta: dict, an: dict) -> dict:
+    """정답(meta)에 견줘 채보 결과(an) 하나를 채점한다."""
+    res: dict = {}
+    if meta.get("chords"):
+        res.update(score_chords(meta["chords"], an))
+    if meta.get("timed"):
+        res.update(score_timed(meta["timed"], an))
+    if meta.get("tab"):
+        res.update(score_tab(meta["tab"], an))
+    if meta.get("melody"):
+        res.update(score_melody(meta["melody"], an))
+    if meta.get("piano"):
+        res.update(score_piano(meta["piano"], an))
+        res["피아노 편곡"] = score_piano_solo(meta["piano"], an)
+        if meta.get("melody_pages"):
+            res["멜로디"] = score_piano_melody(meta["piano"], meta["melody_pages"], an)
+    if meta.get("guitar"):          # 영상 TAB 에서 읽은 기타 음 (줄이 화면에 나온 시각마다): 원곡 충실 기타
+        res.update(score_piano(meta["guitar"], an, (an.get("guitar") or {}).get("faithful") or [], "기타"))
+    if "meters" in meta:
+        res["박자표"] = score_meters(meta["meters"], an)
+    return res
+
+
+def _audio_sound(song: Path, an: dict) -> dict:
+    """원음의 박마다 음 성분(크로마)을 '음표'처럼 만든 소리 쪽 — 다른 악보를 원음 시각에 맞출 때 쓴다.
+    우리 채보 음으로 맞추면 우리와 닮은 악보가 유리해지므로 원음 그대로 쓴다 (박 시각만 우리 것)."""
+    import librosa
+    from merge import TPB
+    audio = next(p for p in song.iterdir() if p.name.startswith("audio."))
+    from video_train import load_audio      # ffmpeg (mp4 영상도)
+    sr = 22050
+    y = load_audio(audio, sr)
+    hop = 512
+    C = librosa.feature.chroma_cqt(y=y, sr=sr, hop_length=hop)
+    g = an["grid"]
+    beats = np.asarray(g["beats"], float)
+    origin = int(g.get("origin", 0))
+    ev = []
+    for k in range(len(beats) - 1):
+        a, b = int(beats[k] * sr / hop), int(beats[k + 1] * sr / hop)
+        if b <= a:
+            continue
+        v = C[:, a:b].mean(axis=1)
+        if v.max() <= 0:
+            continue
+        ps = [i for i in range(12) if v[i] >= 0.6 * v.max()]
+        ev.append([(k - origin) * TPB, TPB, ps])
+    return {"grid": {**g, "tempo": g.get("tempo") or 60.0 / float(np.median(np.diff(beats)))}, "melody": ev}
+
+
+def sheet_rival(path: Path, song: Path, an: dict) -> dict:
+    """다른 서비스가 낸 악보(MusicXML·MIDI) → 우리 채보 결과와 같은 꼴. 악보 박을 원음 박에 하나씩 짝지어(merge.warp,
+    원음 크로마) 원음 초를 매긴다 — 악보 첫 박이 원음 몇 초인지, 빠르기가 흔들리는지 악보만으로는 모르기 때문."""
+    import merge
+    import sheet_import
+    from merge import TPB
+    riv = sheet_import.build(path)
+    riv.setdefault("guitar", {"faithful": [], "easy": []})
+    sound = _audio_sound(song, an)
+    best = None
+    for sc in (1.0, 2.0, 0.5):
+        al = merge.align(riv, sound, (sc,))
+        f, w = merge.warp(riv, sound, sc, al["offset"])
+        if f is not None and (best is None or w > best[0]):
+            best = (w, sc, f)
+    if best is None:
+        raise RuntimeError("원음과 박을 맞추지 못함")
+    end = max((t + l for t, l, _ in merge._pitched(riv)), default=0)
+    end = (end // TPB + 1) * TPB
+    tm = merge.time_map(best[2], sound, end)
+    if len(tm) < 4:
+        raise RuntimeError("원음과 박을 맞추지 못함")
+    ticks, secs = np.array([x[0] for x in tm], float), np.array([x[1] for x in tm], float)
+    n = end // TPB + 1
+    k = np.arange(n) * TPB
+    per = float(np.median(np.diff(secs) / np.diff(ticks) * TPB)) if len(tm) > 1 else 0.5
+    beat_s = np.interp(k, ticks, secs)
+    beat_s = np.where(k < ticks[0], secs[0] + (k - ticks[0]) / TPB * per, beat_s)
+    beat_s = np.where(k > ticks[-1], secs[-1] + (k - ticks[-1]) / TPB * per, beat_s)
+    riv["grid"] = {**riv["grid"], "beats": [float(x) for x in np.maximum.accumulate(beat_s)], "origin": 0}
+    riv["_match"] = round(float(best[0]), 3)
+    return riv
 
 
 # ---------- 기록·비교 ----------
@@ -409,6 +500,7 @@ def main() -> None:
     history = [json.loads(l) for l in hist_path.read_text(encoding="utf-8").splitlines() if l.strip()] if hist_path.exists() else []
     t0 = time.time()
     results: dict[str, dict] = {}
+    rivals: dict = {}
     for song in songs:
         meta = json.loads((song / "meta.json").read_text(encoding="utf-8"))
         if a.full:
@@ -416,27 +508,22 @@ def main() -> None:
         an = json.loads((song / "analysis.json").read_text(encoding="utf-8"))
         if (meta.get("chords") or meta.get("timed")) and (song / "stems").exists() and not a.full:
             an = rechord(an, song / "stems")
-        res: dict = {}
-        if meta.get("chords"):
-            res.update(score_chords(meta["chords"], an))
-        if meta.get("timed"):
-            res.update(score_timed(meta["timed"], an))
-        if meta.get("tab"):
-            res.update(score_tab(meta["tab"], an))
-        if meta.get("melody"):
-            res.update(score_melody(meta["melody"], an))
-        if meta.get("piano"):
-            res.update(score_piano(meta["piano"], an))
-            res["피아노 편곡"] = score_piano_solo(meta["piano"], an)
-            if meta.get("melody_pages"):
-                res["멜로디"] = score_piano_melody(meta["piano"], meta["melody_pages"], an)
-        if meta.get("guitar"):          # 영상 TAB 에서 읽은 기타 음 (줄이 화면에 나온 시각마다): 원곡 충실 기타
-            res.update(score_piano(meta["guitar"], an, (an.get("guitar") or {}).get("faithful") or [], "기타"))
-        if "meters" in meta:
-            res["박자표"] = score_meters(meta["meters"], an)
-        if not a.no_arrange:
-            res["_편곡"] = arranges(an)
+        res = score_all(meta, an)
+        ours_xml = song / "ours.musicxml" if meta.get("rivals") else None
+        if not a.no_arrange or ours_xml:
+            res["_편곡"] = arranges(an, ours_xml)
         results[song.name] = res
+        # 같은 곡 다른 서비스 악보(meta "rivals": {"songscription": "songscription.mxl"})를 같은 정답·같은 셈으로 (품질 목표).
+        # 견줄 때는 우리 것도 analysis 가 아니라 사용자가 받는 총보(원곡 충실)를 같은 길(악보 → 원음 박 맞춤)로 채점한다.
+        for who, f in (meta.get("rivals") or {}).items():
+            if not (song / f).exists():
+                continue
+            try:
+                if (song.name, "_ours") not in rivals and ours_xml and ours_xml.exists():
+                    rivals[song.name, "_ours"] = score_all(meta, sheet_rival(ours_xml, song, an))
+                rivals[song.name, who] = score_all(meta, sheet_rival(song / f, song, an))
+            except Exception as e:  # noqa: BLE001
+                print(f"  {who} 악보 채점 실패: {type(e).__name__}: {e}"[:200])
 
     # 표: 지난번·최고와 비교 (같은 방식 — 빠른/전체 — 끼리)
     mode = "full" if a.full else "quick"
@@ -467,9 +554,30 @@ def main() -> None:
         if a.v and res.get("_틀림"):
             print("  틀린 곳:", " ".join(res["_틀림"]))
 
+    short = []
+    if rivals:
+        print(f"\n품질 목표: 같은 정답에서 다른 서비스 점수의 {TARGET:.0f}% 이상 (CLAUDE.md)")
+        for (name, who), rr in rivals.items():
+            if who == "_ours":
+                continue
+            mine = rivals.get((name, "_ours")) or results.get(name, {})
+            line = []
+            for k, v in rr.items():
+                if k.startswith("_") or k not in mine or v <= 0:
+                    continue
+                pct = 100 * mine[k] / v
+                ok = pct >= TARGET
+                line.append(f"{k} {mine[k]:.1f}/{v:.1f} = {pct:.0f}%{'' if ok else ' ✗'}")
+                if not ok:
+                    short.append(f"{name} {k} ({who} 대비 {pct:.0f}%)")
+            print(f"  {name} 대 {who}: " + ("  ".join(line) or "견줄 항목 없음"))
+        if short:
+            print("  목표 미달: " + ", ".join(short))
     if not a.song:
         rec = {"time": time.strftime("%Y-%m-%d %H:%M"), "rev": git_rev(), "mode": mode,
-               "scores": {n: {k: round(v, 2) for k, v in r.items() if not k.startswith("_")} for n, r in results.items()}}
+               "scores": {n: {k: round(v, 2) for k, v in r.items() if not k.startswith("_")} for n, r in results.items()},
+               "rivals": {f"{n}@{w}": {k: round(v, 2) for k, v in r.items() if not k.startswith("_")} for (n, w), r in rivals.items()},
+               "short": short}
         with hist_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     if drops:
