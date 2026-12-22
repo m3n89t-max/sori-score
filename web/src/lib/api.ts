@@ -77,6 +77,7 @@ export type UploadOptions = {
   sources?: Source[]; // 비우면 엔진이 들리는 악기를 자동 감지, ["guitar"] = 기타 솔로
   pages?: File[]; // 악보 사진이 여러 장일 때 2장째부터 (3-4)
   videoScore?: boolean; // 동영상 화면에 보이는 악보를 그대로 옮김 (3-9)
+  clip?: [number, number] | null; // 오디오 자르기: 채보할 구간 [시작 초, 끝 초] (단계별 화면)
 };
 
 /** 곡에 들어 있는 파트. 기타는 항상 채보한다(박자 격자의 기준) */
@@ -222,6 +223,10 @@ export function uploadJob(
   if (opts.lyricsSheet) form.append("lyrics_sheet", opts.lyricsSheet);
   if (opts.sources?.length) form.append("sources", JSON.stringify(opts.sources));
   if (opts.videoScore) form.append("video_score", "true");
+  if (opts.clip) {
+    form.append("start", opts.clip[0].toFixed(2));
+    form.append("end", opts.clip[1].toFixed(2));
+  }
   for (const p of opts.pages ?? []) form.append("pages", p, p.name);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();

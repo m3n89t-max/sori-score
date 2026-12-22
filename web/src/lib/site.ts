@@ -85,7 +85,8 @@ export type Level = (typeof LEVELS)[number]["value"];
 /** 업로드 제한 (변환 서버와 같은 값) */
 export const UPLOAD_LIMITS = {
   maxBytes: 300 * 1024 * 1024,
-  maxSeconds: 10 * 60,
+  maxSeconds: 10 * 60, // 한 번에 채보하는 길이
+  maxFileSeconds: 30 * 60, // 단계별 화면에서 10분 이하 구간을 고르면 파일은 30분까지 (engine/modal_app.py MAX_FILE_SECONDS)
   // 휴대폰 녹음(.aac·.ogg·.opus·.3gp·.webm)과 무손실(.flac)도 받는다. ffmpeg 가 소리로 바꾼다.
   accept: [".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".mp4", ".mov", ".webm", ".3gp"],
   // <input accept> 용. 안드로이드·iOS 파일 선택창은 확장자만 주면 파일을 못 고르는 경우가 있어 MIME 도 함께 준다.

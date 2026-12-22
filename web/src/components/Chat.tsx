@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import JobCard from "./JobCard";
+import StartWizard, { type WizardStart } from "./StartWizard";
 import { MAX_RELISTEN_BARS, arrangeJob, attachJob, createTicket, editJob, fetchParts, getJob, logArrangement, readMediaDuration, refundTicket, relistenJob, songEdits, uploadJob, uploadJobFromLink, waitReady, whenReady, type ScoreEdit } from "@/lib/api";
 import { currentProfile, providersLabel, refreshProfile } from "@/lib/auth";
 import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, EditInput, ReadInput, RearrangeInput, RelistenInput, StartInput, Viewing } from "@/lib/chat";
@@ -108,6 +109,8 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
   const [thinking, setThinking] = useState(false);
   // 도구(올리기·수정·다시 듣기)를 처리하는 중인 수. 그동안 새 말을 보내면 도구 결과가 대화에서 빠지므로 막는다
   const [working, setWorking] = useState(0);
+  // 단계별로 악보 만들기 (2026-12-22): 파일을 올리거나 링크만 보내면 열린다. AI 없이 버튼으로 골라 바로 시작
+  const [wizard, setWizard] = useState<{ startAt: "source" | "trim" | "instrument"; link?: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
@@ -147,18 +150,20 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
   }
 
   /** AI 가 변환을 시작하라고 하면: 업로드 → 작업 카드 → 결과를 AI 에게 알려 마무리 한 마디를 받는다 */
-  async function runStart(tool: ToolUse, current: ApiMessage[]) {
+  async function runStart(tool: ToolUse, current: ApiMessage[], local?: { file: typeof file; clip: [number, number] | null }) {
     if (startedRef.current.has(tool.id)) return;
     startedRef.current.add(tool.id);
     const input = tool.input as StartInput;
+    const src = local ? local.file : file;   // 단계별 화면은 고른 파일(링크면 null)을 넘긴다
+    let planUsed: string | null = null;
     // 악보로 편곡 (3-4): 음원 없이 악보 사진·PDF 만 첨부했으면 그 파일(들)을 올린다. 첫 장이 PDF 면 한 권, 사진이면 여러 장
-    const sheetFiles = input.from_sheet && !file ? sentSheetsRef.current.filter((s) => s.kind !== "text") : [];
+    const sheetFiles = input.from_sheet && !src ? sentSheetsRef.current.filter((s) => s.kind !== "text") : [];
     const sheetMain = sheetFiles[0]?.file ?? null;
     const sheetPages = sheetFiles[0]?.kind === "pdf" ? [] : sheetFiles.slice(1).filter((s) => s.kind === "image").map((s) => s.file);
     // 링크 채보 (2-4): 파일이 없고 AI 가 source_url 을 줬으면(대화에 [링크] 가 있었을 때) 서버가 링크에서 소리를 받는다
-    const link = !file && !sheetMain ? findMediaLink(input.source_url?.trim() ?? "") : null;
+    const link = !src && !sheetMain ? findMediaLink(input.source_url?.trim() ?? "") : null;
     let result: { content: string; is_error?: boolean };
-    if (!file && !link && !sheetMain) {
+    if (!src && !link && !sheetMain) {
       setRuns((r) => ({ ...r, [tool.id]: { state: "failed", error: input.from_sheet ? "첨부된 악보가 없습니다" : "첨부된 파일이 없습니다" } }));
       result = {
         content: input.from_sheet
@@ -167,7 +172,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
         is_error: true,
       };
     } else {
-      const upload = file?.file ?? sheetMain;
+      const upload = src?.file ?? sheetMain;
       const title = input.title?.trim() || (upload ? upload.name.replace(/\.[^.]+$/, "") : "링크 곡");
       setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio: 0, title } }));
       let pending: Awaited<ReturnType<typeof createTicket>> | null = null;
@@ -175,13 +180,14 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
         const t = await createTicket({ title, arrangement: input.arrangement });
         pending = t;
         const { ticket, apiUrl, plan } = t;
+        planUsed = plan;
         const parts = input.arrangement === "custom" ? input.parts : undefined;
         const chordSheet = input.chord_sheet?.length ? input.chord_sheet : undefined;
         const lyricsSheet = input.lyrics_sheet?.trim() ? input.lyrics_sheet.trim().slice(0, 6000) : undefined;
-        const videoScore = !!input.from_video_score && !!file && !file.score && /\.(mp4|mov|webm)$/i.test(file.file.name);
+        const videoScore = !!input.from_video_score && !!src && !src.score && /\.(mp4|mov|webm)$/i.test(src.file.name);
         const sources = input.sources?.length && !sheetMain ? input.sources : undefined;
         const opts = { arrangement: input.arrangement, instrument: input.instrument, level: input.level, title, parts, chordSheet, lyricsSheet, sources,
-          pages: sheetMain ? sheetPages : undefined, videoScore };
+          pages: sheetMain ? sheetPages : undefined, videoScore, clip: local?.clip };
         const { job_id, access_key } = upload
           ? await uploadJob(apiUrl, ticket, upload, opts, (ratio) =>
               setRuns((r) => ({ ...r, [tool.id]: { state: "uploading", ratio, title } })),
@@ -191,7 +197,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
         if (plan === "member") void attachJob(job_id);
         logArrangement({
           kind: "start", job: job_id, request: recentUserWords(current),
-          origin: sheetMain || videoScore ? "sheet" : file?.score ? "score" : link ? "link" : "audio",
+          origin: sheetMain || videoScore ? "sheet" : src?.score ? "score" : link ? "link" : "audio",
           arrangement: input.arrangement, instrument: input.instrument, level: input.level,
           sources: sources, parts,
         });
@@ -215,7 +221,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
           content:
             plan === "preview"
               ? `변환을 시작했습니다 (작업 ${job_id}). 비회원 맛보기라 결과는 악보 앞부분만 보입니다 — 회원가입(${providersLabel})하면 2곡을 전체 악보·재생·내려받기로 쓸 수 있다고 한 줄로 알려 주세요.`
-              : sheetMain || file?.score
+              : sheetMain || src?.score
                 ? `악보를 읽어 편곡을 시작했습니다 (작업 ${job_id}, 악보 ${sheetMain ? sheetFiles.length + "장" : "파일"}). 사진 악보는 1~2분, 악보 파일은 몇 초 뒤 악보 패널에 결과가 나옵니다. 읽기 오류가 있으면 "3마디 둘째 음을 솔로"처럼 말해 고칠 수 있다고 안내하세요.`
                 : videoScore
                 ? `영상 속 악보를 읽기 시작했습니다 (작업 ${job_id}). 보통 2~3분 걸리고 악보 패널에 결과가 나옵니다. 악보를 읽지 못하면 저절로 소리로 채보합니다. 영상의 악보와 비교해 다른 곳이 있으면 "3마디 둘째 음을 솔로"처럼 말해 고칠 수 있다고 안내하세요.`
@@ -231,11 +237,40 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
         void refreshProfile();
       }
     }
-    await ask([
-      ...current,
-      { role: "user", content: [{ type: "tool_result", tool_use_id: tool.id, content: result.content, is_error: result.is_error }] },
-    ]);
+    const answer: ApiMessage = { role: "user", content: [{ type: "tool_result", tool_use_id: tool.id, content: result.content, is_error: result.is_error }] };
+    if (local) {   // 단계별 화면: AI 를 부르지 않고 마무리 한 마디만 (AI 가 멈춰도 채보는 된다)
+      const said = result.is_error
+        ? "시작하지 못했어요. 위의 까닭을 확인하고 다시 해 보시거나, 원하는 것을 말씀해 주세요."
+        : planUsed === "preview"
+          ? `변환을 시작했어요. 비회원 맛보기라 악보 앞부분만 보여요. ${providersLabel}로 가입하면 2곡을 전체 악보로 쓸 수 있어요.`
+          : "변환을 시작했어요. 악보가 나오면 '이 부분 쉽게', '3마디 둘째 음을 솔로', '반주를 피아노로'처럼 말해 고칠 수 있어요.";
+      setMessages([...current, answer, { role: "assistant", content: [{ type: "text", text: said }] }]);
+      return;
+    }
+    await ask([...current, answer]);
   }
+
+  /** 단계별 화면에서 "악보 만들기 시작": 고른 것을 대화 기록에도 남겨(나중에 대화로 고칠 때 AI 가 알도록) 바로 올린다 */
+  function startFromWizard(r: WizardStart) {
+    const src = r.link ? null : file;
+    setWizard(null);
+    if (r.link) window.localStorage.setItem(LINK_NOTICE_KEY, "1");
+    const id = `wiz_${Date.now().toString(36)}`;
+    const head: ApiBlock[] = src
+      ? [{ type: "text", text: `${ATTACH_PREFIX}${src.file.name} (${fmtBytes(src.file.size)}${src.duration !== null ? `, ${fmtSec(src.duration)}` : ""})` }]
+      : [{ type: "text", text: `${LINK_PREFIX}${r.link}` }];
+    const tool = { type: "tool_use", id, name: "start_transcription", input: r.input } as ToolUse;
+    const current: ApiMessage[] = [
+      ...messages,
+      { role: "user", content: [...head, { type: "text", text: `단계별로 골라 시작: ${r.summary}` }] },
+      { role: "assistant", content: [{ type: "text", text: "고르신 대로 악보를 만들기 시작할게요." }, tool] as unknown as ApiBlock[] },
+    ];
+    if (messages.length === 0) onFirstMessage?.();
+    setMessages(current);
+    setWorking((n) => n + 1);
+    void runStart(tool, current, { file: src, clip: r.clip }).finally(() => setWorking((n) => n - 1));
+  }
+
 
   /** 끝난 곡을 다른 편성으로: 원본 작업의 열쇠로 변환 서버에 바로 요청 (파일·사용량 필요 없음) */
   async function runRearrange(tool: ToolUse, current: ApiMessage[]) {
@@ -418,6 +453,12 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
     const typed = opts.text?.trim() ?? "";
     // 링크 채보 (2-4): 글에 변환할 수 있는 링크가 있으면 [링크] 로 표시해 AI 에게 알린다. 처음엔 안내 문구부터.
     const link = !file && typed ? findMediaLink(typed) : null;
+    // 링크만 붙였으면 단계별 화면으로 (설명을 함께 적었으면 대화로)
+    if (link && typed.replace(/[),.;!?]+$/, "") === link && sheets.length === 0 && !opts.choice) {
+      setText("");
+      setWizard({ startAt: "instrument", link });
+      return;
+    }
     if (link && !opts.linkAccepted && typeof window !== "undefined" && window.localStorage.getItem(LINK_NOTICE_KEY) !== "1") {
       setLinkNotice({ kind: "link", text: typed, link });
       return;
@@ -498,12 +539,13 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
     }
     // 브라우저 녹음(MediaRecorder) 파일은 길이 정보가 없어 읽히지 않으므로 잰 시간을 그대로 쓴다
     const duration = knownDuration ?? (await readMediaDuration(f));
-    if (duration !== null && duration > UPLOAD_LIMITS.maxSeconds) {
-      setError(`길이가 ${fmtSec(duration)} 입니다. 10분 이하 음원만 올릴 수 있습니다.`);
+    if (duration !== null && duration > UPLOAD_LIMITS.maxFileSeconds) {
+      setError(`길이가 ${fmtSec(duration)} 입니다. 30분 이하 파일을 올려 주세요 (그 안에서 10분 이하 구간을 골라 채보해요).`);
       return;
     }
     // 화면에 악보가 나오는 동영상이면 AI 가 그대로 옮길지 먼저 묻는다 (3-9). 영상은 아직 올라가지 않는다
     setFile({ file: f, duration });
+    setWizard((w) => w ?? { startAt: "trim" });   // 단계별로 고르기 (자르기부터)
     setLooking(true);
     const onScreen = await showsScore(f);
     setLooking(false);
@@ -625,6 +667,15 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
               {looking && " · 화면 살펴보는 중…"}
               {file.onScreen && " · 악보가 보여요"}
             </span>
+            {!file.score && (
+              <button
+                type="button"
+                onClick={() => setWizard({ startAt: "trim" })}
+                className="shrink-0 rounded-full border border-accent/50 px-2 py-0.5 text-xs text-accent-ink hover:bg-paper"
+              >
+                단계별로 고르기
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setFile(null)}
@@ -756,6 +807,28 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
 
   return (
     <div className={`mx-auto flex min-h-full w-full max-w-3xl flex-col ${docked ? "px-3 pt-3" : `px-4 ${empty ? "justify-center py-10" : "py-6"}`}`}>
+      {wizard && (
+        <StartWizard
+          file={file && !file.score ? file : null}
+          looking={looking}
+          link={wizard.link}
+          startAt={wizard.startAt}
+          error={error}
+          canRecord={canRecord}
+          plan={{ member: !!currentProfile(), credits: currentProfile()?.credits ?? null }}
+          onPickFile={(f) => void pick(f)}
+          onRecord={() => {
+            setWizard(null);
+            void startRecording();
+          }}
+          onClose={() => setWizard(null)}
+          onChat={() => {
+            setWizard(null);
+            textRef.current?.focus();
+          }}
+          onStart={startFromWizard}
+        />
+      )}
       {empty && docked ? (
         <section className="flex-1 space-y-2 break-keep pb-3 text-sm">
           <p className="text-muted">
@@ -793,6 +866,15 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
               ? "예: \"피아노로 칠 거예요\", \"바이올린 둘이서\", \"선율은 플루트, 반주는 기타\" — 편곡은 제가 정해 드리고, 몇 초면 새 악보가 나옵니다."
               : "+ 버튼으로 음원·동영상을 올리면 악보로 만들고, 원하는 악기 편성으로 편곡해 드립니다. 음원이 없으면 악보 사진·PDF·MusicXML 을 올려도 돼요. 편곡을 몰라도 됩니다 — \"피아노로 칠 거예요\", \"플루트랑 첼로로\"처럼 연주할 악기만 말씀하시면 돼요."}
           </p>
+          {!source && (
+            <button
+              type="button"
+              onClick={() => setWizard({ startAt: "source" })}
+              className="mt-5 rounded-full bg-accent px-5 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-accent-ink"
+            >
+              단계별로 악보 만들기
+            </button>
+          )}
         </section>
       ) : (
         <div className="flex-1 space-y-4 pb-4">

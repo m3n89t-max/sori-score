@@ -48,7 +48,9 @@ REMOTE_ENGINE = "/root/engine"
 TIMEOUT = 20 * 60                           # 곡 하나 최대 20분
 
 MAX_BYTES = 300 * 1024 * 1024               # 업로드 제한: 300MB
-MAX_SECONDS = 10 * 60                       # 업로드 제한: 10분
+MAX_SECONDS = 10 * 60                       # 업로드 제한: 10분 (자르면 고른 구간이 10분)
+MAX_FILE_SECONDS = 30 * 60                  # 오디오 자르기로 고른 구간이 10분 이하면 파일은 30분까지 (web/src/lib/site.ts 와 같게)
+MIN_CLIP = 3.0                              # 고른 구간은 3초 이상
 VIDEO_EXT = {".mp4", ".mov", ".webm"}                    # 영상 속 악보 읽기(3-9) — pipeline.VIDEO_EXT 안의 것만
 ALLOWED_EXT = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".mp4", ".mov", ".webm", ".3gp"}  # web/src/lib/site.ts 와 같게
 # 악보 입력 (3-4): 악보 파일은 바로, PDF·사진은 Audiveris 가 읽는다 (pipeline.SHEET_EXT / IMAGE_EXT 와 같게)
@@ -578,6 +580,13 @@ def process_job(job_id: str) -> dict:
         st = _set_status(job_id, **fields)
     if src is None:
         return _set_status(job_id, status="error", error="입력 파일이 없습니다")
+    clip = st.get("clip")
+    if clip and not st.get("clipped") and src != job_dir / SOUND_FILE:   # 오디오 자르기: 고른 구간만 남긴다 (다시 시도하면 이미 잘렸음)
+        try:
+            src = _clip_input(src, job_dir, float(clip[0]), float(clip[1]))
+        except Exception as e:  # noqa: BLE001
+            return _set_status(job_id, status="error", error=f"고른 구간을 자르지 못했습니다: {e}"[-600:])
+        st = _set_status(job_id, clipped=True)
 
     total_est = float(st.get("duration") or 240) * SPEED_RATIO["gpu" if device == "cuda" else "cpu"]
     if st.get("video_score"):
@@ -731,6 +740,20 @@ def process_arrange(job_id: str) -> dict:
             return _set_status(job_id, status="done", progress=100, message="완료", eta_seconds=0, edits=st["edits_before"],
                                edits_before=None, edit_error=str(e)[-300:] or "수정을 적용하지 못했습니다")
         return _set_status(job_id, status="error", error=str(e)[-1500:], seconds=round(_now() - started, 1))
+
+
+def _clip_input(src: Path, job_dir: Path, start: float, end: float) -> Path:
+    """오디오 자르기: 올린 파일에서 고른 구간만 소리(input.flac)로 남긴다. 이 뒤로 채보·박자·남겨 두는 소리(sound.m4a)·
+    작업실 파형이 모두 이 구간 기준이다. 원본은 지운다."""
+    import subprocess
+    tmp = job_dir / "clip_tmp.flac"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", str(src),
+                    "-vn", "-ac", "2", "-ar", "44100", str(tmp)], check=True, capture_output=True, text=True, timeout=600)
+    src.unlink(missing_ok=True)
+    dst = job_dir / "input.flac"
+    tmp.replace(dst)
+    jobs_volume.commit()
+    return dst
 
 
 # ---------- 마디 다시 듣고 고치기 (3-17, relisten.py) ------------------------------------------------------------
@@ -907,6 +930,20 @@ def api():
             raise HTTPException(400, "lyrics_sheet: 가사 글 6000자까지")
         return value.strip() or None
 
+    def check_clip(start, end, duration: float, on_screen: bool) -> list | None:
+        """오디오 자르기: 고른 구간 [시작 초, 끝 초]. 안 골랐거나 곡 전체면 None. 영상 속 악보 읽기는 영상 전체를 본다."""
+        if (start is None and end is None) or on_screen:
+            return None
+        s = max(0.0, float(start or 0))
+        e = min(duration, float(duration if end is None else end))
+        if not e - s >= MIN_CLIP:   # NaN 도 여기서 걸린다
+            raise HTTPException(400, f"고른 구간이 너무 짧습니다 ({MIN_CLIP:.0f}초 이상 골라 주세요)")
+        if e - s > MAX_SECONDS + 0.5:
+            raise HTTPException(400, "고른 구간이 10분을 넘습니다. 10분 이하로 골라 주세요")
+        if s < 0.05 and e > duration - 0.05:
+            return None
+        return [round(s, 2), round(e, 2)]
+
     def check_sources(value) -> list | None:
         """곡에 있는 파트: SOURCES 의 부분집합 (문자열 JSON 또는 목록). 없으면 엔진이 들리는 악기를 자동 감지.
         ["guitar"] 는 기타 솔로(악기 분리 생략)."""
@@ -988,6 +1025,7 @@ def api():
                          sources: str | None = Form(None), pages: list[UploadFile] = File(default=[]),
                          lyrics_sheet: str | None = Form(None), video_score: bool = Form(False),
                          engine: str | None = Form(None),
+                         start: float | None = Form(None), end: float | None = Form(None),
                          authorization: str | None = Header(default=None),
                          x_upload_ticket: str | None = Header(default=None)):
         if authorization and is_server(authorization):
@@ -1003,7 +1041,7 @@ def api():
             if engine == "muscriptor" and not ticket_info.get("admin"):
                 raise HTTPException(403, "MuScriptor 는 관리자 시험용입니다")
             return await _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info,
-                                     sources, pages, lyrics_sheet, video_score, engine)
+                                     sources, pages, lyrics_sheet, video_score, engine, (start, end))
         except HTTPException:
             if ticket_info.get("plan") == "member":   # 회원 곡을 되돌릴 수 있게 실패한 티켓으로 남긴다
                 status_dict[f"ticket:{ticket_info['ticket']}"] = {**ticket_info, "failed": True, "created_at": _now()}
@@ -1078,7 +1116,7 @@ def api():
         return size
 
     async def _create_job(file, arrangement, instrument, level, title, parts, chord_sheet, ticket_info, sources=None,
-                          pages=None, lyrics_sheet=None, video_score=False, engine=None):
+                          pages=None, lyrics_sheet=None, video_score=False, engine=None, clip=(None, None)):
         qid = ticket_info.get("quota_id") if ticket_info.get("plan") != "member" else None
         if qid and quota_state(qid, ticket_info.get("limit"))["remaining"] <= 0:   # 티켓을 여러 장 받아 두고 쓰는 경우
             raise HTTPException(429, "오늘 사용량을 모두 썼습니다. 내일 다시 시도해 주세요")
@@ -1115,12 +1153,17 @@ def api():
             dst = tmp_dir / f"page_{i:02d}{pext}"
             size += await _save_upload(pg, pext, dst)
             page_files.append(dst)
+        cut, whole = None, None
         if is_sheet:
             duration = 0.0
         else:
             duration = probe_duration(tmp)
-            if duration > MAX_SECONDS:
-                raise HTTPException(400, f"10분 이하 음원만 올릴 수 있습니다 (지금 {int(duration // 60)}분 {int(duration % 60)}초)")
+            cut = check_clip(*clip, duration, on_screen)
+            if duration > (MAX_FILE_SECONDS if cut else MAX_SECONDS):
+                raise HTTPException(400, f"10분 이하 음원만 올릴 수 있습니다 (지금 {int(duration // 60)}분 {int(duration % 60)}초). "
+                                         + ("긴 파일은 올릴 때 10분 이하 구간을 골라 주세요 (30분 파일까지)" if duration <= MAX_FILE_SECONDS else ""))
+            if cut:
+                whole, duration = duration, cut[1] - cut[0]
 
         job_id = secrets.token_urlsafe(12)
         access_key = secrets.token_urlsafe(24)
@@ -1138,7 +1181,7 @@ def api():
                     parts=part_list, chord_sheet=sheet, sources=srcs, lyrics_sheet=lyr, quota_id=ticket_info.get("quota_id"),
                     plan=ticket_info.get("plan", "full"), user=ticket_info.get("user"),
                     origin="sheet" if is_sheet or on_screen else "audio", video_score=on_screen, pages=len(page_files) + 1,
-                    engine=engine,
+                    engine=engine, clip=cut, file_duration=whole,
                     eta_seconds=video_score_eta(duration) if on_screen else (90 if ext in IMAGE_EXT else 30) if is_sheet else int(duration * SPEED_RATIO["gpu" if GPU else "cpu"]))
         counted = ticket_info.get("quota_id") and ticket_info.get("plan") != "member"
         if counted:
