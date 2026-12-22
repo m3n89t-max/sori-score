@@ -54,13 +54,15 @@ def lead_in(grid, first: float) -> None:
 def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, sources=None,
           mix: str | Path | None = None, device: str = "cpu", multi_notes: list | None = None,
           lead_notes: list | None = None, piano_notes: list | None = None, words: list | None = None,
-          guitar_notes: list | None = None, heard_parts: dict | None = None) -> dict:
+          guitar_notes: list | None = None, heard_parts: dict | None = None,
+          weak_low: list | None = None, low_notes: list | None = None) -> dict:
     """sources: the parts the song has (subset of SOURCES). A stem that is not wanted, or whose file is missing
     (guitar solo: no separation), is simply empty. raw_gp5 None = no guitar: the beat grid then comes from the
     whole mix (mix). Vocals also get their lyrics (lyrics.py, Whisper) as "lyrics": [[tick, syllable], ...].
     guitar_notes: [[시작 초, 끝 초, 음], ...] 기타 전용 모델(GAPS)이 들은 음 — 있으면 raw_gp5 대신 박자 위에 TAB 을 새로 만든다.
     heard_parts: 다악기 모델이 들은 파트별 음표 (multi.parts: 초 단위 [시작, 끝, 음, program]) — 있는 파트는 스템 채보 대신 이 음을
     쓴다. 박자·마디선·코드·조·정리·채우기는 모두 우리 것 (관리자 시험 엔진, 노래하는 곡의 신스 반주).
+    weak_low: 기타 모델이 약하게 들은 낮은 음, low_notes: 기타가 못 내는 낮은 음 (둘 다 초 단위 [시작, 끝, 음], low_string.py).
     words: what Whisper already heard in the vocals stem (pipeline's sung check), so it does not run twice."""
     import chords as ch
     import fingering
@@ -127,6 +129,9 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         bass = multi.line_events(heard_parts["bass"], grid, top=False)
     else:
         bass = bass_events(str(stem("bass")), grid) if stem("bass") else []   # 저음 보강 (3-6): pYIN 옥타브 확인·빈 곳 채움
+        if low_notes and stem("bass"):
+            import low_string
+            bass = low_string.into_bass(bass, low_notes, grid)
     if "drums" in heard_parts:
         import multi
         drums = multi.drum_hits(heard_parts["drums"], grid)
@@ -168,6 +173,9 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
             import sys
             print(f"[analysis] lyrics skipped: {e!r}", file=sys.stderr)
     segs, key = ch.for_grid(stems, grid, TPB, guitar["faithful"] + list(piano) or None)   # 소리 + 채보한 반주 음표
+    if weak_low and guitar["faithful"]:            # 약하게 들린 낮은 음 가운데 코드의 근음
+        import low_string
+        guitar["faithful"], fing["low_roots"] = low_string.roots(guitar["faithful"], weak_low, grid, segs)
 
     an = {
         "version": VERSION,

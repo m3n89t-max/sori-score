@@ -161,6 +161,10 @@ def monophonic_events(wav: str, grid: Grid, lo: int, hi: int, keep: str, min_amp
     return ev
 
 
+FUNDAMENTAL = 18.0        # dB: 기본음이 한 옥타브 위 배음보다 이만큼 넘게 작으면 옥타브를 잘못 센 것 (진짜 베이스 6곡 1% 아래)
+BASS_FLOOR = 0.06         # 곡의 큰 베이스(95 백분위) 대비 이 크기(-24dB) 아래는 샌 소리 (진짜 음은 -11dB 안쪽, 샌 것은 -48dB 아래)
+
+
 def bass_events(wav: str, grid: Grid, lo: int = 24, hi: int = 60, min_amp: float = 0.3, min_len: int = 2 * GRID):
     """Bass line with the low end taken seriously (3-6).
 
@@ -177,6 +181,7 @@ def bass_events(wav: str, grid: Grid, lo: int = 24, hi: int = 60, min_amp: float
     hop, frame = 256, 2048
     f0, voiced, vprob = librosa.pyin(y, fmin=27.0, fmax=400.0, sr=sr, frame_length=frame, hop_length=hop)
     rms = librosa.feature.rms(y=y, frame_length=frame, hop_length=hop)[0]
+    floor = BASS_FLOOR * float(np.percentile(rms, 95))
     loud = rms >= 0.12 * (np.percentile(rms, 95) + 1e-9)
     midi = np.where(np.isfinite(f0), librosa.hz_to_midi(np.nan_to_num(f0, nan=1.0)), np.nan)
     n_fr = len(midi)
@@ -191,19 +196,31 @@ def bass_events(wav: str, grid: Grid, lo: int = 24, hi: int = 60, min_amp: float
             return None
         return float(np.median(seg[keep])), float(np.mean(pv[keep]))
 
+    power = np.abs(librosa.stft(y, n_fft=4096, hop_length=hop))
+    hz_bin = sr / 4096
+
+    def rings(a: float, b: float, p: int) -> bool:
+        """p 의 기본음이 정말 울리는지: 한 옥타브 위보다 FUNDAMENTAL 넘게 작으면 pYIN 이 반으로 잘못 센 것
+        ('살아있다는 느낌' F2 를 F1 로: F1 -57dB, F2 -26dB)."""
+        f = 440.0 * 2 ** ((p - 69) / 12)
+        at = lambda x: float(np.median(power[max(0, int(round(x / hz_bin)) - 1): int(round(x / hz_bin)) + 2, fr(a): fr(b) + 1].max(axis=0)))  # noqa: E731
+        return 20 * np.log10((at(f) + 1e-9) / (at(2 * f) + 1e-9)) > -FUNDAMENTAL
+
     cells: dict[int, tuple[int, float, bool]] = {}
     covered = np.zeros(n_fr, bool)
     for start, end, pitch, amp, _ in notes:
-        if amp < min_amp:
+        if amp < min_amp or rms[fr(start): fr(end) + 1].max() < floor:
             continue
         p = int(pitch)
         heard = f0_median(start, end)
         if heard is not None and heard[1] >= 0.6:   # pYIN hears a fundamental exactly an octave away: move
             med = heard[0]
-            if abs(med - (p - 12)) <= 1.5 and p - 12 >= lo:
+            if abs(med - (p - 12)) <= 1.5 and p - 12 >= lo and rings(start, end, p - 12):
                 p -= 12
             elif abs(med - (p + 12)) <= 1.5 and p + 12 <= hi:
                 p += 12
+        if p < 40 and p + 12 <= hi and not rings(start, end, p):      # Basic Pitch 가 한 옥타브 낮게 들은 음
+            p += 12
         if not (lo <= p <= hi):
             continue
         covered[fr(start):max(fr(end), fr(start) + 1)] = True
@@ -227,6 +244,8 @@ def bass_events(wav: str, grid: Grid, lo: int = 24, hi: int = 60, min_amp: float
             j += 1
         if (j - i + 1) * hop / sr >= 0.12:
             p = int(round(float(np.median(midi[i:j + 1]))))
+            if p + 12 <= hi and not rings(i * hop / sr, j * hop / sr, p):
+                p += 12
             if lo <= p <= hi:
                 t0, t1 = grid.ticks(i * hop / sr), grid.ticks((j + 1) * hop / sr)
                 for t in range(t0, max(t1, t0 + min_len), GRID):
@@ -691,6 +710,9 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         voc, moved_v = ch.snap_line(voc, segs, scale, max_len=2 * GRID)
         bas, moved_b = ch.snap_line(bas, segs, scale, max_len=2 * GRID)
         gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
+        if gtr and an.get("origin") != "sheet":
+            gtr, n_far = fretted.reachable(gtr)
+            dropped_g += n_far
     if rewritten:                                           # 3-7: 새로 쓴 반주는 멜로디 아래로 (채보한 연주는 그대로)
         gtr = balance.keep_under(gtr, voc)
 

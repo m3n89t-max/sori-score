@@ -181,11 +181,11 @@ def transcribe_guitar_gaps(guitar_wav: Path, out_mid: Path, device: str) -> Path
         return None
 
 
-def guitar_notes(guitar_wav: Path, out_dir: Path, device: str) -> list | None:
+def guitar_notes(guitar_wav: Path, out_dir: Path, device: str, weak: list | None = None) -> list | None:
     """기타 음표 [[시작 초, 끝 초, 음], ...]. 영상 TAB 정답 5곡 모두에서 Guitab 보다 나았다 (2026-12-19, 정답 시각을 믿을 수
     있는 마디의 음표 F1 평균 69.6 -> 74.3, '아드린느' 89.0 -> 94.8). 못 쓰거나 아무것도 못 들으면 None → Guitab."""
     import crnn
-    ours = crnn.guitar(guitar_wav, device)             # 우리가 다듬은 모델 (가중치가 있을 때만)
+    ours = crnn.guitar(guitar_wav, device, weak)             # 우리가 다듬은 모델 (가중치가 있을 때만)
     if ours:
         return ours
     mid = transcribe_guitar_gaps(guitar_wav, out_dir / "gaps.mid", device)
@@ -483,13 +483,29 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
             except Exception as e:  # noqa: BLE001 — 안 되면 예전처럼 노래·베이스·드럼만
                 print(f"[pipeline] backing skipped: {e!r}", file=sys.stderr)
     own = "guitar" in srcs and "guitar" not in heard_parts
-    gtr_notes = guitar_notes(stems / "guitar.wav", tab, device) if own else None
+    weak: list = []
+    gtr_notes = guitar_notes(stems / "guitar.wav", tab, device, weak) if own else None
+    if heard(levels, "bass"):                    # 큰 베이스가 기타 칸으로 샌 소리일 수 있다
+        weak = []
+    low_notes: list = []
+    if auto and gtr_notes and "bass" not in srcs:      # 일부에서만 치는 베이스: 기타가 못 내는 낮은 음이 근거 (low_string.py)
+        try:
+            import low_string
+            low_notes = low_string.find(low_string.load(stems))
+            if low_string.second_player(low_notes, gtr_notes):
+                srcs = sorted({*srcs, "bass"})
+            else:
+                low_notes = []
+        except Exception as e:  # noqa: BLE001 — 안 되면 예전처럼 베이스 없이
+            low_notes = []
+            print(f"[pipeline] low notes skipped: {e!r}", file=sys.stderr)
     raw_gp5 = transcribe_guitar(stems / "guitar.wav", tab, device) if own and not gtr_notes else None
     lead_notes = notes if multi_by == "yourmt3-lead" else None
     piano_notes = notes if multi_by in ("yourmt3-piano", "heard-piano") else None
     an = A.build(stems, raw_gp5, tab, srcs, mix=wav, device=device,
                  multi_notes=None if (lead_notes or piano_notes) else notes, lead_notes=lead_notes,
-                 piano_notes=piano_notes, words=words, guitar_notes=gtr_notes, heard_parts=heard_parts)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
+                 piano_notes=piano_notes, words=words, guitar_notes=gtr_notes, heard_parts=heard_parts,
+                 weak_low=weak, low_notes=low_notes)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
     if multi_by in ("yourmt3", "basic_pitch", "yourmt3-lead"):   # 합주·멜로디 악기 곡의 군더더기 음 정리 (cleanup.py)
         import cleanup
         cleanup.clean_analysis(an)

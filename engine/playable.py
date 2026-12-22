@@ -111,8 +111,9 @@ def read(path) -> list[tuple[str, str, list, dict]]:
             x = by.setdefault(q, [0.0, set(), False])
             x[2] |= any("Arpeggio" in type(e).__name__ for e in el.expressions)
             x[0] = max(x[0], float(el.duration.quarterLength))
-            x[1] |= {n.midi for n in el.pitches}
-        ev = [(sec(q), sec(q + l) - sec(q), sorted(ps), r) for q, (l, ps, r) in sorted(by.items())]
+            heads = el.notes if isinstance(el, chord.Chord) else [el]        # x 음머리는 막고 치는 소리(taps.py): 잡는 음이 아니다
+            x[1] |= {n.pitch.midi for n in heads if n.notehead != "x"}
+        ev = [(sec(q), sec(q + l) - sec(q), sorted(ps), r) for q, (l, ps, r) in sorted(by.items()) if ps]
         key = next((k for ko, k in sorted(names.items(), key=lambda x: -len(x[0])) if ko in name), None)
         if isinstance(p, stream.PartStaff) or key == "piano" or "합주" in name:
             out.append((name or "피아노", "piano", ev, {}))

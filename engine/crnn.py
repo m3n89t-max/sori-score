@@ -32,6 +32,11 @@ def peaks(on, th: float) -> list:
 
 def notes(y, weights, th: float, device: str = "cuda") -> list[list]:
     """16kHz 모노 소리 → [[시작 초, 끝 초, 음, 세기], ...]"""
+    return _pick(*_listen(y, weights, device), th)
+
+
+def _listen(y, weights, device: str):
+    """모델을 한 번 돌려 (시작 세기, 울림 세기) [칸, 음 88]."""
     import numpy as np
     import torch
     from piano_transcription_inference.models import Regress_onset_offset_frame_velocity_CRNN as Net
@@ -51,7 +56,11 @@ def notes(y, weights, th: float, device: str = "cuda") -> list[list]:
             a, n = int(hop / 2 * FPS), int(hop * FPS)
             on += list(o["reg_onset_output"][:, a: a + n].float().cpu().numpy())
             fr += list(o["frame_output"][:, a: a + n].float().cpu().numpy())
-    on, fr = np.concatenate(on), np.concatenate(fr)
+    return np.concatenate(on), np.concatenate(fr)
+
+
+def _pick(on, fr, th: float) -> list[list]:
+    import numpy as np
     out, nxt = [], {}
     for t, p, c in reversed(peaks(on, th)):
         a = int(t * FPS) + 3
@@ -70,13 +79,17 @@ def _load(files: list[Path]):
     return sum(y[:n] for y in ys)
 
 
-def _run(kind: str, files: list[Path], th: float, rng: tuple[int, int], device: str) -> list | None:
+def _run(kind: str, files: list[Path], th: float, rng: tuple[int, int], device: str, weak: list | None = None) -> list | None:
     ck = MODELS / f"{kind}.pth"
     files = [f for f in files if f.exists()]
     if not ck.exists() or not files:
         return None
     try:
-        return [n for n in notes(_load(files), ck, th, device) if rng[0] <= n[2] <= rng[1]] or None
+        heard = _listen(_load(files), ck, device)
+        if weak is not None:               # 문턱 아래로 들린 낮은 음 (low_string.roots 가 코드의 근음만 되살린다)
+            import low_string as LS
+            weak += [n[:3] for n in _pick(*heard, LS.WEAK_TH) if n[3] < th and rng[0] <= n[2] <= LS.WEAK_TOP]
+        return [n for n in _pick(*heard, th) if rng[0] <= n[2] <= rng[1]] or None
     except Exception as e:  # noqa: BLE001 — 안 되면 예전 방식
         print(f"[crnn] {kind} skipped: {e!r}", file=sys.stderr)
         return None
@@ -88,7 +101,7 @@ def lead(stems, device: str) -> list | None:
     return got and [[a, b, p, LEAD_PROGRAM] for a, b, p, _ in got]
 
 
-def guitar(wav, device: str) -> list | None:
-    """기타 [[시작, 끝, 음], ...]"""
-    got = _run("guitar", [Path(wav)], GUITAR_TH, GUITAR_RANGE, device)
+def guitar(wav, device: str, weak: list | None = None) -> list | None:
+    """기타 [[시작, 끝, 음], ...]. weak 를 주면 문턱 아래로 들린 낮은 음을 거기에 담는다."""
+    got = _run("guitar", [Path(wav)], GUITAR_TH, GUITAR_RANGE, device, weak)
     return got and [n[:3] for n in got]

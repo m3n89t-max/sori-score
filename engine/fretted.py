@@ -113,6 +113,25 @@ def fret_events(events, level: str, tuning=UKULELE):
     return out
 
 
+def reachable(events, level: str = "faithful") -> tuple[list, int]:
+    """기타 한 손에 안 잡히는 화음에서 음을 하나씩 덜어 낸다 (다른 음들이 한 격자로 뭉친 자리, '살아있다는 느낌' 43마디
+    E3·F3·C4·F5). 맨 위 음(선율)은 남기고, 다른 옥타브에 같은 음이름이 있는 음부터. TAB 은 이미 이렇게 덜어 내고 있었다."""
+    cfg = dict(MODES[level], max_notes=6)
+    tuning, out, dropped = guitar_strings(), [], 0
+    low, high = min(tuning), max(tuning) + cfg["max_fret"]
+    for t, length, ps in events:
+        ps = sorted({fold(p, low, 127) for p in ps}, reverse=True)      # 코드에 맞추다 6번 줄 아래로 내려간 음은 한 옥타브 위로
+        if ps and ps[0] <= high:
+            while len(ps) > 1 and not beat_candidates(ps, tuning, cfg):
+                def cost(i):
+                    rest = ps[:i] + ps[i + 1:]
+                    return (not beat_candidates(rest, tuning, cfg), ps[i] % 12 not in {q % 12 for q in rest}, i == len(ps) - 1, i)
+                ps.pop(min(range(1, len(ps)), key=cost))
+                dropped += 1
+        out.append((t, length, sorted(ps)))
+    return out, dropped
+
+
 def with_taps(fr: list, xs: dict[int, int]) -> list:
     """운지(fret_events)에 막고 치는 소리(taps.place 의 자리)를 얹는다: 안 쓰는 줄에 (줄, None) → TAB 의 X."""
     if not xs:
