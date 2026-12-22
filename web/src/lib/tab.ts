@@ -58,7 +58,15 @@ function midiOf(note: Element): number | null {
 /** x 표(막고 치는 소리)의 프렛 자리에 넣는 번호: 그림에서 "×" 로 바꾼다 (Verovio 는 TAB 에 x 를 그리지 못함) */
 export const TAP_FRET = 99;
 export function drawTaps(svg: string): string {
-  return svg.replaceAll(`>${TAP_FRET}</tspan>`, ">×</tspan>");
+  // 빠르기표 "♩ = 99" 의 99 는 그대로 ('가을의 전설'이 "♩ = ×" 로 보였음): 바로 앞 묶음이 tempo 면 건너뜀
+  let last = "";
+  return svg.replace(new RegExp(`<g [^>]*class="([^"]+)"|>${TAP_FRET}</tspan>`, "g"), (m, cls?: string) => {
+    if (cls !== undefined) {
+      last = cls;
+      return m;
+    }
+    return last === "tempo" ? m : ">×</tspan>";
+  });
 }
 
 type Pos = { string: number; fret: number };   // string: 1 = 가장 높은 줄
