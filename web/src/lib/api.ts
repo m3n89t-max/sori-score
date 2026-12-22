@@ -40,6 +40,9 @@ export const MARKS = [
   { value: "tenuto", label: "−", name: "테누토" },
   { value: "marcato", label: "^", name: "마르카토" },
   { value: "fermata", label: "𝄐", name: "늘임표" },
+  { value: "harmonic", label: "◇", name: "하모닉" }, // 기타·현악기: 마름모 음머리, TAB 은 손을 대는 프렛
+  { value: "slide", label: "↗", name: "슬라이드(다음 음까지)" },
+  { value: "slur", label: "⌒", name: "이음줄(다음 음까지)" },
 ] as const;
 export type Mark = (typeof MARKS)[number]["value"] | "finger1" | "finger2" | "finger3" | "finger4" | "finger5" | "clear";
 

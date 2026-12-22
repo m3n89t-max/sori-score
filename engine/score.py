@@ -572,7 +572,9 @@ def _tab_numbers(xml: Path, frets: dict[int, dict[int, tuple[int, int]]]) -> Non
                 no = el.find("notations")
                 if no is None:
                     no = ET.SubElement(el, "notations")
-                tech = ET.SubElement(no, "technical")
+                tech = no.find("technical")
+                if tech is None:
+                    tech = ET.SubElement(no, "technical")
                 ET.SubElement(tech, "string").text = str(sf[0])
                 ET.SubElement(tech, "fret").text = str(sf[1])
     xml.write_text(head + ET.tostring(root, encoding="unicode"), encoding="utf-8")
@@ -612,6 +614,9 @@ def write_xml(score, path) -> None:
     """MusicXML 로 저장. 악보에서 옮긴 음(영상 TAB 의 셋잇단 등)이 music21 이 적을 수 없는 길이 조합이면
     16분·셋잇단 격자로, 그래도 안 되면 16분 격자로 맞춰 다시 쓴다 (예전엔 이 오류로 영상 악보 전체를 버렸다)."""
     from music21.musicxml.xmlObjects import MusicXMLExportException
+    import marks as MK
+    for p in score.parts:            # 슬라이드·이음줄 표시 (set_mark) → 다음 음까지
+        MK.connect(p)
     for divisors in (None, (4, 3), (4,)):
         try:
             if divisors:

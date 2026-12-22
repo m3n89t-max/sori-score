@@ -51,7 +51,7 @@ export type EditInput = {
     length: number;
     style: "auto" | "strum" | "arpeggio" | "block" | "boomchick" | "";
     tuning: "standard" | "drop_d" | "half_down" | "drop_c" | "dadgad" | "open_g" | "open_d" | "";
-    mark: "accent" | "staccato" | "tenuto" | "marcato" | "fermata" | "finger1" | "finger2" | "finger3" | "finger4" | "finger5" | "clear" | "";
+    mark: "accent" | "staccato" | "tenuto" | "marcato" | "fermata" | "harmonic" | "slide" | "slur" | "finger1" | "finger2" | "finger3" | "finger4" | "finger5" | "clear" | "";
   }[];
 };
 

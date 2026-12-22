@@ -10,8 +10,8 @@
 """
 from __future__ import annotations
 
-MARKS = ("accent", "staccato", "tenuto", "marcato", "fermata", "finger1", "finger2", "finger3", "finger4", "finger5")
-NAMES = {"accent": "악센트", "staccato": "스타카토", "tenuto": "테누토", "marcato": "마르카토", "fermata": "늘임표",
+MARKS = ("accent", "staccato", "tenuto", "marcato", "fermata", "harmonic", "slide", "slur", "finger1", "finger2", "finger3", "finger4", "finger5")
+NAMES = {"accent": "악센트", "staccato": "스타카토", "tenuto": "테누토", "marcato": "마르카토", "fermata": "늘임표", "harmonic": "하모닉", "slide": "슬라이드", "slur": "이음줄",
          "finger1": "손가락 1", "finger2": "손가락 2", "finger3": "손가락 3", "finger4": "손가락 4", "finger5": "손가락 5",
          "clear": "표시 지움"}
 
@@ -55,6 +55,42 @@ def mark(ev, e: dict, measure: int, store: dict) -> None:
             cur.append(m)
 
 
+def connect(part) -> int:
+    """슬라이드·이음줄 표시가 붙은 음을 같은 성부의 다음 음과 잇는다 (score.write_xml 이 쓰기 직전에). 슬라이드 선은 홑음끼리만
+    (legato.mark 와 같은 까닭), 화음이 끼면 이음줄. 붙임줄로 이어진 뒷조각은 건너뛴다. 이은 수."""
+    from music21 import chord, expressions, spanner, stream
+    groups: dict = {}
+    for n in part.recurse().notes:
+        v = n.getContextByClass(stream.Voice)
+        groups.setdefault(id(v) if v is not None else None, []).append(n)
+    done = 0
+    cont = lambda n: n.tie is not None and n.tie.type in ("stop", "continue")
+    diamond = lambda n: any(getattr(x, "notehead", None) == "diamond" for x in (n.notes if isinstance(n, chord.Chord) else [n]))
+    for ns in groups.values():
+        ns.sort(key=lambda n: float(n.getOffsetInHierarchy(part)))
+        for i, n in enumerate(ns):          # 하모닉이 시작되는 음 위에 "Harm." (TAB 의 손대는 프렛은 MuseScore 가 실음과 안 맞는다며
+            if diamond(n) and not cont(n) and (i == 0 or not diamond(ns[i - 1])):   # 다시 매겨 적을 수 없다)
+                home = n.activeSite                  # 음에 붙인 글자는 music21 이 쓰지 않아 그 마디(성부)에 넣는다
+                if home is not None and not any(isinstance(e, expressions.TextExpression) and e.content == "Harm."
+                                                and e.offset == n.offset for e in home.getElementsByClass(expressions.TextExpression)):
+                    home.insert(n.offset, expressions.TextExpression("Harm."))
+        for i, n in enumerate(ns):
+            kind = n.editorial.pop("sori_link", None)
+            if not kind or cont(n):
+                continue
+            nxt = next((m for m in ns[i + 1:] if not cont(m)), None)
+            if nxt is None:
+                continue
+            if kind == "slide" and not isinstance(n, chord.Chord) and not isinstance(nxt, chord.Chord):
+                sp = spanner.Glissando(n, nxt)
+                sp.lineType, sp.slideType = "solid", "continuous"
+            else:
+                sp = spanner.Slur(n, nxt)
+            part.insert(0, sp)
+            done += 1
+    return done
+
+
 def for_events(events) -> dict[tuple[int, int], list[str]]:
     """build_part 가 받은 음 목록에 붙일 표시: 가장 많이 겹치는 역할의 것."""
     if not ACTIVE or not events:
@@ -83,6 +119,12 @@ def attach(obj, t: int, ps, found: dict) -> None:
             if m.startswith("finger"):
                 target = next((n for n in notes if getattr(n.pitch, "midi", None) == p), obj)
                 target.articulations.append(A.Fingering(int(m[-1])))
+            elif m in ("slide", "slur"):   # 다음 음까지 선·이음줄: 마디로 나눈 뒤 connect 가 잇는다
+                obj.editorial["sori_link"] = m
+            elif m == "harmonic":    # 기타 하모닉 (2026-12-22, '살아있다는 느낌' 72~74마디): 마름모 음머리만.
+                # MusicXML <harmonic> 은 MuseScore 가 동그라미를 덧붙이고 TAB 의 줄·프렛(손을 대는 프렛)을 무시해 쓰지 않는다
+                target = next((n for n in notes if getattr(n.pitch, "midi", None) == p), obj)
+                target.notehead = "diamond"
             elif m not in seen:
                 seen.add(m)
                 if m == "fermata":
