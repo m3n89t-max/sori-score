@@ -38,6 +38,23 @@ def has_backbeat(g: dict, a: int = 0, b: int | None = None) -> bool:
     return bool(snare >= BACKBEAT_KEEP * snare_off and kick >= BACKBEAT_KEEP * kick_off and kick > 0)
 
 
+SUNG_HALF = 1.6   # 노래 음 시작이 박의 반(8분) 자리에 16분 자리보다 이만큼 배 많아야 박 추적이 절반으로 잡은 것
+
+
+def sung_slow(an: dict) -> bool:
+    """노래하는 곡을 박 추적이 잡은 느린 박 그대로 적을지. 노래(발라드·트로트)는 16분음표가 많아도 사람이 느끼는 박으로
+    적는다 — '살아있다는 느낌' 67(송스크립션 65), '미운사랑' 70(사람 악보 76), '꿈꾸던 어른' 72 를 두 배로 적었었다.
+    이런 곡의 노래 음은 박 안 네 자리에 고르게 들어간다(박의 반 자리 / 16분 자리 0.8~1.1). 박 추적이 정말 절반으로
+    잡았다면 반 자리가 실제 박이라 16분 자리보다 뚜렷이 많다."""
+    if "vocals" not in (an.get("sources") or []) or an.get("lead") == "melody":
+        return False
+    ons = [t for t, _, _ in an.get("melody", [])]
+    if len(ons) < 40:
+        return False
+    slot = np.bincount([(t % 960) // 240 for t in ons], minlength=4)
+    return bool(slot[2] < SUNG_HALF * (slot[1] + slot[3]) / 2)
+
+
 def tempo_scale(an: dict) -> float:
     """2.0 = 두 배로(느리게 잡혀 16분음표투성이), 0.5 = 절반으로, 1.0 = 그대로."""
     tempo = an["grid"]["tempo"]
@@ -51,7 +68,7 @@ def tempo_scale(an: dict) -> float:
         onsets += [t for t, _, _ in an.get("piano", [])]
     if len(onsets) < 40:
         return 1.0
-    backbeat = has_backbeat(an["grid"])
+    backbeat = has_backbeat(an["grid"]) or sung_slow(an)
     off16 = sum(1 for t in onsets if t % 480) / len(onsets)      # 16분 위치(1·3)에서 시작하는 비율
     off8 = sum(1 for t in onsets if t % 960) / len(onsets)       # 박 밖에서 시작하는 비율
     # 쿵-짝이 지금 박이면 16분음표가 많아도 느린 곡 그대로 ('꿈꾸던 어른' 72)
@@ -802,6 +819,8 @@ def piano_events(an: dict, level: str) -> list[Event]:
 
 
 RETRIGGER = 240       # 울리던 같은 음을 이만큼(16분) 안에 또 친 것은 한 음 (기타 채보가 한 음을 두 번 잡음)
+RETRIGGER_SEC = 0.12  # 두 번 잡음은 소리의 일이라 초로 잰다: 느린 곡(♩=67)에서 16분(0.22초)은 진짜 다시 친 스트럼
+                      # ('살아있다는 느낌' 송스크립션 대비 F1 48.7→53.4)
 
 
 def drop_retriggers(ev: list[Event], gap: int = RETRIGGER) -> list[Event]:
@@ -822,7 +841,8 @@ def guitar_events(an: dict, level: str, segs) -> list[Event]:
     import analysis as A
     gtr = A.events(an, "guitar", level)
     if an.get("origin") != "sheet":
-        gtr = drop_retriggers(gtr)
+        tempo = float(an["grid"].get("tempo") or 120)
+        gtr = drop_retriggers(gtr, min(RETRIGGER, int(RETRIGGER_SEC * tempo / 60 * TPB)))
     if not gtr:                       # 반주 기타가 없으면(리드시트 악보, 기타 없는 곡) 코드로 반주를 쓴다
         return strum_pattern(segs, an["grid"]["num_beats"], 1.0, compound=bool(an["grid"].get("compound")))
     if level == "easy" and parts_present(an)["vocals"]:
@@ -830,7 +850,7 @@ def guitar_events(an: dict, level: str, segs) -> list[Event]:
                              compound=bool(an["grid"].get("compound")))
     if level == "faithful" and an.get("origin") == "sheet":   # 악보에 적힌 박자 그대로 (셋잇단은 격자에 안 맞는다)
         return sorted((int(t), int(l), sorted(ps)) for t, l, ps in gtr if ps and l > 0)
-    return clean_strums(gtr, level, coarse_long=not an["grid"].get("compound"))   # 6/8 의 큰 박(1.5박)은 4분 격자에 없다
+    return clean_strums(gtr, level, coarse_long=not an["grid"].get("compound"))   # 6/8 의 큰 박(1.5박)은 4분 격자에 없다   # 6/8 의 큰 박(1.5박)은 4분 격자에 없다
 
 
 def bass_line(an: dict, level: str, segs) -> list[Event]:
