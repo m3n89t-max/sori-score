@@ -100,8 +100,49 @@ def read(path: str | Path) -> dict:
         except Exception:  # noqa: BLE001
             continue
     bars = max((len(p.getElementsByClass("Measure")) for p in s.parts), default=0)
+    from music21 import meter
+    meters = sorted({(round(_sec(tm, float(x.getOffsetInHierarchy(s))), 2), x.ratioString)
+                     for x in s.parts[0].recurse().getElementsByClass(meter.TimeSignature)})
     return {"notes": notes, "chords": sorted(chords), "tempos": [round(q, 1) for _, _, q in tm],
-            "bars": bars, "parts": [n for n, _, _ in kept]}
+            "bars": bars, "parts": [n for n, _, _ in kept], "meters": meters}
+
+
+# ---------- 두 악보 시각 맞추기 ----------
+HOP = 0.25
+
+
+def _frames(notes, end):
+    """0.25초 칸마다 음이름 12 + 낮은 음(베이스) 음이름 12, 울린 길이로 무게."""
+    import numpy as np
+    n = int(end / HOP) + 2
+    F = np.zeros((24, n))
+    for t, m, d, _ in notes:
+        a, b = int(max(0, t) / HOP), int(max(0, t + max(d, HOP)) / HOP) + 1
+        F[m % 12, a:b] += 1
+        if m < 52:
+            F[12 + m % 12, a:b] += 1
+    norm = np.linalg.norm(F, axis=0, keepdims=True)
+    return F / np.maximum(norm, 1e-9)
+
+
+def warp(A, B):
+    """우리 악보 초 → 견줄 악보 초 (DTW, 음이름 흐름). 두 악보가 빠르기를 다르게 적어(루바토·빠르기 바뀜) 시각이 점점
+    어긋나도 같은 음악끼리 짝짓는다. 돌려주는 것: (함수, 짝지은 칸의 닮음 평균)."""
+    import librosa
+    import numpy as np
+    ea, eb = max(t + d for t, _, d, _ in A), max(t + d for t, _, d, _ in B)
+    FA, FB = _frames(A, ea), _frames(B, eb)
+    C = 1.0 - FA.T @ FB
+    C[~FA.any(axis=0), :] = 0.5                          # 쉼 칸은 어디와도 중간 값
+    C[:, ~FB.any(axis=0)] = 0.5
+    _, wp = librosa.sequence.dtw(C=C)
+    wp = wp[::-1]
+    xa, xb = wp[:, 0] * HOP, wp[:, 1] * HOP
+    sim = float(np.mean([FA[:, i] @ FB[:, j] for i, j in wp if FA[:, i].any() and FB[:, j].any()] or [0]))
+    ua, idx = np.unique(xa, return_index=True)          # 같은 우리 칸에 여럿이면 가운데
+    ub = np.array([np.median(xb[xa == u]) for u in ua])
+    ub = np.maximum.accumulate(ub)
+    return (lambda t: float(np.interp(t, ua, ub))), sim
 
 
 # ---------- 셈 ----------
@@ -130,8 +171,8 @@ def _shift(A, d):
     return [(t + d, *rest) for t, *rest in A]
 
 
-def windows(A, B, size=15.0):
-    """구간마다 시각을 ±4초 안에서 다시 맞춰(빠르기 차이로 생긴 어긋남) 비교한다. 각 구간의 밀기 값도 돌려준다."""
+def windows(A, B, size=15.0, reach=4.0):
+    """구간마다 시각을 ±reach 초 안에서 다시 맞춰 비교한다(DTW 로 맞춘 뒤면 작게). 각 구간의 밀기 값도 돌려준다."""
     end = max(t for t, *_ in B)
     rows = []
     for s0 in [i * size for i in range(int(end // size) + 1)]:
@@ -140,11 +181,13 @@ def windows(A, B, size=15.0):
             continue
         near = [x for x in A if s0 - 5 <= x[0] < s0 + size + 5]
         d = max((f1([x for x in _shift(near, dd) if s0 - 1 <= x[0] < s0 + size + 1], b, pc=True)[0], dd)
-                for dd in [i / 20 for i in range(-80, 81)])[1]
+                for dd in [i / 20 for i in range(-int(reach * 20), int(reach * 20) + 1)])[1]
         a = [x for x in _shift(A, d) if s0 <= x[0] < s0 + size]
         e, p = f1(a, b), f1(a, b, pc=True)
+        import numpy as np
         rows.append({"from": s0, "shift": d, "ours": len(a), "ref": len(b), "f1": e[0], "precision": e[1],
-                     "recall": e[2], "f1_pc": p[0], "recall_pc": p[2]})
+                     "recall": e[2], "f1_pc": p[0], "recall_pc": p[2],
+                     "len_ours": float(np.median([x[2] for x in a])) if a else 0.0, "len_ref": float(np.median([x[2] for x in b]))})
     return rows
 
 
@@ -204,9 +247,33 @@ def mood(A, B):
     return {"ours": a, "ref": b, "score": 100 * sum(sim) / len(sim)}
 
 
+def lines(notes):
+    """같은 순간(0.05초) 음들 중 맨 위(선율)·맨 아래(베이스)."""
+    groups: dict = {}
+    for x in notes:
+        groups.setdefault(round(x[0] / 0.05), []).append(x)
+    top = [max(g, key=lambda x: x[1]) for g in groups.values()]
+    low = [min(g, key=lambda x: x[1]) for g in groups.values() if len(g) > 1 or min(g, key=lambda x: x[1])[1] < 52]
+    return sorted(top), sorted(low)
+
+
+def meter_agree(ma, mb, f, end):
+    """견줄 악보 시각마다(1초) 박자표가 같은지 (우리 박자표 바뀜 시각은 DTW 로 옮긴 뒤)."""
+    if not ma or not mb:
+        return None
+    ma = sorted((f(t), r) for t, r in ma)
+    at = lambda ms, t: next((r for s, r in reversed(ms) if s <= t + 1e-6), ms[0][1])  # noqa: E731
+    ts = [i * 1.0 for i in range(int(end) + 1)]
+    return 100 * sum(at(ma, t) == at(mb, t) for t in ts) / max(1, len(ts))
+
+
 def compare(ours: str | Path, ref: str | Path, size: float = 15.0) -> dict:
     A, B = read(ours), read(ref)
-    rows = windows(A["notes"], B["notes"], size)
+    f, wsim = warp(A["notes"], B["notes"])
+    raw = A["notes"]
+    A = {**A, "notes": sorted((f(t), m, max(0.0, f(t + d) - f(t)), p) for t, m, d, p in raw),
+         "chords": sorted((f(t), *rest) for t, *rest in A["chords"])}
+    rows = windows(A["notes"], B["notes"], size, reach=0.5)
     shifts = {int(r["from"] // size): r["shift"] for r in rows}
     end = max(t for t, *_ in B["notes"])
     total = lambda k: sum(r[k] for r in rows)  # noqa: E731
@@ -216,6 +283,8 @@ def compare(ours: str | Path, ref: str | Path, size: float = 15.0) -> dict:
     R = hit / max(1, total("ref"))
     Ppc, Rpc = hit_pc / max(1, total("ours")), hit_pc / max(1, total("ref"))
     q = A["tempos"][0] / max(1e-9, B["tempos"][0])
+    ta, la = lines(A["notes"])
+    tb, lb = lines(B["notes"])
     thin = [r["from"] for r in rows if r["ref"] >= 8 and r["ours"] < 0.5 * r["ref"]]
     res = {
         "tempo": {"ours": A["tempos"], "ref": B["tempos"], "ratio": round(q, 2),
@@ -227,7 +296,11 @@ def compare(ours: str | Path, ref: str | Path, size: float = 15.0) -> dict:
         "f1_pc": round(100 * 2 * Ppc * Rpc / max(1e-9, Ppc + Rpc), 1),
         "chords": chord_agree(A["chords"], B["chords"], shifts, size, end),
         "harmony_fill": harmony_fill(A["notes"], B["notes"], B["chords"], shifts, size),
-        "mood": mood(A["notes"], B["notes"]),
+        "mood": mood(raw, B["notes"]),
+        "melody_f1": round(f1(ta, tb)[0], 1), "melody_f1_pc": round(f1(ta, tb, pc=True)[0], 1),
+        "bass_f1": round(f1(la, lb)[0], 1), "bass_f1_pc": round(f1(la, lb, pc=True)[0], 1),
+        "meters": {"ours": A["meters"][:12], "ref": B["meters"][:12], "agree": meter_agree(A["meters"], B["meters"], f, end)},
+        "warp_sim": round(wsim, 3),
         "thin_from": thin,
         "windows": rows,
         "parts": {"ours": A["parts"], "ref": B["parts"]},
@@ -241,7 +314,12 @@ def report(r: dict) -> str:
     L.append(f"빠르기  우리 {t['ours'][0]:g} / 견줄 악보 {t['ref'][0]:g}  (비율 {t['ratio']}) {t['note']}")
     L.append(f"마디 수 우리 {r['bars']['ours']} / {r['bars']['ref']}    파트 우리 {r['parts']['ours']} / {r['parts']['ref']}")
     L.append(f"마지막 음 우리 {r['end']['ours']}초 / {r['end']['ref']}초    음 수 {r['notes']['ours']} / {r['notes']['ref']}")
+    L.append(f"두 악보 맞춤(DTW) 닮음 {r['warp_sim']}")
     L.append(f"음 일치 F1 {r['f1']} (정밀 {r['precision']} 재현 {r['recall']})   음이름 F1 {r['f1_pc']}")
+    L.append(f"맨 위 선율 F1 {r['melody_f1']} (음이름 {r['melody_f1_pc']})   베이스 F1 {r['bass_f1']} (음이름 {r['bass_f1_pc']})")
+    m = r["meters"]
+    if m["agree"] is not None:
+        L.append(f"박자표 같은 시간 {m['agree']:.0f}%   우리 {[x[1] for x in m['ours']]}  견줄 {[x[1] for x in m['ref']]}")
     if r["chords"] is not None:
         L.append(f"코드 일치 {r['chords']:.1f}%")
     if r["harmony_fill"] is not None:
@@ -252,10 +330,10 @@ def report(r: dict) -> str:
              f"음 길이 {m['ours']['length']:.2f}/{m['ref']['length']:.2f}초")
     if r["thin_from"]:
         L.append("음이 절반도 안 되는 구간: " + ", ".join(f"{int(s)}초~" for s in r["thin_from"]))
-    L.append("구간별 (시작초 밀기 음수 우리/견줄 F1 정밀 재현 음이름F1):")
+    L.append("구간별 (견줄 악보 초, 밀기, 음 수 우리/견줄, F1 정밀 재현, 음이름F1, 음 길이 중앙값 우리/견줄):")
     for w in r["windows"]:
         L.append(f"  {w['from']:5.0f} {w['shift']:+5.2f} {w['ours']:4d}/{w['ref']:4d}  {w['f1']:5.1f} {w['precision']:5.1f} "
-                 f"{w['recall']:5.1f}  {w['f1_pc']:5.1f}")
+                 f"{w['recall']:5.1f}  {w['f1_pc']:5.1f}  {w['len_ours']:.2f}/{w['len_ref']:.2f}")
     return "\n".join(L)
 
 
