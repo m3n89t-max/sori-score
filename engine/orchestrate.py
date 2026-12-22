@@ -440,7 +440,10 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
         inst = CATALOG[name_inst]
         if solo:                                 # 줄 악기 한 대: 선율(꼬리 위)·반주(꼬리 아래) 한 보표
             got = {q["role"]: e for q, e in content}
-            part = two_voice_part(inst.ko, inst.make(), got["melody"], got["accomp"], inst.clef(), ts, end,
+            up, lo = got["melody"], got["accomp"]
+            if not R.parts_present(an)["vocals"]:   # 기타 독주: 위 = 선율 + 안쪽 음, 아래 = 울리는 베이스 (클래식기타 적는 법)
+                up, lo = R.fretted_voices(up, lo, int(measure), xs, level)
+            part = two_voice_part(inst.ko, inst.make(), up, lo, inst.clef(), ts, end,
                                   ks=[(t, k.m21()) for t, k in keys], part_cls=stream.Part)
             if xs:
                 TP.mark(part, xs)

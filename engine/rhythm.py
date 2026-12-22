@@ -836,6 +836,46 @@ def drop_retriggers(ev: list[Event], gap: int = RETRIGGER) -> list[Event]:
     return out
 
 
+BASS_MAX = 57      # 이 음(A3) 아래만 베이스 성부로 (클래식기타의 6·5·4번 줄 낮은 자리)
+BASS_GAP = 5       # 같은 순간 울리는 선율보다 이만큼(반음) 넘게 아래여야
+
+
+def fretted_voices(melody: list[Event], accomp: list[Event], bar: int, xs: dict | None = None,
+                   level: str = "faithful") -> tuple[list[Event], list[Event]]:
+    """줄 악기 한 대를 클래식기타 악보처럼 두 성부로: 위 = 선율 + 안쪽 음(꼬리 위), 아래 = 베이스(꼬리 아래, 다음 베이스
+    음까지 울림 — 한 마디까지). 전에는 다음 음이 나오면 모두 끊어 적었다: 'Sevilla' 원음과 음 성분 닮음 0.723,
+    베이스를 울리게만 해도 0.763 (송스크립션 0.787). xs: 기타 "탁" x 표 자리 {틱: 음} — 베이스로 보지 않는다.
+    베이스로 볼 음이 없으면 그대로 (선율, 반주)."""
+    xs = xs or {}
+    mel = sorted(melody)
+
+    def mel_at(t: int) -> int | None:
+        on = [max(ps) for t0, l, ps in mel if t0 <= t < t0 + l and ps]
+        return max(on) if on else None
+    lows: list[tuple[int, int, int]] = []
+    rest: list[Event] = []
+    for t, l, ps in sorted(accomp):
+        cand = [p for p in ps if xs.get(t) != p]
+        b = min(cand) if cand else None
+        m = mel_at(t)
+        if b is not None and b <= BASS_MAX and (m is None or m - b >= BASS_GAP) and (len(cand) > 1 or m is not None or b <= 52):
+            lows.append((t, l, b))
+            others = [p for p in ps if p != b]
+        else:
+            others = list(ps)
+        if others:
+            rest.append((t, l, others))
+    if not lows:
+        return melody, accomp
+    lower: list[Event] = []
+    for k, (t, l, b) in enumerate(lows):
+        nxt = lows[k + 1][0] if k + 1 < len(lows) else t + bar
+        end = min(nxt, t + max(l, min(bar, nxt - t)))
+        lower.append((t, max(GRID, end - t), [b]))
+    upper = clean_strums(list(melody) + rest, level, coarse_long=False)
+    return upper, lower
+
+
 def guitar_events(an: dict, level: str, segs) -> list[Event]:
     """기타 파트. 쉬운 버전이고 보컬이 있으면 코드 진행으로 새로 쓴 반주, 아니면 정리한 채보."""
     import analysis as A

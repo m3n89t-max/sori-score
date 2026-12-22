@@ -734,7 +734,12 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         if (an.get("sheet") or {}).get("video") and voc:      # 영상 악보의 아래 보표(3-9): 무슨 악기인지 모르므로 적힌 높이 그대로
             parts.append(build_part("둘째 선율", instrument.Flute(), gtr, clef.TrebleClef(), ts, end, ks=ks))
         else:
-            parts.append(build_part("기타", instrument.AcousticGuitar(), gtr_x, clef.Treble8vbClef(), ts, end, ks=ks))
+            up, lo = ([], []) if voc else R.fretted_voices([], gtr_x, int(measure), xs, level)
+            if lo:                      # 노래 없는 기타 곡: 위 성부 + 울리는 베이스 (클래식기타 적는 법, rhythm.fretted_voices)
+                parts.append(two_voice_part("기타", instrument.AcousticGuitar(), up, lo, clef.Treble8vbClef(), ts, end,
+                                            ks=ks, part_cls=stream.Part))
+            else:
+                parts.append(build_part("기타", instrument.AcousticGuitar(), gtr_x, clef.Treble8vbClef(), ts, end, ks=ks))
             TP.mark(parts[-1], xs)
     if bas:
         parts.append(build_part("베이스", instrument.ElectricBass(), bas, clef.Bass8vbClef(), ts, end, ks=ks))
