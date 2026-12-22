@@ -111,15 +111,15 @@ def read(path: str | Path) -> dict:
 HOP = 0.25
 
 
-def _frames(notes, end):
-    """0.25초 칸마다 음이름 12 + 낮은 음(베이스) 음이름 12, 울린 길이로 무게."""
+def _frames(notes, end, hop=HOP, bass=True):
+    """hop 초 칸마다 음이름 12 (+ 낮은 음(베이스) 음이름 12), 울린 길이로 무게."""
     import numpy as np
-    n = int(end / HOP) + 2
-    F = np.zeros((24, n))
+    n = int(end / hop) + 2
+    F = np.zeros((24 if bass else 12, n))
     for t, m, d, _ in notes:
-        a, b = int(max(0, t) / HOP), int(max(0, t + max(d, HOP)) / HOP) + 1
+        a, b = int(max(0, t) / hop), int(max(0, t + max(d, hop)) / hop) + 1
         F[m % 12, a:b] += 1
-        if m < 52:
+        if bass and m < 52:
             F[12 + m % 12, a:b] += 1
     norm = np.linalg.norm(F, axis=0, keepdims=True)
     return F / np.maximum(norm, 1e-9)
@@ -128,16 +128,40 @@ def _frames(notes, end):
 def warp(A, B):
     """우리 악보 초 → 견줄 악보 초 (DTW, 음이름 흐름). 두 악보가 빠르기를 다르게 적어(루바토·빠르기 바뀜) 시각이 점점
     어긋나도 같은 음악끼리 짝짓는다. 돌려주는 것: (함수, 짝지은 칸의 닮음 평균)."""
+    ea, eb = max(t + d for t, _, d, _ in A), max(t + d for t, _, d, _ in B)
+    return warp_frames(_frames(A, ea), _frames(B, eb), HOP)
+
+
+AUDIO_HOP = 0.1
+
+
+def audio_frames(path):
+    """원음 → (0.1초 칸 음이름 12, 음 시작 시각들)."""
     import librosa
     import numpy as np
-    ea, eb = max(t + d for t, _, d, _ in A), max(t + d for t, _, d, _ in B)
-    FA, FB = _frames(A, ea), _frames(B, eb)
+    from video_train import load_audio
+    sr = 22050
+    y = load_audio(Path(path), sr)
+    hop = 512
+    C = librosa.feature.chroma_cqt(y=y, sr=sr, hop_length=hop)
+    per = AUDIO_HOP * sr / hop
+    n = int(C.shape[1] / per)
+    F = np.stack([C[:, int(i * per):max(int(i * per) + 1, int((i + 1) * per))].mean(axis=1) for i in range(n)], axis=1)
+    F = F / np.maximum(np.linalg.norm(F, axis=0, keepdims=True), 1e-9)
+    on = librosa.onset.onset_detect(y=y, sr=sr, hop_length=256, units="time")
+    return F, [float(x) for x in on]
+
+
+def warp_frames(FA, FB, hop):
+    """칸 흐름 FA → FB 짝짓기 (DTW). (A 초 → B 초 함수, 짝지은 칸 닮음 평균)."""
+    import librosa
+    import numpy as np
     C = 1.0 - FA.T @ FB
     C[~FA.any(axis=0), :] = 0.5                          # 쉼 칸은 어디와도 중간 값
     C[:, ~FB.any(axis=0)] = 0.5
     _, wp = librosa.sequence.dtw(C=C)
     wp = wp[::-1]
-    xa, xb = wp[:, 0] * HOP, wp[:, 1] * HOP
+    xa, xb = wp[:, 0] * hop, wp[:, 1] * hop
     sim = float(np.mean([FA[:, i] @ FB[:, j] for i, j in wp if FA[:, i].any() and FB[:, j].any()] or [0]))
     ua, idx = np.unique(xa, return_index=True)          # 같은 우리 칸에 여럿이면 가운데
     ub = np.array([np.median(xb[xa == u]) for u in ua])
@@ -267,12 +291,44 @@ def meter_agree(ma, mb, f, end):
     return 100 * sum(at(ma, t) == at(mb, t) for t in ts) / max(1, len(ts))
 
 
-def compare(ours: str | Path, ref: str | Path, size: float = 15.0) -> dict:
+def _move(S, f):
+    return {**S, "notes": sorted((f(t), m, max(0.0, f(t + d) - f(t)), p) for t, m, d, p in S["notes"]),
+            "chords": sorted((f(t), *rest) for t, *rest in S["chords"]),
+            "meters": sorted((f(t), r) for t, r in S["meters"])}
+
+
+def onset_fit(notes, onsets, tol=0.07):
+    """악보 음 시작(같은 순간은 하나)이 원음의 음 시작과 맞는 비율: 정밀(악보 시작 중 원음에 있는 것)·재현(원음 시작 중 악보에 있는 것)."""
+    ts = sorted({round(t, 2) for t, *_ in notes})
+
+    def near(x, L):
+        j = bisect.bisect_left(L, x)
+        return (j < len(L) and abs(L[j] - x) <= tol) or (j > 0 and abs(L[j - 1] - x) <= tol)
+    hit_p = sum(near(t, onsets) for t in ts)
+    hit_r = sum(near(o, ts) for o in onsets)
+    P, R = hit_p / max(1, len(ts)), hit_r / max(1, len(onsets))
+    return {"precision": round(100 * P, 1), "recall": round(100 * R, 1), "f1": round(100 * 2 * P * R / max(1e-9, P + R), 1)}
+
+
+def compare(ours: str | Path, ref: str | Path, size: float = 15.0, audio: str | Path | None = None) -> dict:
     A, B = read(ours), read(ref)
-    f, wsim = warp(A["notes"], B["notes"])
     raw = A["notes"]
-    A = {**A, "notes": sorted((f(t), m, max(0.0, f(t + d) - f(t)), p) for t, m, d, p in raw),
-         "chords": sorted((f(t), *rest) for t, *rest in A["chords"])}
+    vs_audio = None
+    if audio:                                   # 두 악보를 각각 원음 시각에 맞춘다 (원음이 기준)
+        FX, onsets = audio_frames(audio)
+        fits = {}
+        for key, S in (("ours", A), ("ref", B)):
+            e = max(t + d for t, _, d, _ in S["notes"])
+            fn, sim = warp_frames(_frames(S["notes"], e, AUDIO_HOP, bass=False), FX, AUDIO_HOP)
+            S2 = _move(S, fn)
+            fits[key] = (S2, sim)
+        A, B = fits["ours"][0], fits["ref"][0]
+        vs_audio = {k: {"chroma": round(v[1], 3), "onsets": onset_fit(v[0]["notes"], onsets)} for k, v in fits.items()}
+        f, wsim = (lambda t: t), 1.0
+    else:
+        f, wsim = warp(A["notes"], B["notes"])
+        A = _move(A, f)
+        f = lambda t: t  # noqa: E731 — 이미 옮김
     rows = windows(A["notes"], B["notes"], size, reach=0.5)
     shifts = {int(r["from"] // size): r["shift"] for r in rows}
     end = max(t for t, *_ in B["notes"])
@@ -301,6 +357,7 @@ def compare(ours: str | Path, ref: str | Path, size: float = 15.0) -> dict:
         "bass_f1": round(f1(la, lb)[0], 1), "bass_f1_pc": round(f1(la, lb, pc=True)[0], 1),
         "meters": {"ours": A["meters"][:12], "ref": B["meters"][:12], "agree": meter_agree(A["meters"], B["meters"], f, end)},
         "warp_sim": round(wsim, 3),
+        "vs_audio": vs_audio,
         "thin_from": thin,
         "windows": rows,
         "parts": {"ours": A["parts"], "ref": B["parts"]},
@@ -314,7 +371,13 @@ def report(r: dict) -> str:
     L.append(f"빠르기  우리 {t['ours'][0]:g} / 견줄 악보 {t['ref'][0]:g}  (비율 {t['ratio']}) {t['note']}")
     L.append(f"마디 수 우리 {r['bars']['ours']} / {r['bars']['ref']}    파트 우리 {r['parts']['ours']} / {r['parts']['ref']}")
     L.append(f"마지막 음 우리 {r['end']['ours']}초 / {r['end']['ref']}초    음 수 {r['notes']['ours']} / {r['notes']['ref']}")
-    L.append(f"두 악보 맞춤(DTW) 닮음 {r['warp_sim']}")
+    if r.get("vs_audio"):
+        for k, name in (("ours", "우리"), ("ref", "견줄 악보")):
+            v = r["vs_audio"][k]
+            L.append(f"원음과 견줌 {name}: 음 성분 닮음 {v['chroma']}  음 시작 맞음 F1 {v['onsets']['f1']} "
+                     f"(악보 시작 중 원음에 있음 {v['onsets']['precision']}, 원음 시작 중 악보에 있음 {v['onsets']['recall']})")
+    else:
+        L.append(f"두 악보 맞춤(DTW) 닮음 {r['warp_sim']}")
     L.append(f"음 일치 F1 {r['f1']} (정밀 {r['precision']} 재현 {r['recall']})   음이름 F1 {r['f1_pc']}")
     L.append(f"맨 위 선율 F1 {r['melody_f1']} (음이름 {r['melody_f1_pc']})   베이스 F1 {r['bass_f1']} (음이름 {r['bass_f1_pc']})")
     m = r["meters"]
@@ -343,8 +406,9 @@ def main() -> None:
     ap.add_argument("ref")
     ap.add_argument("--window", type=float, default=15.0)
     ap.add_argument("--json")
+    ap.add_argument("--audio", help="원음 — 주면 두 악보를 각각 원음 시각에 맞추고, 원음과 얼마나 맞는지도 잰다")
     a = ap.parse_args()
-    r = compare(a.ours, a.ref, a.window)
+    r = compare(a.ours, a.ref, a.window, a.audio)
     print(report(r))
     if a.json:
         Path(a.json).write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding="utf-8")
