@@ -9,7 +9,9 @@ export type Choice =
   | { kind: "score" } // 들리는 악기 모두 (총보)
   | { kind: "solo"; instrument: SoloInstrument; count: number }; // 한 악기 (기타·클래식기타는 2~4대 중주도)
 
-export type Method = "faithful" | "easy" | "video";
+export type Method = "faithful" | "medium" | "easy" | "beginner" | "video";
+/** 방식 카드 둘(들리는 그대로 / 초보도 칠 수 있게)과 세부 난이도 슬라이더: 중급은 앞 카드, 입문은 뒤 카드에 묶인다 */
+export const cardOf = (m: Method): Method => (m === "medium" ? "faithful" : m === "beginner" ? "easy" : m);
 
 type Family = "piano" | "fretted" | "melodic";
 export type SoloInstrument =
@@ -56,7 +58,7 @@ export function toStart(
   opts: { title: string; link?: string; guitarSolo?: boolean; withPiano?: boolean },
 ): StartInput {
   const base: StartInput = {
-    arrangement: "score", instrument: "guitar", level: method === "easy" ? "easy" : "faithful", title: opts.title,
+    arrangement: "score", instrument: "guitar", level: method === "video" ? "faithful" : method, title: opts.title,
     parts: [], chord_sheet: [], lyrics_sheet: "", source_url: opts.link ?? "", sources: [],
     from_video_score: method === "video", from_sheet: false,
   };
@@ -97,6 +99,12 @@ export function methodText(c: Choice, m: Method): { title: string; body: string;
       body: "영상 화면에 나오는 악보를 읽어 그대로 옮기고, 악보에 없는 베이스·드럼·코드는 소리에서 더해요.",
       hint: "악보가 화면에 또렷하게 나오는 연주 영상에 잘 맞아요. 영상 전체를 읽어요.",
     };
+  }
+  if (m === "medium" || m === "beginner") {
+    const t = methodText(c, cardOf(m));
+    return m === "medium"
+      ? { ...t, title: `${t.title} · 중급`, body: `${t.body} 반주·베이스·드럼은 8분음표로, 화음은 4음까지 줄여요.` }
+      : { ...t, title: `${t.title} · 입문`, body: `${t.body} 선율은 한 음씩, 반주는 반 마디에 화음 하나로 더 줄여요.` };
   }
   const easy = m === "easy";
   if (c.kind === "score") {

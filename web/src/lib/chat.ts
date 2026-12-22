@@ -1,3 +1,4 @@
+import type { Level } from "./site";
 /**
  * 채팅 대화 형식 — 브라우저와 /api/chat 이 함께 쓴다.
  * 메시지는 Claude API 형식(Anthropic.Beta.BetaMessageParam) 그대로 주고받는다.
@@ -21,7 +22,7 @@ export type ChoicesInput = {
 export type StartInput = {
   arrangement: "score" | "duet" | "trio" | "quartet" | "custom";
   instrument: "guitar" | "classical";
-  level: "faithful" | "easy";
+  level: Level;
   title: string;
   parts: PartSpec[]; // custom 일 때만 쓰임
   chord_sheet: string[]; // 코드 악보에서 읽은 코드 (연주 순서). 없으면 빈 목록
@@ -49,6 +50,8 @@ export type EditInput = {
     tempo: number;
     length: number;
     style: "auto" | "strum" | "arpeggio" | "block" | "boomchick" | "";
+    tuning: "standard" | "drop_d" | "half_down" | "drop_c" | "dadgad" | "open_g" | "open_d" | "";
+    mark: "accent" | "staccato" | "tenuto" | "marcato" | "fermata" | "finger1" | "finger2" | "finger3" | "finger4" | "finger5" | "clear" | "";
   }[];
 };
 
@@ -74,7 +77,7 @@ export type RearrangeInput = {
   job_id: string;
   arrangement: "score" | "duet" | "trio" | "quartet" | "custom";
   instrument: "guitar" | "classical";
-  level: "faithful" | "easy";
+  level: Level;
   parts: PartSpec[];
   chord_sheet: string[];
   lyrics_sheet: string;

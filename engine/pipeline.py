@@ -7,7 +7,7 @@ so the web UI can show a progress bar.
     run(src, workdir, arrangement="score", instrument="guitar", level="easy", title="...", device="cuda")
 
 arrangement: "score" (총보) | "duet" | "trio" | "quartet" | "custom" (자유 편성, parts 필요 — orchestrate.py)
-level:       "faithful" (원곡 충실) | "easy" (쉬운 버전)
+level:       "faithful" (원곡 충실) | "medium" (중급) | "easy" (쉬운 버전) | "beginner" (입문) — levels.py
 
 The transcription is saved as out/analysis.json, so rearrange() can build another arrangement of the same song
 in seconds, without separating and transcribing it again.
@@ -232,13 +232,39 @@ ARRANGEMENTS = ("score", *PARTS, "custom")
 
 def arrange(an: dict, out_base: Path, arrangement: str, instrument: str, level: str, title: str,
             parts: list[dict] | None = None, edits: list[dict] | None = None) -> dict:
+    import levels
     import edits as E
+    import fretted
+    levels.ACTIVE = levels.extra(level)            # 중급·입문: 바탕 난이도로 편곡한 뒤 edits.apply_parts 에서 덜어 낸다
+    fretted.CURRENT = E.tuning(edits)              # 기타 조율: TAB·GP5 의 줄·프렛 (set_tuning)
+    try:
+        summary = _arrange_song(an, out_base, arrangement, instrument, level, title, parts, edits)
+    finally:
+        levels.ACTIVE = None
+        fretted.CURRENT = "standard"
+        import marks
+        marks.ACTIVE = None
+    if E.tuning(edits) != "standard":
+        summary["tuning"] = E.tuning(edits)
+    if levels.extra(level):
+        summary["level_step"] = level
+    return summary
+
+
+def _arrange_song(an: dict, out_base: Path, arrangement: str, instrument: str, level: str, title: str,
+                  parts: list[dict] | None, edits: list[dict] | None) -> dict:
+    import edits as E
+    import levels
     import relisten
     an, rest = relisten.apply(an, edits)           # 원음을 다시 듣고 고친 마디 (3-17): 채보 결과부터 바꾼다
     shift, rest = E.split_song(rest)
     if shift:                                      # 곡 전체 조옮김: 채보 결과를 옮긴 뒤 새 조로 편곡
         an = E.shift_analysis(an, shift)
-    summary = _arrange(an, out_base, arrangement, instrument, level, title, parts, rest, shift)
+    import written
+    if written.wanted(an, arrangement, level):     # 올린 악보(PDF·사진·MusicXML)의 파트 그대로 (3-12)
+        summary = written.build(an, arrangement, instrument, out_base, title, rest, shift)
+    else:
+        summary = _arrange(an, out_base, arrangement, instrument, levels.base(level), title, parts, rest, shift)
     summary["edits"] = E.describe(edits)
     if shift:
         summary["transpose"] = shift
@@ -248,9 +274,6 @@ def arrange(an: dict, out_base: Path, arrangement: str, instrument: str, level: 
 
 def _arrange(an: dict, out_base: Path, arrangement: str, instrument: str, level: str, title: str,
              parts: list[dict] | None, edits: list[dict], shift: int) -> dict:
-    import written
-    if written.wanted(an, arrangement, level):     # 올린 악보(PDF·사진·MusicXML)의 파트 그대로 (3-12)
-        return written.build(an, arrangement, instrument, out_base, title, edits, shift)
     if arrangement == "score":
         from score import build_score
         return build_score(an, level, out_base, title, edits)
@@ -270,11 +293,17 @@ def arrange_label(arrangement: str, parts: list[dict] | None) -> str:
     return f"{PARTS[arrangement]}중주 편곡"
 
 
+def _base(level: str) -> str:
+    import levels
+    return levels.base(level)
+
+
 def _check(arrangement: str, level: str, parts: list[dict] | None) -> None:
     if arrangement not in ARRANGEMENTS:
         raise ValueError(f"arrangement must be one of {ARRANGEMENTS}, got {arrangement}")
-    if level not in ("faithful", "easy"):
-        raise ValueError(f"level must be faithful or easy, got {level}")
+    import levels
+    if level not in levels.LEVELS:
+        raise ValueError(f"level must be one of {levels.LEVELS}, got {level}")
     if arrangement == "custom":
         import orchestrate
         orchestrate.validate(parts or [])
@@ -480,7 +509,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     A.save(an, out / "analysis.json")
     if analysis_only:
         return {"analysis": an}
-    fixed_gp5 = tab / f"guitar_{level}.gp5"
+    fixed_gp5 = tab / f"guitar_{_base(level)}.gp5"
 
     stage("arranging", arrange_label(arrangement, parts))
     base = out / "score"
@@ -507,7 +536,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     keys = list(timings)
     secs = {k: round(timings[keys[i + 1]] - timings[k], 1) for i, k in enumerate(keys[:-1])}
     return {"files": {k: str(v) for k, v in files.items()},
-            "summary": {**summary, "fingering": an["fingering"].get(level, {}), "arrangement": arrangement,
+            "summary": {**summary, "fingering": an["fingering"].get(_base(level), {}), "arrangement": arrangement,
                         "chord_sheet": an.get("chord_sheet"), "sources": srcs, "detected": auto and levels is not None,
                         "filled": {k: v.get("notes", 0) for k, v in (an.get("filled") or {}).items()}, "ai_review": an.get("ai_review"), "verify": an.get("verify"), "stem_levels": levels, "multi": multi_by, "lead": an.get("lead"),
                         "engines": engines_used(srcs, multi_by, "ours-guitar" if gtr_notes else None, lead_by, heard_parts), "lyrics": len(an.get("lyrics") or []), "lyrics_sheet": an.get("lyrics_sheet"),
@@ -662,7 +691,7 @@ if __name__ == "__main__":
     ap.add_argument("--sources", default="", help="곡에 있는 파트, 쉼표로 (vocals,guitar,bass,drums,piano). 비우면 자동 감지")
     ap.add_argument("--parts", default=None, help='custom: JSON [{"role":"melody","instrument":"flute"}, ...]')
     ap.add_argument("--instrument", choices=("guitar", "classical"), default="guitar")
-    ap.add_argument("--level", choices=("faithful", "easy"), default="easy")
+    ap.add_argument("--level", choices=("faithful", "medium", "easy", "beginner"), default="easy")
     ap.add_argument("--title", default=None)
     ap.add_argument("--device", default="cuda")
     a = ap.parse_args()

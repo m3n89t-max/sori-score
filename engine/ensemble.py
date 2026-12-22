@@ -9,6 +9,7 @@ Every part is checked against the fingering rules (engine/fingering.py) and thin
 from __future__ import annotations
 
 import argparse
+import levels
 from pathlib import Path
 
 from music21 import clef, instrument, key, layout, metadata, note, stream
@@ -34,7 +35,8 @@ def playable(ps, level):
     """Drop inner notes until the chord fits the hand (keeps top and bottom)."""
     cfg = fingering.MODES[level]
     ps = sorted(set(ps), reverse=True)
-    while ps and not fingering.beat_candidates(ps, STD, cfg):
+    import fretted
+    while ps and not fingering.beat_candidates(ps, fretted.guitar_strings(), cfg):
         if len(ps) <= 1:
             return []
         ps.pop(len(ps) // 2 if len(ps) > 2 else -1)
@@ -175,7 +177,7 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     segs = ch.shifted(segs, off)
 
     md = metadata.Metadata(title=title)
-    md.composer = f"소리악보 자동 편곡 · {name} {parts}중주 · {'쉬운 버전' if level == 'easy' else '원곡 충실'}"
+    md.composer = f"소리악보 자동 편곡 · {name} {parts}중주 · {levels.label(level)}"
     score = stream.Score()
     score.insert(0, md)
     for p in m21parts:

@@ -23,7 +23,28 @@ def fold(p: int, lo: int, hi: int) -> int:
 
 UKULELE = [69, 64, 60, 67]          # string 1..4: A4 E4 C4 G4
 GUITAR = [64, 59, 55, 50, 45, 40]   # string 1..6: E4 B3 G3 D3 A2 E2
-TUNINGS = {"ukulele": UKULELE, "guitar": GUITAR, "classical": GUITAR}
+TUNINGS = {"ukulele": UKULELE, "guitar": GUITAR, "classical": GUITAR}   # 어떤 악기가 줄 악기인지 (기타 조율은 tuning_of)
+# 기타 조율 (2026-12-22): 편집 set_tuning 으로 고른다. 1번 줄부터. 화면 web/src/lib/tab.ts TUNINGS 와 같게 둘 것
+GUITAR_TUNINGS = {
+    "standard": [64, 59, 55, 50, 45, 40],     # E A D G B E
+    "drop_d": [64, 59, 55, 50, 45, 38],       # D A D G B E
+    "half_down": [63, 58, 54, 49, 44, 39],    # E♭ A♭ D♭ G♭ B♭ E♭ (반음 내림)
+    "drop_c": [62, 57, 53, 48, 43, 36],       # C G C F A D
+    "dadgad": [62, 57, 55, 50, 45, 38],       # D A D G A D
+    "open_g": [62, 59, 55, 50, 43, 38],       # D G D G B D
+    "open_d": [62, 57, 54, 50, 45, 38],       # D A D F# A D
+}
+TUNING_NAMES = {"standard": "표준 (EADGBE)", "drop_d": "드롭 D (DADGBE)", "half_down": "반음 내림 (E♭)", "drop_c": "드롭 C (CGCFAD)",
+                "dadgad": "DADGAD", "open_g": "오픈 G (DGDGBD)", "open_d": "오픈 D (DADF#AD)"}
+CURRENT = "standard"          # pipeline.arrange 가 편곡하는 동안 고른 조율
+
+
+def guitar_strings() -> list[int]:
+    return GUITAR_TUNINGS.get(CURRENT, GUITAR)
+
+
+def tuning_of(inst: str) -> list[int]:
+    return UKULELE if inst == "ukulele" else guitar_strings()
 GM_PROGRAM = {"ukulele": 24, "guitar": 25, "classical": 24}   # GM has no ukulele: nylon guitar
 MAX_FRET = {"easy": 7, "faithful": 12}
 EN = {"ukulele": "Ukulele", "guitar": "Guitar", "classical": "Classical Guitar"}
@@ -152,7 +173,7 @@ def write_gp5(tracks: list[tuple[str, str, list, bool]], segs, key: ch.Key, temp
     song.tracks = []
     for i, (name, inst, _, _) in enumerate(tracks, start=1):
         tr = gm.Track(song, number=i, name=name, fretCount=15 if inst == "ukulele" else 20)
-        tr.strings = [gm.GuitarString(n, v) for n, v in enumerate(TUNINGS[inst], start=1)]
+        tr.strings = [gm.GuitarString(n, v) for n, v in enumerate(tuning_of(inst), start=1)]
         tr.channel.instrument = GM_PROGRAM[inst]
         tr.channel.channel = i - 1
         tr.channel.effectChannel = i - 1

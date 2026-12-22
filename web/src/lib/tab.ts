@@ -10,6 +10,22 @@ export type TabMode = "staff" | "tab" | "both";
 type Instrument = { strings: number[]; frets: number };   // 줄 음높이(MIDI): 1번 줄(가장 높은 줄)부터
 
 const GUITAR: Instrument = { strings: [64, 59, 55, 50, 45, 40], frets: 19 };
+/** 기타 조율 (engine/fretted.py GUITAR_TUNINGS 와 같게): 편집 set_tuning 으로 고른다. 1번 줄부터 */
+export const TUNINGS = {
+  standard: { label: "표준 (EADGBE)", strings: [64, 59, 55, 50, 45, 40] },
+  drop_d: { label: "드롭 D (DADGBE)", strings: [64, 59, 55, 50, 45, 38] },
+  half_down: { label: "반음 내림 (E♭)", strings: [63, 58, 54, 49, 44, 39] },
+  drop_c: { label: "드롭 C (CGCFAD)", strings: [62, 57, 53, 48, 43, 36] },
+  dadgad: { label: "DADGAD", strings: [62, 57, 55, 50, 45, 38] },
+  open_g: { label: "오픈 G (DGDGBD)", strings: [62, 59, 55, 50, 43, 38] },
+  open_d: { label: "오픈 D (DADF#AD)", strings: [62, 57, 54, 50, 45, 38] },
+} as const;
+export type Tuning = keyof typeof TUNINGS;
+/** 수정 목록에서 고른 기타 조율 (마지막 set_tuning, 없으면 표준) */
+export function tuningOf(edits?: { op: string; tuning?: string }[] | null): Tuning {
+  const t = [...(edits ?? [])].reverse().find((e) => e.op === "set_tuning")?.tuning;
+  return t && t in TUNINGS ? (t as Tuning) : "standard";
+}
 const BASS: Instrument = { strings: [43, 38, 33, 28], frets: 20 };
 const UKULELE: Instrument = { strings: [69, 64, 60, 67], frets: 15 };
 
@@ -207,14 +223,15 @@ function toTab(part: Element, inst: Instrument) {
  * 보기 방식에 맞게 MusicXML 을 바꾼다.
  * tab: 줄 악기 파트를 TAB 으로. both: 줄 악기 파트 바로 아래에 TAB 보표를 하나 더(소리는 원래 파트만).
  */
-export function applyTabMode(xml: string, mode: TabMode): string {
+export function applyTabMode(xml: string, mode: TabMode, tuning: Tuning = "standard"): string {
   if (mode === "staff") return xml;
   const doc = new DOMParser().parseFromString(xml, "application/xml");
   const parts = Array.from(doc.querySelectorAll("part-list > score-part"));
   for (const sp of parts) {
     const id = sp.getAttribute("id") ?? "";
     const name = sp.querySelector("part-name")?.textContent?.trim() ?? "";
-    const inst = fretted(name);
+    const found = fretted(name);
+    const inst = found === GUITAR && tuning !== "standard" ? { ...GUITAR, strings: [...TUNINGS[tuning].strings] } : found;
     const part = Array.from(doc.querySelectorAll("score-partwise > part")).find((p) => p.getAttribute("id") === id);
     if (!inst || !part) continue;
     if (mode === "tab") {

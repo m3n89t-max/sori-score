@@ -25,7 +25,7 @@ MARGIN = 1.0                 # 잘라 낼 소리 앞뒤 여유 (초)
 MIN_CLIP = 2.5               # 가장 짧은 소리 (초) — YourMT3+ 학습 자료는 2초(32000 샘플) 넘어야 한다
 ROLE_PROGRAM = {"piano": 0, "guitar": 25, "bass": 33, "vocals": 100, "vocal": 100}   # 역할 → GM 악기 번호 (학습 정답의 악기)
 SKIP_OPS = {"transpose", "remove_part", "set_tempo", "set_style", "set_chord", "simplify",
-            "heard", "transpose_song"}   # heard = 모델이 다시 들은 결과(사람이 고친 정답이 아님)
+            "heard", "transpose_song", "set_tuning", "set_mark"}   # heard = 모델이 다시 들은 결과(사람이 고친 정답이 아님)
 
 
 def _seconds(an: dict, off: int, tpb: int):

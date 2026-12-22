@@ -356,6 +356,8 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
         if (e.beat) out.beat = e.beat;
         if (e.tempo) out.tempo = e.tempo;
         if (e.style) out.style = e.style;
+        if (e.tuning) out.tuning = e.tuning;
+        if (e.mark) out.mark = e.mark;
         if (e.length) out.length = e.length;
         return out;
       });

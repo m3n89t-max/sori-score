@@ -65,6 +65,12 @@ export const ACCOMP_STYLES: Record<AccompStyle, string> = {
 export type PartSpec = { role: Role; instrument: OrchInstrument; style?: AccompStyle };
 
 export function describeParts(parts: PartSpec[]): string {
+  // 줄 악기 한 대(선율 + 반주가 같은 악기): 엔진이 보표 하나로 쓴다 (engine/orchestrate.py one_player)
+  const [a, b] = parts;
+  if (parts.length === 2 && a.instrument === b.instrument && ["guitar", "classical", "ukulele"].includes(a.instrument)
+    && new Set(parts.map((p) => p.role)).size === 2 && parts.every((p) => p.role === "melody" || p.role === "accomp")) {
+    return `${ORCH_INSTRUMENTS[a.instrument]} 한 대`;
+  }
   return parts
     .map((p) => `${ROLES[p.role]} ${ORCH_INSTRUMENTS[p.instrument]}${p.style && p.style !== "auto" ? `(${ACCOMP_STYLES[p.style]})` : ""}`)
     .join(" · ");
@@ -74,8 +80,11 @@ export const INSTRUMENTS = [
   { value: "classical", label: "클래식기타" },
 ] as const;
 export const LEVELS = [
-  { value: "faithful", label: "원곡 충실", hint: "모든 음을 살리고 줄·프렛만 다시 배치" },
-  { value: "easy", label: "쉬운 버전", hint: "7프렛 안에서, 어려운 화음은 정리" },
+  // 쉬운 쪽으로 차례대로 (engine/levels.py, 슬라이더 순서)
+  { value: "faithful", label: "원곡 충실", hint: "들린 음을 모두 적어요 (16분음표까지)" },
+  { value: "medium", label: "중급", hint: "선율은 그대로, 반주·베이스·드럼은 8분음표로 · 화음은 4음(피아노는 한 손 3음)까지" },
+  { value: "easy", label: "쉬운 버전", hint: "8분음표까지 · 기타는 7프렛 안 · 노래 반주는 코드로 쉽게 다시 써요" },
+  { value: "beginner", label: "입문", hint: "선율은 한 음씩 · 반 마디에 화음 하나(3음) · 베이스는 반 마디에 한 음 · 드럼은 4분음표" },
 ] as const;
 
 export type Arrangement = (typeof ARRANGEMENTS)[number]["value"];

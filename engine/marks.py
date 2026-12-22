@@ -1,0 +1,91 @@
+"""음에 붙이는 표시 (2026-12-22, 송스크립션 편집 화면 참고): 아티큘레이션과 손가락 번호.
+
+편집 set_mark {part, bar, bar_end, index, note, mark}:
+  index 가 있으면 그 마디의 n번째 음(화음이면 note 로 고른 한 음, 없으면 화음 전체),
+  index 가 0 이면 bar~bar_end 의 모든 음. mark 는 MARKS 의 하나, "clear" 는 표시를 지운다.
+
+음 목록(t, l, ps)에는 표시 자리가 없다. 그래서 edits.apply_parts 가 수정을 다 넣은 뒤 역할마다 {(틱, 음높이): [표시]} 를
+`ACTIVE` 에 남기고, 악보를 쓰는 score.build_part 가 넘겨받은 음 목록과 가장 많이 겹치는 역할의 표시를 붙인다
+(피아노는 손을 나눈 뒤라도 같은 (틱, 음높이) 라 찾는다). 같은 순간 같은 음이 다른 파트에도 있어도 그 파트에는 안 붙는다.
+"""
+from __future__ import annotations
+
+MARKS = ("accent", "staccato", "tenuto", "marcato", "fermata", "finger1", "finger2", "finger3", "finger4", "finger5")
+NAMES = {"accent": "악센트", "staccato": "스타카토", "tenuto": "테누토", "marcato": "마르카토", "fermata": "늘임표",
+         "finger1": "손가락 1", "finger2": "손가락 2", "finger3": "손가락 3", "finger4": "손가락 4", "finger5": "손가락 5",
+         "clear": "표시 지움"}
+
+ACTIVE: dict[str, dict] | None = None      # {역할: {"pairs": {(t, p)}, "marks": {(t, p): [표시]}}}
+
+
+def collect(parts: dict[str, list], marked: dict[str, dict]) -> None:
+    """apply_parts 끝: 역할별 음과 표시를 남긴다. 표시가 하나도 없으면 비운다."""
+    global ACTIVE
+    if not any(marked.values()):
+        ACTIVE = None
+        return
+    ACTIVE = {}
+    for role, ev in parts.items():
+        pairs = {(int(t), int(p)) for t, _, ps in ev for p in ps}
+        mk = {k: v for k, v in (marked.get(role) or {}).items() if k in pairs and v}
+        ACTIVE[role] = {"pairs": pairs, "marks": mk}
+
+
+def mark(ev, e: dict, measure: int, store: dict) -> None:
+    """set_mark 한 건을 store {(t, p): [표시]} 에 넣는다."""
+    import edits as E
+    if e.get("index"):
+        i = E._nth(ev, e, measure)
+        if i is None:
+            return
+        t, _, ps = ev[i]
+        targets = [(t, E.pick(ps, e.get("note")))] if e.get("note") else [(t, p) for p in ps]
+    else:
+        targets = [(t, p) for t, _, ps in ev if E._in_bars(t, e, measure) for p in ps]
+    for t, p in targets:
+        cur = store.setdefault((int(t), int(p)), [])
+        m = e["mark"]
+        if m == "clear":
+            cur.clear()
+        elif m.startswith("finger"):
+            cur[:] = [x for x in cur if not x.startswith("finger")] + [m]
+        elif m in cur:
+            cur.remove(m)            # 같은 표시를 다시 누르면 지운다
+        else:
+            cur.append(m)
+
+
+def for_events(events) -> dict[tuple[int, int], list[str]]:
+    """build_part 가 받은 음 목록에 붙일 표시: 가장 많이 겹치는 역할의 것."""
+    if not ACTIVE or not events:
+        return {}
+    pairs = {(int(t), int(p)) for t, _, ps in events for p in (ps if isinstance(ps, (list, tuple)) else [ps])}
+    best, n = None, 0
+    for role, d in ACTIVE.items():
+        k = len(pairs & d["pairs"])
+        if k > n:
+            best, n = role, k
+    if best is None or n < 0.6 * len(pairs):
+        return {}
+    return {k: v for k, v in ACTIVE[best]["marks"].items() if k in pairs}
+
+
+def attach(obj, t: int, ps, found: dict) -> None:
+    """music21 음표·화음에 표시를 붙인다. 화음은 아티큘레이션은 화음에, 손가락 번호는 그 음에."""
+    if not found:
+        return
+    from music21 import articulations as A, expressions as X
+    kinds = {"accent": A.Accent, "staccato": A.Staccato, "tenuto": A.Tenuto, "marcato": A.StrongAccent}
+    seen: set[str] = set()
+    notes = list(getattr(obj, "notes", [])) or [obj]
+    for p in ps:
+        for m in found.get((int(t), int(p)), []):
+            if m.startswith("finger"):
+                target = next((n for n in notes if getattr(n.pitch, "midi", None) == p), obj)
+                target.articulations.append(A.Fingering(int(m[-1])))
+            elif m not in seen:
+                seen.add(m)
+                if m == "fermata":
+                    obj.expressions.append(X.Fermata())
+                else:
+                    obj.articulations.append(kinds[m]())

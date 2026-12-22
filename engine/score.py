@@ -6,6 +6,7 @@ guitar tab was written on, so every part lines up bar for bar.
 from __future__ import annotations
 
 import argparse
+import levels
 import json
 from pathlib import Path
 
@@ -349,6 +350,8 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
         for t_k, k in (ks if isinstance(ks, list) else [(0, ks)]):
             part.insert(t_k / TPB, key.KeySignature(k.sharps))
     events = sorted(e for e in events if e[0] >= 0)
+    import marks as MK
+    found = {} if drums else MK.for_events(events)          # 악센트·스타카토·손가락 번호 (set_mark)
     for i, (t, length, ps) in enumerate(events):
         nxt = events[i + 1][0] if i + 1 < len(events) else end_tick
         length = max(GRID, min(length, nxt - t))
@@ -364,6 +367,7 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
             if isinstance(inst, instrument.Piano) and max(ps) - min(ps) > HAND_SPAN:
                 obj.expressions.append(expressions.ArpeggioMark())     # 한 손에 안 닿는 화음: 굴려 치기
         obj.duration = duration.Duration(q)
+        MK.attach(obj, t, ps, found)
         part.insert(t / TPB, obj)
     if not events or events[-1][0] < end_tick:
         filler = note.Rest(quarterLength=1)
@@ -486,7 +490,7 @@ def tab_part(gtr, level: str, ts, end_tick: int, xs: dict[int, int] | None = Non
     xs: 막고 치는 소리(taps.py) — 그 줄에 x 음머리, pipeline.render_pdf 가 TAB 의 X 로 바꾼다."""
     import fretted
     import taps as TP
-    fr = fretted.with_taps(fretted.fret_events(gtr, level, fretted.GUITAR), xs or {})
+    fr = fretted.with_taps(fretted.fret_events(gtr, level, fretted.guitar_strings()), xs or {})
     evs, frets, tap_at = [], {}, {}
     for t, l, sf in fr:
         ps = [fretted.GUITAR[s_ - 1] + (f or 0) for s_, f in sf]      # f None = x (개방현 자리에 적는다)
@@ -522,11 +526,14 @@ def _tab_numbers(xml: Path, frets: dict[int, dict[int, tuple[int, int]]]) -> Non
                     div = int(el.findtext("divisions"))
                 sd = el.find("staff-details")
                 if sd is not None and sd.find("staff-tuning") is None:
-                    for i, p in enumerate(reversed([64, 59, 55, 50, 45, 40])):   # 6번 줄(E2)부터
+                    import fretted
+                    for i, p in enumerate(reversed(fretted.guitar_strings())):   # 6번 줄부터 (고른 조율)
                         tu = ET.SubElement(sd, "staff-tuning", line=str(i + 1))
-                        n_ = ["C", "C", "D", "D", "E", "F", "F", "G", "G", "A", "A", "B"][p % 12]
+                        n_ = ["C", "D", "D", "E", "E", "F", "G", "G", "A", "A", "B", "B"][p % 12]   # 내림표 이름 (E♭ 조율)
                         ET.SubElement(tu, "tuning-step").text = n_
-                        ET.SubElement(tu, "tuning-octave").text = str(p // 12 - 1)
+                        if p % 12 in (1, 3, 6, 8, 10):
+                            ET.SubElement(tu, "tuning-alter").text = "-1"
+                        ET.SubElement(tu, "tuning-octave").text = str((p + (1 if p % 12 in (1, 3, 6, 8, 10) else 0)) // 12 - 1)
             elif el.tag == "backup":
                 cur -= int(el.findtext("duration") or 0)
             elif el.tag == "forward":
@@ -687,7 +694,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         if not as_written and an.get("origin") != "sheet" else [(0, ckey)]
     ks = [(t, k.m21()) for t, k in keys]
     md = metadata.Metadata(title=title)
-    md.composer = "소리악보 자동 채보" + (" · 쉬운 버전" if level == "easy" else " · 원곡 충실")
+    md.composer = "소리악보 자동 채보 · " + levels.label(level)
     score = stream.Score()
     score.insert(0, md)
     parts = []
@@ -773,7 +780,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     tab_path = None
     if gtr:   # TAB that matches the staff (the Guitab tab is at the raw rhythm / old tempo)
         tab_path = out.with_name(out.name + "_tab.gp5")
-        fretted.write_gp5([("Guitar", "guitar", fretted.with_taps(fretted.fret_events(gtr, level, fretted.GUITAR), xs), False)],
+        fretted.write_gp5([("Guitar", "guitar", fretted.with_taps(fretted.fret_events(gtr, level, fretted.guitar_strings()), xs), False)],
                           segs, ckey, bpm, bpb, TPB, end, title, tab_path)
     parts_path = out.with_name(out.name + "_parts.json")
     E.write_parts(parts_path, roles, segs, ckey, measure, bpm)

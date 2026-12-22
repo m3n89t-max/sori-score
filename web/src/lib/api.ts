@@ -33,10 +33,20 @@ export type JobStatus = {
   edit_error?: string | null; // 마지막 수정을 적용하지 못한 까닭 (악보는 수정 전 그대로)
 };
 
+/** 음에 붙이는 표시 (engine/marks.py MARKS) — 같은 표시를 다시 고르면 지워진다 */
+export const MARKS = [
+  { value: "accent", label: ">", name: "악센트" },
+  { value: "staccato", label: "·", name: "스타카토" },
+  { value: "tenuto", label: "−", name: "테누토" },
+  { value: "marcato", label: "^", name: "마르카토" },
+  { value: "fermata", label: "𝄐", name: "늘임표" },
+] as const;
+export type Mark = (typeof MARKS)[number]["value"] | "finger1" | "finger2" | "finger3" | "finger4" | "finger5" | "clear";
+
 /** 악보 부분 수정 한 건 (3-3). 쓰지 않는 값은 비워 둔다. engine/edits.py 와 같은 뜻 */
 export type ScoreEdit = {
   op: "set_pitch" | "delete_note" | "transpose" | "clear" | "simplify" | "set_chord" | "remove_part" | "set_tempo" | "set_style"
-    | "add_note" | "set_length" | "write_bars" | "transpose_song" | "heard";
+    | "add_note" | "set_length" | "write_bars" | "transpose_song" | "heard" | "set_tuning" | "set_mark";
   part?: string; // melody·accomp·piano·bass·harmony·drums. 같은 역할이 둘이면 "accomp 1"·"accomp 2" 로 하나만
   bar?: number;
   bar_end?: number;
@@ -47,6 +57,8 @@ export type ScoreEdit = {
   beat?: number;
   tempo?: number;
   style?: "auto" | "strum" | "arpeggio" | "block" | "boomchick";
+  tuning?: string; // set_tuning: 기타 조율 (lib/tab.ts TUNINGS)
+  mark?: Mark; // set_mark: 음에 붙이는 표시 (engine/marks.py). index 0 이면 bar~bar_end 의 모든 음
   note?: number; // set_pitch·delete_note: 화음 안에서 고칠 음 (MIDI 번호). 없으면 맨 윗음
   length?: number; // add_note·set_length: 길이(박)
   notes?: [number, number, number[]][]; // write_bars: [bar 첫 박부터 틱, 길이 틱, 음들]
@@ -60,7 +72,7 @@ export type ScoreEdit = {
 };
 
 /** 다른 편성으로 다시 편곡할 때도 따라가는 수정 (engine/edits.py SONG_OPS) */
-export const SONG_OPS: ScoreEdit["op"][] = ["heard", "transpose_song", "set_tempo", "set_chord", "set_style"];
+export const SONG_OPS: ScoreEdit["op"][] = ["heard", "transpose_song", "set_tempo", "set_chord", "set_style", "set_tuning"];
 export const songEdits = (edits?: ScoreEdit[] | null) => (edits ?? []).filter((e) => SONG_OPS.includes(e.op));
 
 export type FileKind = "musicxml" | "midi" | "pdf" | "tab_pdf" | "gp5" | "analysis" | "parts" | "mp3";

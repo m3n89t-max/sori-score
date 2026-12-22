@@ -1,5 +1,6 @@
 "use client";
 
+import { MARKS, type Mark } from "@/lib/api";
 import { useState } from "react";
 import type { ScoreEdit } from "@/lib/api";
 import {
@@ -240,6 +241,25 @@ export function NoteBox({
       <Btn disabled={busy} danger onClick={() => onEdit({ op: "delete_note", part, bar: note.bar, index: note.index, note: note.note }, null)}>
         지우기
       </Btn>
+      {!asWritten && !isDrums(note.role) && (
+        <span className="flex flex-wrap items-center gap-1" role="group" aria-label="표시">
+          <span className="ml-1 text-xs text-muted">표시</span>
+          {MARKS.map((m) => (
+            <Btn key={m.value} disabled={busy} label={`${m.name} (다시 누르면 지움)`} onClick={() => onEdit({ op: "set_mark", part, bar: note.bar, index: note.index, note: note.note, mark: m.value }, note)}>
+              {m.label}
+            </Btn>
+          ))}
+          <span className="ml-1 text-xs text-muted">손가락</span>
+          {[1, 2, 3, 4, 5].map((f) => (
+            <Btn key={f} disabled={busy} label={`손가락 번호 ${f}`} onClick={() => onEdit({ op: "set_mark", part, bar: note.bar, index: note.index, note: note.note, mark: `finger${f}` as Mark }, note)}>
+              {f}
+            </Btn>
+          ))}
+          <Btn disabled={busy} label="이 음의 표시 모두 지우기" onClick={() => onEdit({ op: "set_mark", part, bar: note.bar, index: note.index, note: note.note, mark: "clear" }, note)}>
+            표시 지움
+          </Btn>
+        </span>
+      )}
       <span className="hidden text-xs text-muted xl:inline">키보드: ↑↓ 반음 · Shift+↑↓ 옥타브 · ←→ 옆 음 · Del 지우기</span>
     </div>
   );

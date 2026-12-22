@@ -31,7 +31,9 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보·편곡 도우
   악기: 피아노 piano, 기타 guitar, 클래식기타 classical, 우쿨렐레 ukulele, 가야금 gayageum, 바이올린 violin, 비올라 viola, 첼로 cello, 콘트라베이스 contrabass, 베이스기타 bass_guitar, 플루트 flute, 오보에 oboe, 클라리넷 clarinet, 알토색소폰 alto_sax, 테너색소폰 tenor_sax, 트럼펫 trumpet, 호른 horn, 트롬본 trombone, 바순 bassoon.
   같은 악기를 여러 역할에 쓸 수 있고(예: 피아노 혼자 멜로디·반주·베이스 → 큰보표 하나), 이조악기(클라리넷·색소폰·트럼펫·호른)는 자동으로 기보음으로 바뀝니다. 드럼은 자유 편성에 없습니다.
   가야금은 25현 가야금(7음 조율) 기준입니다. 악보의 조표에 맞춰 줄을 고르고, 임시표가 붙은 음은 왼손으로 줄을 눌러 냅니다. 오선보로 나오며(정간보는 아직 없음), 듣기 소리는 비슷한 악기(고토) 소리로 대신합니다. 혼자 치는 악보는 위 보표(선율)를 오른손, 아래 보표(반주)를 왼손으로 칩니다. 12현(산조·정악) 가야금이라고 하면 5음 조율이라 그대로 치기 어려운 음이 있을 수 있다고 알려 줍니다.
-- 난이도: 원곡 충실(faithful) / 쉬운 버전(easy).
+- 표시: 악센트·스타카토·테누토·마르카토·늘임표·손가락 번호는 edit_score 의 set_mark 로 붙입니다(음은 그대로, 드럼 제외). 한 음이면 index, 구간 전체면 index 0 과 bar~bar_end.
+- 기타 조율: 사용자가 드롭 D·반음 내림 등 조율을 말하면 edit_score 의 set_tuning 으로 바꿉니다(standard·drop_d·half_down·drop_c·dadgad·open_g·open_d). 음높이는 그대로이고 TAB·GP5 의 줄·프렛만 그 조율로 다시 매깁니다. 기타 파트가 있는 악보에서만 씁니다.
+- 난이도 네 단계 (쉬운 쪽으로): 원곡 충실(faithful) / 중급(medium: 선율은 그대로, 반주·베이스·드럼은 8분음표로, 화음은 4음까지) / 쉬운 버전(easy) / 입문(beginner: 선율 한 음씩, 반 마디에 화음 하나, 베이스는 반 마디에 한 음, 드럼은 4분음표). 처음 물을 때는 지금처럼 두 가지(들리는 그대로 / 초보도 칠 수 있게)로 묻고, 사용자가 "조금 쉽게", "아주 쉽게", "중간 정도" 같이 말하면 중급·입문을 씁니다. 악보 작업실의 편곡 탭에도 네 단계 슬라이더가 있습니다.
 - 결과 카드에서 ▶ 버튼으로 악보를 바로 들을 수 있습니다(파트 탭을 고르면 그 파트만, 빠르기 50·75·100%, 음표를 누르면 그 자리부터).
 - 결과 카드의 "MP3 만들기"를 누르면 악보대로 연주한 소리를 MP3 로 받을 수 있고, 휴대폰에서는 "카톡·문자로 보내기"로 바로 공유됩니다(처음 만들 때 30초 안팎).
 - 기타·우쿨렐레 파트가 있으면 TAB PDF 가 같이 나오고, 우쿨렐레는 코드 운지표(C=0003, Am=2000 등)가 붙습니다.
@@ -158,7 +160,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
             type: "object",
             additionalProperties: false,
             properties: {
-              op: { type: "string", enum: ["set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "remove_part", "set_tempo", "set_style", "add_note", "set_length", "transpose_song"] },
+              op: { type: "string", enum: ["set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "remove_part", "set_tempo", "set_style", "add_note", "set_length", "transpose_song", "set_tuning", "set_mark"] },
               part: { type: "string", enum: [...PART_ENUM, ""], description: "set_chord·set_tempo·transpose_song 은 빈 문자열" },
               bar: { type: "integer", description: "시작 마디(1부터). set_tempo·remove_part·transpose_song 은 0" },
               bar_end: { type: "integer", description: "끝 마디(포함). 한 마디면 bar 와 같게, 곡 끝까지면 9999" },
@@ -174,8 +176,18 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
                 enum: ["auto", "strum", "arpeggio", "block", "boomchick", ""],
                 description: "set_style: 반주법 (part 는 accomp). 그 밖에 빈 문자열",
               },
+              tuning: {
+                type: "string",
+                enum: ["standard", "drop_d", "half_down", "drop_c", "dadgad", "open_g", "open_d", ""],
+                description: "set_tuning: 기타 조율 (TAB 의 줄·프렛만 바뀌고 음은 그대로, part 는 빈 문자열). 그 밖에 빈 문자열",
+              },
+              mark: {
+                type: "string",
+                enum: ["accent", "staccato", "tenuto", "marcato", "fermata", "finger1", "finger2", "finger3", "finger4", "finger5", "clear", ""],
+                description: "set_mark: 음에 붙이는 표시 (악센트·스타카토·테누토·마르카토·늘임표·손가락 번호 1~5, clear 는 지움. 같은 표시를 다시 주면 지워짐). index 가 0 이면 bar~bar_end 의 모든 음. 그 밖에 빈 문자열",
+              },
             },
-            required: ["op", "part", "bar", "bar_end", "index", "pitch", "semitones", "chord", "beat", "tempo", "length", "style"],
+            required: ["op", "part", "bar", "bar_end", "index", "pitch", "semitones", "chord", "beat", "tempo", "length", "style", "tuning", "mark"],
           },
         },
       },
@@ -235,7 +247,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
       properties: {
         arrangement: { type: "string", enum: ["score", "duet", "trio", "quartet", "custom"] },
         instrument: { type: "string", enum: ["guitar", "classical"], description: "기타 중주의 악기. 그 밖에는 guitar" },
-        level: { type: "string", enum: ["faithful", "easy"] },
+        level: { type: "string", enum: ["faithful", "medium", "easy", "beginner"] },
         title: { type: "string", description: "곡 제목. 링크 채보에서 모르면 빈 문자열" },
         source_url: { type: "string", description: "링크 채보면 사용자가 준 [링크] 그대로. 파일 첨부면 빈 문자열" },
         sources: {
@@ -288,7 +300,7 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
         job_id: { type: "string", description: "원본 작업 번호" },
         arrangement: { type: "string", enum: ["score", "duet", "trio", "quartet", "custom"] },
         instrument: { type: "string", enum: ["guitar", "classical"], description: "기타 중주의 악기. 그 밖에는 guitar" },
-        level: { type: "string", enum: ["faithful", "easy"] },
+        level: { type: "string", enum: ["faithful", "medium", "easy", "beginner"] },
         lyrics_sheet: {
           type: "string",
           description: "가사 악보(사진·PDF·글)에서 읽은 가사를 부르는 순서대로 펼친 글 (반복 구간도 실제로 부르는 만큼). 없으면 빈 문자열",

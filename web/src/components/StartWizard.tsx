@@ -4,11 +4,12 @@
  * 단계별로 악보 만들기 (2026-12-22): 곡 고르기(파일·링크·녹음) → 오디오 자르기 → 악기 → 방식 → 확인.
  * AI 대화 없이 버튼으로 정해 바로 변환을 시작한다. 편성 규칙은 lib/wizard.ts.
  */
+import LevelSlider from "@/components/LevelSlider";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { StartInput } from "@/lib/chat";
 import { LINK_NOTICE, UPLOAD_LIMITS, findMediaLink, isYouTubeLink } from "@/lib/site";
 import {
-  INSTRUMENTS, choiceLabel, etaText, fitClip, fmtTime, hasCount, instrumentOf, methodText, parseTime, toStart,
+  INSTRUMENTS, cardOf, choiceLabel, etaText, fitClip, fmtTime, hasCount, instrumentOf, methodText, parseTime, toStart,
   type Choice, type Method,
 } from "@/lib/wizard";
 
@@ -310,13 +311,19 @@ export default function StartWizard(p: Props) {
               {(["faithful", "easy", ...(videoOk ? (["video"] as Method[]) : [])] as Method[]).map((k) => {
                 const t = methodText(choice, k);
                 return (
-                  <button key={k} type="button" aria-pressed={m === k} onClick={() => setMethod(k)} className={card(m === k)}>
+                  <button key={k} type="button" aria-pressed={!!m && cardOf(m) === k} onClick={() => setMethod(k)} className={card(!!m && cardOf(m) === k)}>
                     <span className="block font-medium">{t.title}</span>
                     <span className="mt-1 block text-sm">{t.body}</span>
                     <span className="mt-1 block text-xs text-muted">{t.hint}</span>
                   </button>
                 );
               })}
+              {m && m !== "video" && (
+                <div className="rounded-2xl border border-line bg-white px-4 py-3">
+                  <p className="mb-1 text-sm font-medium">세부 난이도 <span className="font-normal text-muted">(그대로 두어도 돼요)</span></p>
+                  <LevelSlider value={m} onChange={(l) => setMethod(l)} />
+                </div>
+              )}
               {src && isVideo(src.file.name) && p.looking && <p className="px-1 text-xs text-muted">영상 화면에 악보가 있는지 살피는 중…</p>}
               {m === "video" && clip && duration && (clip[0] > 0.05 || clip[1] < duration - 0.05) && (
                 <p className="px-1 text-xs text-muted">영상 속 악보는 영상 전체를 읽어요(고른 구간은 쓰지 않아요).</p>

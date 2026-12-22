@@ -1,5 +1,6 @@
 "use client";
 
+import { tuningOf } from "@/lib/tab";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import JobCard from "../JobCard";
 import { Downloads, ResultNotes, ScoreBlock } from "../ResultPanel";
@@ -909,6 +910,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
               accessKey={key}
               version={version}
               viewer={{ selection, playingBar: now?.bar ?? null, onPick: pickOnScore }}
+              tuning={tuningOf(serverEdits)}
             />
           </div>
         </div>

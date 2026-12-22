@@ -1,6 +1,8 @@
 /**
  * 악보 작업실(3-14)의 계산: 악보 틱 ↔ 원음 시각, 마디 자리, 수정 미리 적용(서버 engine/edits.py 와 같은 규칙).
  */
+import { MARKS } from "./api";
+import { TUNINGS, type Tuning } from "./tab";
 import type { ScoreEdit } from "./api";
 import { noteName, ROLE_KO, type PartsJson } from "./score-text";
 import { ORCH_INSTRUMENTS, type PartSpec } from "./site";
@@ -318,6 +320,8 @@ export function describeEdit(e: ScoreEdit): string {
     case "write_bars": return `${bars}${role} 직접 편집`;
     case "simplify": return `${bars}${role} 단순하게`;
     case "heard": return `${bars}원음을 다시 듣고 고침`;
+    case "set_mark": return `${bars}${role} ${e.index ? `${e.index}번째 음` : "모든 음"} ${e.mark === "clear" ? "표시 지움" : e.mark?.startsWith("finger") ? `손가락 ${e.mark.slice(-1)}` : MARKS.find((m) => m.value === e.mark)?.name ?? e.mark}`;
+    case "set_tuning": return `기타 조율 → ${TUNINGS[(e.tuning ?? "standard") as Tuning]?.label ?? e.tuning}`;
     case "set_chord": return `${bars}${e.beat && e.beat > 1 ? `${e.beat}박 ` : ""}코드 → ${e.chord}`;
     default: return e.op;
   }

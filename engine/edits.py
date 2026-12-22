@@ -20,6 +20,8 @@ op            필요한 값
   heard       bar, bar_end, parts({채보 결과의 파트: 음 목록}), drop, beats, added, removed, moved  → 원음을 다시 듣고 고친 마디
               (relisten.py 가 만든다. 채보 결과에 먼저 적용되므로 어느 편성에나 이어진다)
   transpose_song semitones  → 곡 전체 조옮김 (코드·조표 포함, 드럼 제외). 새 조로 다시 편곡한다 (split_song)
+  set_mark    part, bar, bar_end, index(0 = 구간의 모든 음), note, mark(marks.MARKS·clear)  → 악센트·스타카토·손가락 번호 (marks.py)
+  set_tuning  tuning(standard·drop_d·half_down·drop_c·dadgad·open_g·open_d)  → 기타 조율 (TAB·GP5 의 줄·프렛, fretted.py)
   set_style   part(accomp), style(strum·arpeggio·block·boomchick·auto), bar·bar_end(없으면 곡 전체)  → 반주법 (accomp.py)
 """
 from __future__ import annotations
@@ -30,9 +32,9 @@ from pathlib import Path
 
 TPB = 960
 OPS = ("set_pitch", "delete_note", "transpose", "clear", "simplify", "set_chord", "remove_part", "set_tempo", "set_style",
-       "add_note", "set_length", "write_bars", "transpose_song", "heard")
-SONG_OPS = ("heard", "transpose_song", "set_tempo", "set_chord", "set_style")     # 다른 편성으로 다시 편곡할 때도 따라가는 수정 (음 하나하나가 아닌 것)
-NO_PART = ("set_chord", "set_tempo", "transpose_song", "heard")
+       "add_note", "set_length", "write_bars", "transpose_song", "heard", "set_tuning", "set_mark")
+SONG_OPS = ("heard", "transpose_song", "set_tempo", "set_chord", "set_style", "set_tuning")     # 다른 편성으로 다시 편곡할 때도 따라가는 수정 (음 하나하나가 아닌 것)
+NO_PART = ("set_chord", "set_tempo", "transpose_song", "heard", "set_tuning")
 HEARD_PARTS = ("melody", "piano", "bass", "guitar_easy", "guitar_faithful")      # heard: 채보 결과(analysis)의 파트
 MAX_SHIFT = 11              # 조옮김 한 번에 반음 수 (옥타브는 파트별 transpose 로)
 MAX_LENGTH = 16             # 음 길이 상한 (박)
@@ -129,6 +131,28 @@ def validate(edits) -> list[dict]:
                 c["bar"] = max(1, int(e["bar"]))
                 c["bar_end"] = max(c["bar"], int(e.get("bar_end") or c["bar"]))
             out.append(c)
+            continue
+        if op == "set_mark":
+            import marks as MK
+            base = str(e.get("part") or "").partition(" ")[0]
+            if base not in PARTS or base == "drums":
+                raise ValueError(f"set_mark 의 part 는 {PARTS[:-1]} 중 하나 (받은 값: {e.get('part')})")
+            if e.get("mark") not in (*MK.MARKS, "clear"):
+                raise ValueError(f"mark 는 {MK.MARKS} 또는 clear (받은 값: {e.get('mark')})")
+            bar = int(e.get("bar") or 0)
+            if bar < 1 or bar > 2000:
+                raise ValueError("bar 는 1 이상의 마디 번호")
+            c.update(part=e["part"], bar=bar, bar_end=max(bar, int(e.get("bar_end") or bar)), index=max(0, int(e.get("index") or 0)),
+                     mark=e["mark"])
+            if e.get("note"):
+                c["note"] = _midi(e["note"])
+            out.append(c)
+            continue
+        if op == "set_tuning":
+            import fretted
+            if e.get("tuning") not in fretted.GUITAR_TUNINGS:
+                raise ValueError(f"tuning 은 {tuple(fretted.GUITAR_TUNINGS)} 중 하나 (받은 값: {e.get('tuning')})")
+            out.append({**c, "tuning": e["tuning"]})
             continue
         if op == "transpose_song":
             n = int(e.get("semitones") or 0)
@@ -356,9 +380,17 @@ def _write(ev, e: dict, measure: int, poly: bool):
 
 def apply_parts(parts: dict[str, list], edits: list[dict], measure: int) -> dict[str, list]:
     """역할 → 이벤트 목록(악보 좌표, 마디 1 = 틱 0)에 편집을 순서대로 적용한다."""
-    out = {k: [tuple(x) for x in v] for k, v in parts.items()}
+    import levels
+    import marks as MK
+    out = {k: [tuple(x) for x in v] for k, v in levels.thin(parts, measure).items()}   # 중급·입문: 수정 전에 덜어 낸다
+    marked: dict[str, dict] = {}
     for e in edits or []:
         op = e["op"]
+        if op == "set_mark":                     # 표시는 음을 바꾸지 않는다: 악보를 쓸 때 붙인다 (marks.py)
+            for role, ev in out.items():
+                if hits(role, e["part"]):
+                    MK.mark(ev, e, measure, marked.setdefault(role, {}))
+            continue
         if op in NO_PART or op == "set_style":   # set_style 은 반주를 만들 때 (accomp.style_lookup), 조옮김은 split_song
             continue
         for role, ev in out.items():
@@ -400,6 +432,7 @@ def apply_parts(parts: dict[str, list], edits: list[dict], measure: int) -> dict
                     continue
                 ps2 = sorted({p for p in ps if p != top} | {new}) if len(ps) > 1 else [new]
                 out[role] = ev[:i] + [(t, l, ps2)] + ev[i + 1:]
+    MK.collect(out, marked)
     return out
 
 
@@ -436,6 +469,11 @@ def tempo(edits: list[dict], default: int) -> int:
     return default
 
 
+def tuning(edits: list[dict] | None) -> str:
+    """고른 기타 조율 (마지막 set_tuning, 없으면 표준)."""
+    return next((e["tuning"] for e in reversed(edits or []) if e.get("op") == "set_tuning"), "standard")
+
+
 def describe(edits: list[dict]) -> list[str]:
     out = []
     for e in edits or []:
@@ -468,6 +506,15 @@ def describe(edits: list[dict]) -> list[str]:
             out.append(f"{e['bar']}마디 {e['part']} {e['index']}번째 음 길이 {e['length']:g}박")
         elif op == "write_bars":
             out.append(f"{e['bar']}~{e['bar_end']}마디 {e['part']} 직접 편집")
+        elif op == "set_mark":
+            import marks as MK
+            what = f"{e['index']}번째 음" if e.get("index") else "모든 음"
+            end = e.get("bar_end") or e["bar"]
+            where = f"{e['bar']}~{end}마디" if end > e["bar"] and not e.get("index") else f"{e['bar']}마디"
+            out.append(f"{where} {e['part']} {what} {MK.NAMES[e['mark']]}")
+        elif op == "set_tuning":
+            import fretted
+            out.append(f"기타 조율 → {fretted.TUNING_NAMES[e['tuning']]}")
         elif op == "set_style":
             ko = {"auto": "곡에 맞춰 자동", "strum": "스트로크", "arpeggio": "아르페지오", "block": "길게 누르는 코드",
                   "boomchick": "쿵짝"}[e["style"]]

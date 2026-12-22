@@ -20,6 +20,7 @@ Every part is written at sounding pitch and converted to written pitch at the en
 from __future__ import annotations
 
 import argparse
+import levels
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -287,7 +288,23 @@ def validate(parts: list[dict]) -> list[dict]:
     return out
 
 
+FRETTED_SOLO = ("guitar", "classical", "ukulele")
+
+
+def one_player(parts: list[dict]) -> str | None:
+    """줄 악기 한 대(선율 + 반주를 같은 악기 하나로): 그 악기 이름. 이때는 한 사람이 치므로 보표 하나(두 성부)·TAB 하나로
+    쓴다 (2026-12-22: '기타 한 대'가 기타 1·기타 2 두 보표로 나와 두 대처럼 보였다)."""
+    if len(parts) != 2 or {p["role"] for p in parts} != {"melody", "accomp"}:
+        return None
+    inst = parts[0]["instrument"]
+    return inst if inst in FRETTED_SOLO and parts[1]["instrument"] == inst else None
+
+
 def describe(parts: list[dict]) -> str:
+    solo = one_player(parts)
+    if solo:
+        acc = next(p for p in parts if p["role"] == "accomp")
+        return f"{CATALOG[solo].ko} 한 대 (멜로디·반주{'·' + AC.STYLE_KO[acc['style']] if acc.get('style') and acc['style'] != 'auto' else ''})"
     return ", ".join(f"{ROLE_KO[p['role']]} {CATALOG[p['instrument']].ko}"
                      + (f"({AC.STYLE_KO[p['style']]})" if p.get("style") else "") for p in parts)
 
@@ -417,9 +434,18 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     piano_roles = [(p, ev) for p, ev in content if p["instrument"] == "piano"]
     m21parts, groups, seen = [], [], set()
     numbered: dict[str, int] = {}
+    solo = one_player(parts)
     for p, ev in content:
         name_inst = p["instrument"]
         inst = CATALOG[name_inst]
+        if solo:                                 # 줄 악기 한 대: 선율(꼬리 위)·반주(꼬리 아래) 한 보표
+            got = {q["role"]: e for q, e in content}
+            part = two_voice_part(inst.ko, inst.make(), got["melody"], got["accomp"], inst.clef(), ts, end,
+                                  ks=[(t, k.m21()) for t, k in keys], part_cls=stream.Part)
+            if xs:
+                TP.mark(part, xs)
+            m21parts.append(part)
+            break
         if name_inst == "piano":
             if "piano" in seen:
                 continue
@@ -483,7 +509,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
 
     score = stream.Score()
     md = metadata.Metadata(title=title)
-    md.composer = f"소리악보 자동 편곡 · {describe(parts)} · {'쉬운 버전' if level == 'easy' else '원곡 충실'}"
+    md.composer = f"소리악보 자동 편곡 · {describe(parts)} · {levels.label(level)}"
     score.insert(0, md)
     for p in m21parts:
         score.insert(0, p)
@@ -525,15 +551,21 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
         TP.silent_xml(out.with_suffix(".musicxml"))
     # TAB for guitar / ukulele parts (ukulele: chord diagrams on the accompaniment)
     tab_tracks = []
-    for i, (p, ev) in enumerate(content):
+    tab_src = list(enumerate(content))
+    if solo:                                     # 한 대: TAB 도 한 트랙 (반주에 붙은 x 표 포함)
+        got = {q["role"]: (i, e) for i, (q, e) in enumerate(content)}
+        acc_i = got["accomp"][0]
+        tab_src = [(acc_i, ({"instrument": solo, "role": "accomp"}, _merge(got["melody"][1], plain if xs else got["accomp"][1])))]
+        plain = tab_src[0][1][1]
+    for i, (p, ev) in tab_src:
         if p["instrument"] in fretted.TUNINGS and ev:
             mine = xs if i == tapped else {}
             ev = plain if mine else ev
-            name = f"{fretted.EN[p['instrument']]} - {p['role'].capitalize()}"   # GP5 text is single-byte
+            name = fretted.EN[p["instrument"]] if solo else f"{fretted.EN[p['instrument']]} - {p['role'].capitalize()}"   # GP5 text is single-byte
             diagrams = p["instrument"] == "ukulele" and (p["role"] == "accomp" or not any(
                 q["instrument"] == "ukulele" and q["role"] == "accomp" for q in parts))
             tab_tracks.append((name, p["instrument"], fretted.with_taps(
-                fretted.fret_events(ev, level, fretted.TUNINGS[p["instrument"]]), mine), diagrams))
+                fretted.fret_events(ev, level, fretted.tuning_of(p["instrument"])), mine), diagrams))
     tab_path = None
     if tab_tracks:
         tab_path = out.with_name(out.name + "_tab.gp5")

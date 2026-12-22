@@ -7,7 +7,7 @@ import { refreshProfile, useAuth } from "@/lib/auth";
 import { history } from "@/lib/history";
 import { LoginButtons } from "./AccountBox";
 import { extractPart, listParts, prepareForVerovio } from "@/lib/musicxml";
-import { applyTabMode, fretted, type TabMode } from "@/lib/tab";
+import { applyTabMode, fretted, tuningOf, type TabMode, type Tuning } from "@/lib/tab";
 
 const VIEW_KEY = "sori.scoreView";
 const VIEWS: { value: TabMode; label: string }[] = [
@@ -34,7 +34,7 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
   return (
     <div className="mt-4 space-y-4">
       <ResultNotes status={status} />
-      <ScoreBlock apiUrl={apiUrl} jobId={jobId} accessKey={accessKey} version={status.version ?? 0} reloadKey={unlocked} playable={!preview} />
+      <ScoreBlock apiUrl={apiUrl} jobId={jobId} accessKey={accessKey} version={status.version ?? 0} reloadKey={unlocked} playable={!preview} tuning={tuningOf(status.edits)} />
       {preview && (
         <UnlockBox
           jobId={jobId}
@@ -53,8 +53,9 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
 
 /** 파트 탭 + 보기(오선보·TAB) + 악보. 작업실에서는 고른 마디 표시·마디 누르기가 더해진다. */
 export function ScoreBlock({
-  apiUrl, jobId, accessKey, version, reloadKey, playable = true, viewer,
+  apiUrl, jobId, accessKey, version, reloadKey, playable = true, viewer, tuning = "standard",
 }: {
+  tuning?: Tuning; // 기타 조율 (TAB 보기의 줄·프렛)
   apiUrl: string;
   jobId: string;
   accessKey: string;
@@ -94,8 +95,8 @@ export function ScoreBlock({
   const canTab = parts.some((p) => (chosen === "all" || p.id === chosen) && fretted(p.name));
   const mode: TabMode = canTab ? view : "staff";
   const shown = useMemo(
-    () => (xml ? prepareForVerovio(applyTabMode(chosen !== "all" ? extractPart(xml, chosen) : xml, mode)) : null),
-    [xml, chosen, mode],
+    () => (xml ? prepareForVerovio(applyTabMode(chosen !== "all" ? extractPart(xml, chosen) : xml, mode, tuning)) : null),
+    [xml, chosen, mode, tuning],
   );
   function chooseView(v: TabMode) {
     setView(v);
