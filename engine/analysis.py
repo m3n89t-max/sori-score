@@ -98,6 +98,9 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         heard = compound._sources(stems)
         grid = compound.fix(grid, stems, heard)
         grid = steady.fix(grid, heard, stems)      # 추적이 중간에 한 박 놓쳐 마디선이 밀린 곡
+        if multi_notes is not None:                # 합주곡: 3박·4박을 오가는 곡의 마디선 (barlines.py)
+            import barlines
+            grid = barlines.fix(grid, str(mix or stems / "input.wav"), [n for n in multi_notes if n[3] != 128])
         grid.backbeat = steady.backbeat(heard, grid)
     except Exception as e:  # noqa: BLE001 — 실패하면 추적한 박 그대로
         import sys
@@ -187,6 +190,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
                  "tab_shift": int(grid.tab_shift), "tempo": int(grid.tempo),
                  "meters": [list(map(int, m)) for m in getattr(grid, "meters", [])],
                  **({"compound": True} if grid.compound else {}),
+                 **({"barlines": True} if getattr(grid, "barlines", False) else {}),
                  **({"backbeat": grid.backbeat} if getattr(grid, "backbeat", None) else {})},
         "melody": melody,
         "vocal_stats": {"noise_removed": quiet + dropped, "octave_slips_fixed": moved},

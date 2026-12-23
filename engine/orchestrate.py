@@ -578,7 +578,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     tab_path = None
     if tab_tracks:
         tab_path = out.with_name(out.name + "_tab.gp5")
-        fretted.write_gp5(tab_tracks, segs, key, bpm, bpb, TPB, end, title, tab_path)
+        fretted.write_gp5(tab_tracks, segs, key, bpm, measure, TPB, end, title, tab_path)
     parts_path = out.with_name(out.name + "_parts.json")
     E.write_parts(parts_path, roles, segs, key, measure, bpm)
     return {"arrangement": "custom", "parts": parts, "tab_gp5": str(tab_path) if tab_path else None, "description": describe(parts), "key": str(key),

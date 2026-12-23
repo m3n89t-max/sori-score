@@ -166,6 +166,18 @@ def _pieces(start16: int, n16: int, bar16: int):
                 break
 
 
+def _bar_pieces(start16: int, n16: int, starts: list[int]):
+    """_pieces 와 같지만 마디마다 길이가 달라도 된다. starts: 마디 시작(16분)과 곡 끝."""
+    import bisect
+    end = min(start16 + n16, starts[-1])
+    while start16 < end:
+        b = bisect.bisect_right(starts, start16) - 1
+        stop = min(end, starts[b + 1])
+        for p16, d, value, dotted in _pieces(start16 - starts[b], stop - start16, starts[b + 1] - starts[b]):
+            yield p16 + starts[b], d, value, dotted
+        start16 = stop
+
+
 def _chord_effect(beat, seg: ch.Segment, key: ch.Key):
     shape = SHAPES.get((seg.root, seg.quality))
     if shape is None:
@@ -180,12 +192,16 @@ def _chord_effect(beat, seg: ch.Segment, key: ch.Key):
     beat.effect.chord = c
 
 
-def write_gp5(tracks: list[tuple[str, str, list, bool]], segs, key: ch.Key, tempo: int, beats_per_bar: int, tpb: int,
+def write_gp5(tracks: list[tuple[str, str, list, bool]], segs, key: ch.Key, tempo: int, measure: int, tpb: int,
               end_tick: int, title: str, path) -> None:
-    """tracks: [(name, instrument, fretted events, show chord diagrams)] -> .gp5"""
+    """tracks: [(name, instrument, fretted events, show chord diagrams)] -> .gp5
+    measure: 한 마디 틱 또는 rhythm.Bars (곡 중간 박자표 바뀜: 마디마다 제 길이)"""
+    import bisect
+    import rhythm as R
     g16 = tpb // 4
-    bar16 = beats_per_bar * 4
-    n_bars = max(1, -(-end_tick // (bar16 * g16)))
+    n_bars = max(1, R.bar_number(measure, max(0, end_tick - 1)))
+    starts = [R.bar_start(measure, n) // g16 for n in range(1, n_bars + 2)]      # 마디 시작(16분), 끝 하나 더
+    total = starts[-1]
     song = gm.Song()
     song.title = title
     song.tempo = int(round(tempo))
@@ -203,7 +219,7 @@ def write_gp5(tracks: list[tuple[str, str, list, bool]], segs, key: ch.Key, temp
         song.newMeasure()
         h = song.measureHeaders[-1]
         h.number = b + 1
-        h.timeSignature.numerator = beats_per_bar
+        h.timeSignature.numerator = (starts[b + 1] - starts[b]) // 4
         h.timeSignature.denominator.value = 4
 
     chord_segs = sorted((s for s in segs if s.root >= 0), key=lambda s: s.tick)
@@ -213,9 +229,9 @@ def write_gp5(tracks: list[tuple[str, str, list, bool]], segs, key: ch.Key, temp
         timeline: list[tuple[int, int, list]] = []
         evs = sorted(((t // g16, max(1, length // g16), fr) for t, length, fr in events), key=lambda e: e[0])
         for i, (s16, n16, fr) in enumerate(evs):
-            nxt = evs[i + 1][0] if i + 1 < len(evs) else n_bars * bar16
+            nxt = evs[i + 1][0] if i + 1 < len(evs) else total
             n16 = min(n16, nxt - s16)
-            if n16 > 0 and s16 < n_bars * bar16:
+            if n16 > 0 and s16 < total:
                 timeline.append((s16, n16, fr))
         cursor = 0
         items: list[tuple[int, int, list | None]] = []
@@ -224,13 +240,12 @@ def write_gp5(tracks: list[tuple[str, str, list, bool]], segs, key: ch.Key, temp
                 items.append((cursor, s16 - cursor, None))
             items.append((s16, n16, fr))
             cursor = s16 + n16
-        if cursor < n_bars * bar16:
-            items.append((cursor, n_bars * bar16 - cursor, None))
+        if cursor < total:
+            items.append((cursor, total - cursor, None))
         for s16, n16, fr in items:
             first = True
-            for p16, d, value, dotted in _pieces(s16, n16, bar16):
-                measure = tr.measures[p16 // bar16]
-                voice = measure.voices[0]
+            for p16, d, value, dotted in _bar_pieces(s16, n16, starts):
+                voice = tr.measures[bisect.bisect_right(starts, p16) - 1].voices[0]
                 beat = gm.Beat(voice)
                 beat.duration = gm.Duration(value=value, isDotted=dotted)
                 if fr is None:

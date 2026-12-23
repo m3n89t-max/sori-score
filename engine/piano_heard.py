@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import bisect
+from dataclasses import replace
 
 import analysis as A
 import chords as ch
@@ -160,9 +161,14 @@ def solo(an: dict, level: str, segs, scale, sung: list | None, fit, written: lis
     if bass or name != "piano":
         left = [(t, l, _hand(ps)) for t, l, ps in left]
     if level == "easy":
-        bpb, bpm = int(an["grid"]["num_beats"]), float(an["grid"].get("tempo") or 100)
+        bpm = float(an["grid"].get("tempo") or 100)
         melody = R.clean_line(melody, "easy")
-        inner, left = [], _easy_left(left, segs, bpb, bpm, bool(an["grid"].get("compound")))
+        whole, heard_left, left, inner = R.bars(an), left, [], []
+        for a, b, k in whole.spans(max([t + l for t, l, _ in heard_left] + [s.tick + s.length for s in segs] + [0])):
+            part = [(t - a, l, ps) for t, l, ps in heard_left if a <= t < b]
+            under = [replace(s, tick=max(s.tick, a) - a, length=min(s.tick + s.length, b) - max(s.tick, a))
+                     for s in segs if s.tick < b and s.tick + s.length > a]
+            left += [(t + a, l, ps) for t, l, ps in _easy_left(part, under, k, bpm, whole.compound)]
     return {"source": name, "melody": melody, "inner": inner, "left": left}
 
 

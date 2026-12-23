@@ -388,9 +388,10 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
         obj.duration = duration.Duration(q)
         MK.attach(obj, t, ps, found)
         part.insert(t / TPB, obj)
-    if not events or events[-1][0] < end_tick:
-        filler = note.Rest(quarterLength=1)
-        part.insert((end_tick - TPB) / TPB, filler)
+    # 마지막 마디까지 쉼표로 채움 — 끝 음이 아직 울리면 그 뒤부터 (겹치면 마지막 마디가 넘친다)
+    tail = min(TPB, end_tick - max(events[-1][0] + max(GRID, events[-1][1]), 0)) if events else TPB
+    if tail > 0:
+        part.insert((end_tick - tail) / TPB, note.Rest(quarterLength=tail / TPB))
     part.makeRests(fillGaps=True, inPlace=True, timeRangeFromBarDuration=True)
     return part
 
@@ -832,7 +833,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     if gtr:   # TAB that matches the staff (the Guitab tab is at the raw rhythm / old tempo)
         tab_path = out.with_name(out.name + "_tab.gp5")
         fretted.write_gp5([("Guitar", "guitar", fretted.with_taps(fretted.fret_events(gtr, level, fretted.guitar_strings()), xs), False)],
-                          segs, ckey, bpm, bpb, TPB, end, title, tab_path)
+                          segs, ckey, bpm, measure, TPB, end, title, tab_path)
     parts_path = out.with_name(out.name + "_parts.json")
     E.write_parts(parts_path, roles, segs, ckey, measure, bpm, {"melody": -12} if k == 12 and voc else None)
     return {"key": str(ckey), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,

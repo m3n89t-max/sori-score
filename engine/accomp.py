@@ -148,7 +148,7 @@ def _boomchick(t0: int, length: int, v: list[int], bpb: int, compound: bool = Fa
 
 
 def write(segs, an: dict, family: str, level: str, style: str = "auto", style_at=None, density: float | None = None,
-          lo: int = 40, hi: int = 83) -> list:
+          lo: int = 40, hi: int = 83, at: tuple[int, int] | None = None) -> list:
     """코드 진행 → 반주 이벤트 (tick, length, [pitches]). style_at(tick) 가 있으면 구간마다 그 반주법(없으면 style)."""
     bpb = int(an["grid"]["num_beats"])
     bpm = float(an["grid"].get("tempo") or 100)
@@ -158,8 +158,11 @@ def write(segs, an: dict, family: str, level: str, style: str = "auto", style_at
     compound = bool(an["grid"].get("compound"))
     unit = TPB // 2 if (level != "easy" or bpm < 100 or compound) else TPB
     out = []
+    if R.bars(an).runs and at is None:             # 곡 중간 박자표 바뀜: 구간마다 그 박자·마디선으로
+        return R.per_meter(an, segs, lambda s, k, a: write(s, an, family, level, style, style_at, density, lo, hi, (k, a)))
+    bpb, shift = at or (bpb, 0)
     for t, length, seg in _chunks(segs, bpb):
-        st = (style_at(t) if style_at else None) or auto
+        st = (style_at(t + shift) if style_at else None) or auto
         if st == "auto":
             st = choose(an, family)
         v = voicing(seg, family, level, lo, hi)

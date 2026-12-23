@@ -147,6 +147,8 @@ def fast_sections(an: dict) -> list[tuple[int, int]]:
     g = an["grid"]
     if an.get("origin") == "sheet" or g.get("compound"):
         return []
+    if any((k * n) % g["num_beats"] for _, k, n in g.get("meters") or []) or g.get("barlines"):
+        return []                                # 마디선이 주 박자의 배수가 아닌 곡 (barlines.py)
     bar = g["num_beats"] * TPB
     ons = _onsets_for_tempo(an)
     if len(ons) < 80:
@@ -585,7 +587,7 @@ def detect_meters(act, main: int, origin: int) -> list[list[int]]:
 
 class Bars(int):
     """한 마디 틱(주 박자, int 로 그대로 쓰임) + 곡 중간 박자표 바뀜 runs [(시작 틱, 박 수, 마디 수)].
-    runs 는 늘 원래 마디선 자리로 돌아오므로(detect_meters) 그 밖의 마디선은 주 박자의 배수 그대로다."""
+    detect_meters 의 runs 는 원래 마디선 자리로 돌아오지만 barlines.py 의 것은 아니다 — 마디선은 늘 이 클래스로 셀 것."""
 
     def __new__(cls, measure: int, runs=()):
         o = super().__new__(cls, int(measure))
@@ -630,10 +632,23 @@ class Bars(int):
         """(마디 안 몇째 박(0부터), 그 마디 박 수)."""
         if not self.runs:
             return (t // TPB) % self.main, self.main
+        a = 0
         for s, k, n in self.runs:
             if s <= t < s + n * k * TPB:
                 return ((t - s) // TPB) % k, k
-        return (t // TPB) % self.main, self.main
+            if t >= s:
+                a = s + n * k * TPB
+        return ((t - a) // TPB) % self.main, self.main
+
+    def spans(self, until: int) -> list[tuple[int, int, int]]:
+        """박자표가 같은 구간 [(시작 틱, 끝 틱, 박 수), ...]. 첫 구간은 틱 0 앞(못갖춘마디)까지 품는다."""
+        out, a = [], -1000 * int(self)
+        for s, k, n in self.runs:
+            if s > a:
+                out.append((a, s, self.main))
+            a = s + n * k * TPB
+            out.append((s, a, k))
+        return out + [(a, max(until, a) + int(self), self.main)]
 
     def time_signatures(self):
         """music21 에 넣을 박자표: 바뀜이 없으면 '4/4', 있으면 [(틱, '3/4'), ...]."""
@@ -642,7 +657,11 @@ class Bars(int):
             return ts
         out = [(0, ts)]
         for s, k, n in self.runs:
-            out += [(s, f"{k}/4"), (s + n * k * TPB, ts)]
+            if out[-1][0] == s:                 # 바로 이어지는 구간: 같은 자리에 박자표 두 개가 붙지 않게
+                out.pop()
+            if not out or out[-1][1] != f"{k}/4":
+                out.append((s, f"{k}/4"))
+            out.append((s + n * k * TPB, ts))
         return out
 
 
@@ -653,6 +672,22 @@ def bars(an: dict, off: int = 0) -> Bars:
     b = Bars(g["num_beats"] * TPB, runs)
     b.compound = bool(g.get("compound"))
     return b
+
+
+def per_meter(an: dict, segs, write) -> list[Event]:
+    """코드 진행으로 새로 쓰는 반주·베이스: write(segs, 박 수, 밀린 틱)를 박자표가 같은 구간마다 그 마디선에 맞춰 부른다.
+    segs 는 채보 결과 좌표(마디 번호용 off 를 더하기 전). 박자표가 안 바뀌는 곡은 한 번 그대로."""
+    m = bars(an)
+    if not m.runs or not segs:
+        return write(segs, m.main, 0)
+    from dataclasses import replace
+    out: list[Event] = []
+    for a, b, k in m.spans(max(s.tick + s.length for s in segs)):
+        part = [replace(s, tick=max(s.tick, a) - a, length=min(s.tick + s.length, b) - max(s.tick, a))
+                for s in segs if s.tick < b and s.tick + s.length > a]
+        if part:
+            out += [(t + a, l, ps) for t, l, ps in write(part, k, a)]
+    return out
 
 
 def bar_start(measure: int, n: int) -> int:
@@ -921,10 +956,10 @@ def guitar_events(an: dict, level: str, segs) -> list[Event]:
         tempo = float(an["grid"].get("tempo") or 120)
         gtr = drop_retriggers(gtr, min(RETRIGGER, int(RETRIGGER_SEC * tempo / 60 * TPB)))
     if not gtr:                       # 반주 기타가 없으면(리드시트 악보, 기타 없는 곡) 코드로 반주를 쓴다
-        return strum_pattern(segs, an["grid"]["num_beats"], 1.0, compound=bool(an["grid"].get("compound")))
+        return per_meter(an, segs, lambda s, k, _: strum_pattern(s, k, 1.0, compound=bool(an["grid"].get("compound"))))
     if level == "easy" and parts_present(an)["vocals"]:
-        return strum_pattern(segs, an["grid"]["num_beats"], strum_density(gtr, an["grid"]["num_beats"]),
-                             compound=bool(an["grid"].get("compound")))
+        dense = strum_density(gtr, an["grid"]["num_beats"])
+        return per_meter(an, segs, lambda s, k, _: strum_pattern(s, k, dense, compound=bool(an["grid"].get("compound"))))
     if level == "faithful" and an.get("origin") == "sheet":   # 악보에 적힌 박자 그대로 (셋잇단은 격자에 안 맞는다)
         return sorted((int(t), int(l), sorted(ps)) for t, l, ps in gtr if ps and l > 0)
     return clean_strums(gtr, level, coarse_long=not an["grid"].get("compound"))   # 6/8 의 큰 박(1.5박)은 4분 격자에 없다   # 6/8 의 큰 박(1.5박)은 4분 격자에 없다
@@ -932,9 +967,8 @@ def guitar_events(an: dict, level: str, segs) -> list[Event]:
 
 def bass_line(an: dict, level: str, segs) -> list[Event]:
     import analysis as A
-    bpb = an["grid"]["num_beats"]
     if level == "easy" or not parts_present(an)["bass"]:
-        return root_bass(segs, bpb)
+        return per_meter(an, segs, lambda s, k, _: root_bass(s, k))
     return clean_line(A.events(an, "bass"), level, max_gap=TPB // 2)
 
 

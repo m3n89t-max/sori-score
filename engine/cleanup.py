@@ -111,6 +111,23 @@ def drop_doubling(piano, melody, tpb: int = TPB, near: int | None = None):
     return out, dropped, above
 
 
+def onto_barline(events, starts, tpb: int = TPB):
+    """마디선 바로 앞 16분에서 시작해 마디선을 넘어 반 박 넘게 울리는 음을 첫 박으로 옮긴다. starts: 새 코드가 시작하는
+    마디선 {틱: 코드 음이름들} — 그 코드의 음일 때만 (새 화음이 살짝 앞서 들린 것. 진짜 당김음이 많은 곡은 부르지 않는다)."""
+    g = tpb // 4
+    there = {(t, p) for t, _, ps in events for p in ps}
+    out, moved = [], 0
+    for t, d, p in _flat(events):
+        pcs = starts.get(t + g)
+        if pcs and d - g >= tpb // 2 and p % 12 in pcs:
+            moved += 1
+            if (t + g, p) in there:             # 첫 박에 같은 음이 이미 있다
+                continue
+            t, d = t + g, d - g
+        out.append([t, d, p])
+    return _group(out), moved
+
+
 def clean_analysis(an: dict, tpb: int | None = None) -> dict:
     """an["melody"]·an["piano"] 를 제자리에서 정리하고 요약을 an["cleanup"] 에 남긴다."""
     tpb = tpb or an.get("tpb") or TPB
@@ -125,5 +142,14 @@ def clean_analysis(an: dict, tpb: int | None = None) -> dict:
         if mel:
             piano, rep["piano_doubling_dropped"], rep["piano_above_dropped"] = drop_doubling(piano, mel, tpb)
         an["piano"] = piano
+    if (an.get("grid") or {}).get("barlines"):      # 마디선을 화음으로 다시 세운 곡 (barlines.py)
+        import analysis as A
+        import rhythm as R
+        segs = [c for c in A.chord_data(an)[0] if c.root >= 0]
+        lines = set(R.bars(an).starts(max((c.tick for c in segs), default=0)))
+        starts = {c.tick: c.pcs for c in segs if c.tick in lines}
+        for k in ("melody", "piano"):
+            if an.get(k):
+                an[k], rep[f"{k}_onto_barline"] = onto_barline(an[k], starts, tpb)
     an["cleanup"] = rep
     return rep

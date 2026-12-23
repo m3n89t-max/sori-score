@@ -334,7 +334,7 @@ def _band(an: dict, n: int, level: str, segs, gtr: list[Event], line: list[Event
     mid = split(rest, n - 1 - len(low))
     vs = [top] + mid + low
     if n >= 3:                                   # 맨 아래: 빈 곳은 코드의 근음
-        vs[-1], info["bass_fill"] = fill_gaps(vs[-1], _root_notes(segs, bpb), sounding, end)
+        vs[-1], info["bass_fill"] = fill_gaps(vs[-1], R.per_meter(an, segs, lambda s, k, _: _root_notes(s, k)), sounding, end)
     k = n - 2 if n >= 3 else 1                   # 반주를 맡은 성부 (3중주 2번, 4중주 3번, 2중주 2번)
     written = AC.write(segs, an, "guitar", level, lo=45 if n >= 3 else 40)
     vs[k], info["chord_fill"] = fill_gaps(vs[k], balance.keep_under(written, top, 40), sounding, end)
