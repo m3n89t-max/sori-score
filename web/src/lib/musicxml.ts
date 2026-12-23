@@ -126,3 +126,33 @@ export function rolesByPart(xml: string, parts: Record<string, [number, number, 
   }
   return out;
 }
+
+type RoleNotes = Record<string, [number, number, number[]][]>;
+
+/**
+ * 고른 보표(id)에 적힌 음만 남긴 역할별 음. 합주 총보는 두 역할(멜로디·합주)을 악기마다 여러 보표로 나눠 적어
+ * (engine/orchestra.py) 역할만으로는 한 보표를 골라 들을 수 없다. 역할과 보표가 하나씩 맞는 악보면 null.
+ */
+export function notesOfPart(xml: string, id: string, parts: RoleNotes, tpb: number): RoleNotes | null {
+  const ids = listParts(xml).map((p) => p.id);
+  const roles = Object.values(parts).filter((ev) => ev.length).length;
+  if (ids.length <= roles || !ids.includes(id)) return null;
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  const all = ids.map((i) => partOnsets(doc, i, tpb));
+  const first = (ts: number[]) => ts.reduce((a, b) => Math.min(a, b), Infinity);
+  const shift = first(all.flatMap((o) => o.map(([t]) => t))) - first(Object.values(parts).flatMap((ev) => ev.map(([t]) => t)));
+  if (!Number.isFinite(shift)) return null;
+  const near = tpb / 8; // 32분음표 안
+  const here = new Set(all[ids.indexOf(id)].map(([t, pc]) => `${Math.round(t / near)}:${pc}`));
+  const has = (t: number, p: number) => {
+    const k = Math.round((t + shift) / near);
+    const pc = ((p % 12) + 12) % 12;
+    return [k - 1, k, k + 1].some((x) => here.has(`${x}:${pc}`));
+  };
+  return Object.fromEntries(
+    Object.entries(parts).map(([role, ev]) => [
+      role,
+      ev.map(([t, l, ps]) => [t, l, ps.filter((p) => has(t, p))] as [number, number, number[]]).filter((e) => e[2].length),
+    ]),
+  );
+}

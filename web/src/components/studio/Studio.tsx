@@ -9,7 +9,7 @@ import { currentProfile } from "@/lib/auth";
 import { MAX_RELISTEN_BARS, editJob, fetchParts, fetchSound, fetchTimeline, logArrangement, relistenJob, type JobStatus, type ScoreEdit } from "@/lib/api";
 import { ComparePlayer, decodeMono, peaksOf, type CompareMode, type CompareTrack, type Where } from "@/lib/compare-player";
 import { history, useHistory, type HistoryItem } from "@/lib/history";
-import { rolesByPart } from "@/lib/musicxml";
+import { notesOfPart, rolesByPart } from "@/lib/musicxml";
 import type { PartsJson } from "@/lib/score-text";
 import { ARRANGEMENTS, LEVELS } from "@/lib/site";
 import {
@@ -217,19 +217,24 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
     () => (base && done ? partInfos(base.data, done.arrangement, done.instrument, done.parts).filter((i) => base.data.parts[i.role].length) : []),
     [done, base],
   );
+  // 합주 총보처럼 보표가 역할보다 많은 악보: 고른 보표에 적힌 음만
+  const staffOnly = useMemo(
+    () => (tab === "score" && scorePart.id !== "all" && scorePart.xml && base ? notesOfPart(scorePart.xml, scorePart.id, base.data.parts, base.data.tpb) : null),
+    [tab, scorePart, base],
+  );
   const tracks = useMemo<CompareTrack[]>(() => {
     if (!data || !map) return [];
     const back = data.transpose ?? 0; // 조옮김한 악보는 원음 높이로 되돌려 견준다
     return infos.map((i) => ({
       role: i.role,
       program: i.program,
-      notes: (data.parts[i.role] ?? []).flatMap(([t, l, ps]) => {
+      notes: ((staffOnly ?? data.parts)[i.role] ?? []).flatMap(([t, l, ps]) => {
         const time = map.toSec(t);
         const sound = data.sounding?.[i.role] ?? 0; // 남자 노래는 한 옥타브 낮게 소리 남
         return ps.map((p) => ({ midi: isDrums(i.role) ? p : p - back + sound, time, duration: map.toSec(t + l) - time }));
       }),
     }));
-  }, [data, map, infos]);
+  }, [data, map, infos, staffOnly]);
   const orig = map?.synced ? sound : null;
   const summary = (done?.summary ?? {}) as { written?: boolean; key?: string; tempo?: number; check_bars?: number[]; sheet?: { check_bars?: number[] }; verify?: { bars?: number[] } | null };
   const asWritten = !!summary.written;
@@ -246,10 +251,10 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   }, [orig]);
   // 악보에서 한 파트만 고르면 그 보표에 적힌 역할만 소리 낸다 (멜로디만 보면 멜로디만 들림)
   const offScore = useMemo(() => {
-    if (scorePart.id === "all" || !scorePart.xml || !base) return NONE;
+    if (scorePart.id === "all" || !scorePart.xml || !base || staffOnly) return NONE;
     const mine = new Set(rolesByPart(scorePart.xml, base.data.parts, base.data.tpb)[scorePart.id] ?? []);
     return mine.size ? new Set(infos.map((i) => i.role).filter((r) => !mine.has(r))) : NONE;
-  }, [scorePart, base, infos]);
+  }, [scorePart, base, infos, staffOnly]);
   useEffect(() => {
     const off = tab === "compare" ? new Set([...muted, ...offScore]) : tab === "score" ? offScore : NONE; // 파트 끄기는 비교 듣기에서만
     getPlayer().setMuted(off);

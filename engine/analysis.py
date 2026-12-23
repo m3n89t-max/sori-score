@@ -166,6 +166,8 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
     if multi_notes is not None:
         import multi
         melody, piano, lead = multi.build(multi_notes, grid)
+        import orchestra
+        by = orchestra.heard_by(multi_notes, grid)      # 음마다 들린 악기 무리: 총보를 악기대로 나눠 적는다
         want = {"lead", "piano"}
     lyr = []
     if melody and stem("vocals"):
@@ -193,6 +195,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
                  **({"barlines": True} if getattr(grid, "barlines", False) else {}),
                  **({"backbeat": grid.backbeat} if getattr(grid, "backbeat", None) else {})},
         "melody": melody,
+        **({"heard_by": by} if multi_notes is not None else {}),
         "vocal_stats": {"noise_removed": quiet + dropped, "octave_slips_fixed": moved},
         "guitar": guitar,
         "fingering": fing,

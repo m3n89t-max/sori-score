@@ -464,6 +464,48 @@ def two_voice_part(name, inst, upper, lower, clef_obj, ts, end_tick, ks=None, pa
     return part
 
 
+def orchestra_parts(own: dict, parts: list, groups: list, ts, end: int, ks) -> None:
+    """들린 악기 무리마다 보표 (orchestra.split): 목관·금관은 한 줄, 피아노는 큰보표, 현악기는 선율·안쪽 화음·낮은 음 세 줄."""
+    import orchestra as OR
+    import rhythm as R
+
+    def staff(name, short, inst, ev, clf, cls=stream.Part):
+        if inst.transposition is not None:                   # 실음으로 적는다
+            inst.transposition = None
+        p = build_part(name, inst, ev, clf, ts, end, ks=ks, part_cls=cls)
+        inst.partAbbreviation = short
+        parts.append(p)
+        return p
+    for f, short, make in (("wood", "목관", instrument.Clarinet), ("brass", "금관", instrument.Trumpet)):
+        if f in own:
+            ev = OR.join(own[f]["melody"], own[f]["rest"])
+            low = sorted(p for _, _, ps in ev for p in ps)
+            staff(OR.KO[f], short, make(), ev, clef.TrebleClef() if low[len(low) // 2] >= 57 else clef.BassClef())
+    if "piano" in own:
+        mel, rest = own["piano"]["melody"], own["piano"]["rest"]
+        top = {(t, p) for t, _, ps in mel for p in ps}
+        rh, lh = R.split_hands(OR.join(mel, rest), TPB, top)
+        up = [(t, l, [p for p in ps if (t, p) in top]) for t, l, ps in rh]
+        inner = [(t, l, [p for p in ps if (t, p) not in top]) for t, l, ps in rh]
+        up, inner = [e for e in up if e[2]], [e for e in inner if e[2]]
+        inner, lh = HD.fit_hands(inner, [e for e in lh if e[2]], up)
+        ps_r = two_voice_part("피아노", instrument.Piano(), up, inner, clef.TrebleClef(), ts, end, ks=ks)
+        ps_l = build_part("피아노", instrument.Piano(), [e for e in lh if e[2]], clef.BassClef(), ts, end, ks=ks, part_cls=stream.PartStaff)
+        parts += [ps_r, ps_l]
+        groups.append(layout.StaffGroup([ps_r, ps_l], name="피아노", abbreviation="Pno.", symbol="brace", barTogether=True))
+    if "strings" in own:
+        mid, low = R.ensemble_hands(own["strings"]["rest"])
+        mine = []
+        for name, short, inst, ev, clf in (
+                ("멜로디 (현악기)", "선율", instrument.Violin(), own["strings"]["melody"], clef.TrebleClef()),
+                ("현악 화음", "화음", instrument.Viola(), [e for e in mid if e[2]], clef.TrebleClef()),
+                ("현악 저음", "저음", instrument.Violoncello(), [e for e in low if e[2]], clef.BassClef())):
+            if ev:
+                mine.append(staff(name, short, inst, ev, clf))
+        if len(mine) > 1:
+            groups.append(layout.StaffGroup(mine, symbol="bracket", barTogether=True))
+
+
 OTTAVA_HIGH = 86   # D6 (덧줄 3개)부터 "높은 음"
 OTTAVA_KEEP = 74   # 8va 안에 함께 넣을 수 있는 가장 낮은 음 (한 옥타브 내려 적어도 보표 안·바로 아래)
 OTTAVA_MIN = 4     # 높은 음이 이만큼 이어지고
@@ -744,7 +786,13 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     gtr_x, xs = TP.place(gtr, TP.ticks(an, off, level)) if gtr and not rewritten else (gtr, {})
     import legato as LG                                     # 해머링·풀링(이음줄)·슬라이드(선)
     slurs = LG.ticks(an, off, level) if gtr and not rewritten else []
-    if voc:
+    groups = []
+    import orchestra as OR
+    own = OR.split(an, voc, pno, off) if pno and R.is_ensemble(an) else None
+    if own:                                                  # 합주곡: 들린 악기대로 보표를 나눈다 (피아노 독주로 시작하는 곡 등)
+        orchestra_parts(own, parts, groups, ts, end, ks)
+        # 아래의 '멜로디 + 합주 큰보표'는 쓰지 않는다
+    if voc and not own:
         lead = {f: (ko, make) for (f, ko, _), make in zip(multi.FAMILIES, (
             instrument.Piano, instrument.AcousticGuitar, instrument.Violin, instrument.Trumpet, instrument.Clarinet,
             instrument.Flute))}.get(an.get("lead"))          # 합주곡(3-8): 선율을 맡은 악기 무리
@@ -756,8 +804,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         parts.append(build_part(v_name, v_inst, voc, clef.TrebleClef(), ts, end, ks=ks, lyrics=lyr))
         if k == 12:                 # 남자 노래: 보이는 자리는 그대로, 높이음자리표 아래 8 (한 옥타브 낮게 소리남) — 실음으로 적는다
             sound_octave_lower(parts[-1])
-    groups = []
-    if pno:   # 큰보표: 가운데 도(60)부터 오른손
+    if pno and not own:   # 큰보표: 가운데 도(60)부터 오른손
         # 오른손: 멜로디(꼬리 위)와 반주(꼬리 아래)를 나눠 적는다 (rhythm.piano_melody — 편곡의 멜로디와 같은 규칙)
         mel = {(t, ps[0]) for t, _, ps in R.piano_melody(pno, TPB)}
         hands = R.written_hands(an, pno, off)
