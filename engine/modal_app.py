@@ -975,7 +975,7 @@ def api():
         raise HTTPException(400, "음원·동영상 파일을 읽을 수 없습니다")
 
     def safe_title(name: str) -> str:
-        stem = Path(name).stem
+        stem = re.sub(r"\s*\[[\w-]{11}\]$", "", Path(name).stem)      # 내려받은 영상 이름 끝의 영상 번호 [Zo7a0bZ_Ugg]
         stem = re.sub(r"[\\/:*?\"<>|\x00-\x1f]", " ", stem).strip()
         return stem[:80] or "소리악보"
 

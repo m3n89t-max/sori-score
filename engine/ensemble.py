@@ -152,7 +152,7 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     allev = line + accomp + bass + harmony
     if not allev:
         raise ValueError("만들 음표가 없습니다")
-    end = R.bar_start(measure, R.bar_number(measure, max(e[0] + e[1] for e in allev)) + 1)
+    end = R.bar_start(measure, R.bar_number(measure, max(e[0] + e[1] for e in allev) - 1) + 1)
     bpm = E.tempo(edits, grid.tempo)
 
     keys = ch.key_sections(allev, ckey, measure, ch.shifted(segs, off))   # 곡 중간 조 바뀜

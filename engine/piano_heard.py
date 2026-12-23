@@ -41,7 +41,9 @@ def source(an: dict, segs, scale) -> tuple[str, list] | None:
     if not pno and not gtr:
         return None
     name, ev = ("piano", pno) if pno and bars(pno) >= COVER * bars(gtr) else ("guitar", gtr)
-    if an.get("origin") != "sheet":
+    if name == "piano" and R.solo_piano(an):
+        pass                        # 들은 음 그대로 (rhythm.solo_piano)
+    elif an.get("origin") != "sheet":
         ev, _ = ch.clean_chords(ev, segs, scale)
     elif name == "guitar":          # 악보의 셋잇단: 두 손으로 나누면 적을 수 없는 길이가 생긴다 (선율도 같은 16분 격자)
         ev = R.clean_strums(ev, "faithful", coarse_long=False)
@@ -141,6 +143,8 @@ def solo(an: dict, level: str, segs, scale, sung: list | None, fit, written: lis
     mel = {(t, ps[0]) for t, _, ps in R.piano_melody(ev, TPB)}
     hands = (R.written_hands(an, ev) if name == "piano" else None) or R.split_hands(ev, TPB, mel)
     rh, lh = hands
+    if name == "piano" and not an.get("piano_left"):
+        mel = R.run_melody(ev, mel, TPB)
     if sung:
         melody, inner = list(sung), _with_song(sung, rh)
     else:

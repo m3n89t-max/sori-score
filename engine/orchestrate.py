@@ -413,7 +413,7 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     allev = [e for _, ev in content for e in ev]
     if not allev:
         raise ValueError("만들 음표가 없습니다")
-    end = R.bar_start(measure, R.bar_number(measure, max(e[0] + e[1] for e in allev)) + 1)
+    end = R.bar_start(measure, R.bar_number(measure, max(e[0] + e[1] for e in allev) - 1) + 1)
     segs = ch.shifted(segs, off)
     bpm = E.tempo(edits, grid.tempo)
 

@@ -512,6 +512,46 @@ OTTAVA_MIN = 4     # 높은 음이 이만큼 이어지고
 OTTAVA_SPAN = 2.0  # 2박 넘게 이어질 때만 (짧게 끊긴 8va 여러 개는 덧줄보다 읽기 어렵다)
 
 
+def cross_clefs(part) -> int:
+    """왼손이 위쪽 화음까지 넘나드는 곳: 덧줄이 셋 넘는 화음(가장 낮은 음이 가운데 도 이상)은 높은음자리표로, 다음 낮은 음에서
+    되돌린다 (사람이 적은 '비밀' 악보와 같게). 같은 마디 안에 낮은 음도 있는 마디만."""
+    from music21 import clef as m21clef
+    now_high, count = False, 0
+    for m in part.getElementsByClass(stream.Measure):
+        ns = sorted(m.recurse().notes, key=lambda n: float(n.getOffsetInHierarchy(m)))
+        ps = [[p.midi for p in n.pitches] for n in ns]
+        mixed = any(min(x) >= 60 and max(x) >= 67 for x in ps) and any(max(x) < 60 for x in ps)
+        for n, x in zip(ns, ps):
+            high = mixed and min(x) >= 60 and max(x) >= 67
+            if high != now_high and (high or max(x) < 60 or not mixed):
+                m.insert(float(n.getOffsetInHierarchy(m)), m21clef.TrebleClef() if high else m21clef.BassClef())
+                now_high, count = high, count + 1
+    return count
+
+
+OTTAVA_LOW = 57       # 높은음자리표에서 이 음(A3) 아래는 덧줄 셋 — 줄지어 나오면 8vb
+OTTAVA_LOW_KEEP = 63
+OTTAVA_LOW_MIN = 8
+
+
+def _ottava_low(part, slots: dict, times: list) -> int:
+    from music21 import spanner
+    ok = [all(max(p.midi for p in n.pitches) <= OTTAVA_LOW_KEEP for n in slots[t]) for t in times]
+    count = i = 0
+    while i < len(times):
+        j = i
+        while ok[i] and j + 1 < len(times) and ok[j + 1]:
+            j += 1
+        if ok[i] and sum(min(p.midi for n in slots[t] for p in n.pitches) < OTTAVA_LOW for t in times[i:j + 1]) >= OTTAVA_LOW_MIN:
+            o = spanner.Ottava([n for t in times[i:j + 1] for n in slots[t]], type="8vb")
+            o.placement = "below"
+            o.transposing = False
+            part.insert(0, o)
+            count += 1
+        i = j + 1
+    return count
+
+
 def add_ottava(score) -> int:
     """높은음자리표 보표에서 덧줄이 많은 구간에 8va 를 단다 (손으로 쓴 악보처럼; '비밀' 25~26마디 원본 악보도 8va).
     시간 순서로 본다: 그 순간 시작하는 음이 (모든 성부에서) 모두 OTTAVA_KEEP 이상인 칸이 이어지는 구간 중
@@ -527,6 +567,7 @@ def add_ottava(score) -> int:
         for n in part.recurse().notes:
             slots.setdefault(float(n.getOffsetInHierarchy(part)), []).append(n)
         times = sorted(slots)
+        count += _ottava_low(part, slots, times)
         ok = [all(min(p.midi for p in n.pitches) >= OTTAVA_KEEP for n in slots[t]) for t in times]
         high = [any(max(p.midi for p in n.pitches) >= OTTAVA_HIGH for n in slots[t]) for t in times]
         i = 0
@@ -737,7 +778,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     drm = R.drum_events(an, level) if present["drums"] else []
     pno = R.piano_events(an, level) if present.get("piano") else []
     as_written = level == "faithful" and bool((an.get("sheet") or {}).get("video"))   # 영상 악보 그대로(3-9): 적힌 음을 코드에 맞춰 바꾸지 않는다
-    if pno and not as_written:
+    if pno and not as_written and not (level == "faithful" and R.solo_piano(an)):
         pno, _ = ch.clean_chords(pno, segs, scale)
     k = 0
     if voc:
@@ -770,7 +811,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     if not allev:
         raise ValueError("만들 음표가 없습니다")
     end = max(e[0] + e[1] for e in allev)
-    end = R.bar_start(measure, R.bar_number(measure, end) + 1)
+    end = R.bar_start(measure, R.bar_number(measure, max(end - 1, 0)) + 1)      # 마디선에서 끝나면 빈 마디를 더하지 않는다
     bpm = E.tempo(edits, grid.tempo)
 
     # the key the chords were extracted in (chord names match) + 곡 중간 조 바뀜 (악보에서 옮긴 곡은 적힌 조표 그대로라 안 함)
@@ -808,6 +849,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         # 오른손: 멜로디(꼬리 위)와 반주(꼬리 아래)를 나눠 적는다 (rhythm.piano_melody — 편곡의 멜로디와 같은 규칙)
         mel = {(t, ps[0]) for t, _, ps in R.piano_melody(pno, TPB)}
         hands = R.written_hands(an, pno, off)
+        if not hands and not R.is_ensemble(an):
+            mel = R.run_melody(pno, mel, TPB)
         if hands:                                # 원본 악보의 보표 그대로, 멜로디는 오른손 보표에서만
             mel = {(t, ps[0]) for t, _, ps in R.piano_melody(hands[0], TPB)}
         ensemble = R.is_ensemble(an)
@@ -850,6 +893,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     ch.respell(score, ckey, segs, TPB, keys)
     score = score.makeNotation()
     drop_empty_voices(score)
+    if pno and not own and not an.get("piano_left") and R.middle_run(pno, TPB):     # 왼손이 넘나드는 곳만
+        cross_clefs(next(p for p in score.parts if type(next(iter(p.recurse().getElementsByClass(clef.Clef)), None)) is clef.BassClef))
     add_ottava(score)
     TP.tidy(score)
     balance.write_midi(score, out.with_suffix(".mid"), TP.click_part(xs, score) if xs else None, xs)      # 3-7: 코드 이름을 넣기 전에 (넣은 뒤면 화음으로 울린다)

@@ -588,6 +588,41 @@ def detect_meters(act, main: int, origin: int) -> list[list[int]]:
     return sorted(out)
 
 
+REPEAT_SAME = 0.75     # 여섯 박 뒤에 이만큼 그대로 되풀이되고
+REPEAT_OTHER = 0.45    # 3·4·8박 뒤는 이만큼도 안 닮아야 (3박 되풀이 = 헤미올라, 4·8박 되풀이 = 보통 4/4)
+REPEAT_NOTES = 20      # 여섯 박에 음이 이만큼은 있어야
+
+
+def repeat_meters(an: dict) -> list[list[int]]:
+    """4/4 곡 속 3/4 네 마디 (= 4/4 세 마디): 앞 두 마디(6박)를 그대로 되풀이하고 원래 마디선으로 돌아오는 곳.
+    첫 박 확률만으로는 같은 곡도 연주에 따라 놓친다 ('비밀' 39~42마디: 한 연주는 잡고 다른 연주는 못 잡음).
+    가진 채보 결과 166개 중 이 규칙에 맞는 곡은 '비밀' 두 연주뿐 (6박 0.81~0.85, 3박 0.28·4박 0.08·8박 0.14)."""
+    g, tpb = an["grid"], int(an.get("tpb", TPB))
+    if int(g["num_beats"]) != 4 or g.get("compound") or g.get("barlines") or g.get("meters"):
+        return []
+    at: dict[int, set[int]] = {}
+    for role in ("piano", "guitar", "bass", "melody"):
+        ev = an.get(role) or []
+        for t, _, ps in (ev.get("faithful") or [] if isinstance(ev, dict) else ev):
+            at.setdefault(round(t / tpb * 4), set()).update(ps if isinstance(ps, (list, tuple)) else [ps])
+
+    def same(s: int, lag: int, span: int) -> tuple[float, int]:
+        a, b = ({(i, p) for i in range(span * 4) for p in at.get((s + d) * 4 + i, ())} for d in (0, lag))
+        return len(a & b) / max(1, len(a | b)), min(len(a), len(b))
+    out: list[list[int]] = []
+    last = len(g["beats"]) - int(g["origin"])
+    s = 0
+    while s + 12 + METER_AFTER * 4 <= last:
+        q, n = same(s, 6, 6)
+        others = (same(s, 3, 3), same(s + 6, 3, 3), same(s, 4, 4), same(s + 4, 4, 4), same(s, 8, 4))
+        if q >= REPEAT_SAME and n >= REPEAT_NOTES and max(o[0] for o in others) <= REPEAT_OTHER:
+            out.append([s, 3, 4])
+            s += 12
+        else:
+            s += 4
+    return out
+
+
 class Bars(int):
     """한 마디 틱(주 박자, int 로 그대로 쓰임) + 곡 중간 박자표 바뀜 runs [(시작 틱, 박 수, 마디 수)].
     detect_meters 의 runs 는 원래 마디선 자리로 돌아오지만 barlines.py 의 것은 아니다 — 마디선은 늘 이 클래스로 셀 것."""
@@ -766,6 +801,73 @@ CHORD_REACH = 12       # 왼손 화음: 같은 순간 친 왼손 음에서 한 �
 CHORD_TOP = 67         # 그래도 G4 아래만
 
 
+RUN_ZONE = (46, 63)    # 두 손 사이에서 쉬지 않고 도는 16분음표 줄의 자리 (B♭2~D#4)
+RUN_BEATS = 4          # 이만큼(박) 이어져야
+RUN_DIP = 53           # 오른손 16분 줄이 가운데 도 아래로 잠깐 내려가는 끝 (F3)
+HAND_FAR = 14          # 왼손이 베이스를 짚은 채 닿지 않는 거리 (장9도 넘게)
+
+
+def middle_run(events: list[Event], tpb: int = 960) -> dict[int, int]:
+    """왼손이 베이스와 화음을 번갈아 치며 넘나드는 사이에서 한 손이 도는 16분음표 줄 → {틱: 음} ('비밀' 19~34마디: 오른손이
+    G3 F#3 G3 A3 …, 왼손이 낮은 옥타브 ↔ 위쪽 화음). 가운데 도로 나누면 왼손이 옥타브를 짚은 채 16분음표까지 쳐야 했다.
+    박마다 2~4번째 16분 자리에 가운데 음 하나씩만 있고, 박머리의 나머지 음은 모두 그 아래(베이스)이거나 모두 그 위(화음)인
+    박이 이어지며 아래·위가 둘 다 나오는 구간만."""
+    at: dict[int, set[int]] = {}
+    for t, _, ps in events:
+        at.setdefault(t, set()).update(ps)
+    q = tpb // 4
+    lo, hi = RUN_ZONE
+    runs: dict[int, int] = {}
+    group: list[tuple[dict[int, int], str]] = []
+
+    def flush() -> None:
+        kinds = [k for _, k in group]
+        if len(group) >= RUN_BEATS and kinds.count("low") >= 2 and kinds.count("high") >= 2:
+            for notes, _ in group:
+                runs.update(notes)
+        group.clear()
+
+    if not at:
+        return runs
+    for b in range(min(at) // tpb * tpb, max(at) + 1, tpb):
+        inner = [at.get(b + i * q, set()) for i in (1, 2, 3)]
+        extra = [t for t in at if b < t < b + tpb and (t - b) % q] if b in at else [0]
+        if extra or not all(len(ps) == 1 and lo <= min(ps) <= hi for ps in inner):
+            flush()
+            continue
+        notes = {b + (i + 1) * q: min(ps) for i, ps in enumerate(inner)}
+        near = [p for p in at[b] if lo <= p <= hi and abs(p - notes[b + q]) <= 9]
+        if near:
+            notes[b] = min(near, key=lambda p: abs(p - notes[b + q]))
+        rest = at[b] - {notes.get(b)}
+        mid = sum(notes.values()) / len(notes)
+        kind = "" if not rest else "low" if max(rest) < mid else "high" if max(rest) > mid + 4 else "x"
+        if kind == "x":
+            flush()
+            continue
+        group.append((notes, kind))
+    flush()
+    for b in range(min(at) // tpb * tpb, max(at) + 1, tpb):        # 오른손 16분 줄이 가운데 도 아래로 잠깐 내려간 박 (G3 B3 F#4 D#4)
+        ps, inner = at.get(b), [at.get(b + i * q, set()) for i in (1, 2, 3)]
+        if b in runs or not ps or len(ps) < 2 or not all(len(x) == 1 for x in inner):
+            continue
+        top, line = max(ps), [min(x) for x in inner]
+        low = ps - {top}
+        if (min(line) < PIANO_SPLIT <= max(line) and min(line) >= RUN_DIP and abs(top - line[0]) <= 9 and max(low) < min(line)
+                and min(line) - min(low) > HAND_FAR and max(low) - min(low) <= HAND_FAR):
+            runs.update({b: top, **{b + (i + 1) * q: p for i, p in enumerate(line)}})
+    return runs
+
+
+def run_melody(events: list[Event], mel: set, tpb: int = 960) -> set:
+    """오른손 보표의 위 성부(선율)로 적을 (틱, 음): middle_run 구간에서는 도는 줄 (화음은 왼손이 치므로)."""
+    run = middle_run(events, tpb)
+    if not run:
+        return mel
+    beats = {t // tpb for t in run}
+    return {(t, p) for t, p in mel if t // tpb not in beats} | set(run.items())
+
+
 def split_hands(events: list[Event], tpb: int = 960, melody=None) -> tuple[list[Event], list[Event]]:
     """피아노 음을 오른손·왼손으로. 기본은 가운데 도(60)부터 오른손. 다만 60~63 음은 1박 안에 먼저 친 왼손 음
     (60 미만)에서 HAND_REACH 안이면 왼손 — 왼손 아르페지오 꼭대기의 도가 오른손 보표로 튀어 오르지 않게."""
@@ -792,8 +894,13 @@ def split_hands(events: list[Event], tpb: int = 960, melody=None) -> tuple[list[
         j = bisect.bisect_left(times, t - tpb)
         return any(0 < p - q <= HAND_REACH for _, q in low[j:i])
 
-    rh = [(t, l, [p for p in ps if not left(t, p)]) for t, l, ps in events]
-    lh = [(t, l, [p for p in ps if left(t, p)]) for t, l, ps in events]
+    run = middle_run(events, tpb)
+    beats = {t // tpb for t in run}
+
+    def hand(t: int, p: int) -> bool:           # 도는 16분 줄이 있는 박: 그 줄만 오른손
+        return run.get(t) != p if t // tpb in beats else left(t, p)
+    rh = [(t, l, [p for p in ps if not hand(t, p)]) for t, l, ps in events]
+    lh = [(t, l, [p for p in ps if hand(t, p)]) for t, l, ps in events]
     return [e for e in rh if e[2]], [e for e in lh if e[2]]
 
 
@@ -803,6 +910,12 @@ ENS_LOW = 60        # 합주를 두 손으로 줄일 때 왼손이 맡는 안쪽
 def is_ensemble(an: dict) -> bool:
     """합주곡(3-8): '피아노' 파트가 실제 피아노가 아니라 선율 밖의 악기들을 모은 것 (반주 음원 멜로디 lead=melody 는 아님)."""
     return bool(an.get("lead")) and an.get("lead") != "melody"
+
+
+def solo_piano(an: dict) -> bool:
+    """피아노 독주: 들은 음을 코드에 맞춰 옮기지 않는다 (chords.clean_chords 는 기타의 잘못 들은 프렛을 위한 것). 정답 네 곡에서 옮긴 음은
+    거의 다 제대로 들은 음이었다: '비밀' 다른 연주 37음 중 맞게 고친 것 0, 점수 95.3→93.6·87.6→86.3·98.3→93.0 으로 떨어뜨렸다."""
+    return set(an.get("sources") or []) == {"piano"} and not is_ensemble(an)
 
 
 def ensemble_hands(events: list[Event]) -> tuple[list[Event], list[Event]]:
