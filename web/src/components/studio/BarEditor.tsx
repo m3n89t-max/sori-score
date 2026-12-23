@@ -1,10 +1,10 @@
 "use client";
 
-import { MARKS, type Mark } from "@/lib/api";
+import { MARKS, TECHS, type Mark } from "@/lib/api";
 import { useState } from "react";
 import type { ScoreEdit } from "@/lib/api";
 import {
-  describeEdit, eventsInBar, isDrums, koName, LENGTHS, lengthLabel, noteName, partKey, type NoteRef, type PartInfo, type Selection,
+  describeEdit, eventsInBar, isDrums, isPlucked, koName, LENGTHS, lengthLabel, noteName, partKey, type NoteRef, type PartInfo, type Selection,
 } from "@/lib/studio";
 import type { PartsJson } from "@/lib/score-text";
 
@@ -211,6 +211,7 @@ export function NoteBox({
   const noteEv = note ? eventsInBar(data.parts[note.role] ?? [], starts, note.bar)[note.index - 1]?.e : null;
   if (!note || !noteEv) return null;
   const part = partKey(note.role, infos.map((i) => i.role));
+  const plucked = isPlucked(infos.find((i) => i.role === note.role));
   return (
     <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/5 px-2 py-1.5">
       <span className="mr-1 text-sm font-semibold">
@@ -245,6 +246,12 @@ export function NoteBox({
         <span className="flex flex-wrap items-center gap-1" role="group" aria-label="표시">
           <span className="ml-1 text-xs text-muted">표시</span>
           {MARKS.map((m) => (
+            <Btn key={m.value} disabled={busy} label={`${m.name} (다시 누르면 지움)`} onClick={() => onEdit({ op: "set_mark", part, bar: note.bar, index: note.index, note: note.note, mark: m.value }, note)}>
+              {m.label}
+            </Btn>
+          ))}
+          {plucked && <span className="ml-1 text-xs text-muted">주법</span>}
+          {plucked && TECHS.map((m) => (
             <Btn key={m.value} disabled={busy} label={`${m.name} (다시 누르면 지움)`} onClick={() => onEdit({ op: "set_mark", part, bar: note.bar, index: note.index, note: note.note, mark: m.value }, note)}>
               {m.label}
             </Btn>

@@ -44,7 +44,16 @@ export const MARKS = [
   { value: "slide", label: "↗", name: "슬라이드(다음 음까지)" },
   { value: "slur", label: "⌒", name: "이음줄(다음 음까지)" },
 ] as const;
-export type Mark = (typeof MARKS)[number]["value"] | "finger1" | "finger2" | "finger3" | "finger4" | "finger5" | "clear";
+/** 기타·베이스·우쿨렐레 주법: 악보 위에 글자로 적힌다 (H·P 는 다음 음까지 이음줄도). range = 고른 마디의 모든 음에도 붙일 수 있음 */
+export const TECHS = [
+  { value: "hammer", label: "H", name: "해머링(다음 음까지)", range: false },
+  { value: "pull", label: "P", name: "풀링(다음 음까지)", range: false },
+  { value: "bend", label: "↑full", name: "벤딩 온음", range: false },
+  { value: "bend_half", label: "↑½", name: "벤딩 반음", range: false },
+  { value: "vibrato", label: "vib.", name: "비브라토", range: true },
+  { value: "palm_mute", label: "P.M.", name: "팜뮤트", range: true },
+] as const;
+export type Mark = (typeof MARKS)[number]["value"] | (typeof TECHS)[number]["value"] | "finger1" | "finger2" | "finger3" | "finger4" | "finger5" | "clear";
 
 /** 악보 부분 수정 한 건 (3-3). 쓰지 않는 값은 비워 둔다. engine/edits.py 와 같은 뜻 */
 export type ScoreEdit = {

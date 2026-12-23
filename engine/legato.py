@@ -85,7 +85,7 @@ def _seconds(an: dict):
 
 def detect(y: np.ndarray, events: list, sec) -> list[list]:
     """events: 기타 [[틱, 길이, [음…]]], sec: 틱 → 초. 홑음으로 시작하는 음 가운데 이음줄로 이어진 것."""
-    return decide(measure(y, events, sec))
+    return decide(measure(y, events, sec), _strings(events))
 
 
 def _glide(y: np.ndarray, at: float, a: int, b: int) -> float:
@@ -181,14 +181,34 @@ def measure(y: np.ndarray, events: list, sec) -> list[tuple]:
     return cand
 
 
-def decide(cand: list[tuple]) -> list[list]:
+CLEAN = 0.1                   # 튕긴 소리가 이보다 작으면 우리 TAB 이 다른 줄이라도 이음줄 (운지가 다르게 정해졌을 뿐)
+SLID, SLID_DROP = 0.03, -0.2   # 튕긴 소리가 커도 슬라이드로 보는 근거: 사이 반음이 모두 차례로 울림 + 이만큼 미끄러짐 + 앞 음이 줄어듦
+
+
+def _strings(events: list) -> dict[int, dict[int, int]]:
+    """{틱: {음: 우리 TAB 의 줄}}"""
+    import fretted
+    st = fretted.guitar_strings()
+    return {t: {st[s - 1] + k: s for s, k in q} for t, _, q in fretted.fret_events(events, "faithful", st)}
+
+
+def decide(cand: list[tuple], strings: dict | None = None) -> list[list]:
+    """strings: _strings. 'O Holy Night'(영상 TAB 정답): 아르페지오에서 옆 줄로 넘어간 음을 이음줄로 잘못 본 것 6곳 가운데 4곳이
+    다른 줄 + 튕긴 소리 0.3 이상, 진짜 슬라이드(미→솔 등)는 튕긴 소리가 커서 모두 놓쳤었다."""
     singles = [c[6] for c in cand]
     if len(singles) < MIN_NOTES:
         return []
     ref = float(np.median(singles)) or 1.0
     out = []
     for t, tp, a, b, rise, drop, att, lit, nb, glide in cand:
+        line = (strings or {}).get(tp, {}).get(a)
+        same = line is not None and line == strings.get(t, {}).get(b)
+        if same and nb >= 1 and lit == nb and glide >= SLID and drop <= SLID_DROP:
+            out.append([tp, t, a, b, "s"])
+            continue
         if att >= WEAK * ref or rise < RISE or drop > DROP:
+            continue
+        if strings and not same and att >= CLEAN * ref:
             continue
         slide = (nb >= 1 and lit >= max(1, SLIDE_SHARE * nb)) or glide >= GLIDE
         if slide:

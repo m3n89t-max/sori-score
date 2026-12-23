@@ -102,6 +102,8 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         if multi_notes is not None:                # 합주곡: 3박·4박을 오가는 곡의 마디선 (barlines.py)
             import barlines
             grid = barlines.fix(grid, str(mix or stems / "input.wav"), [n for n in multi_notes if n[3] != 128])
+        if "drums" not in heard:                   # 드럼 없는 독주: 음이 박의 1/3·2/3 자리에 오면 6/8
+            grid = compound.fix_thirds(grid, [n[0] for n in (guitar_notes or piano_notes or [])])
         grid.backbeat = steady.backbeat(heard, grid)
     except Exception as e:  # noqa: BLE001 — 실패하면 추적한 박 그대로
         import sys

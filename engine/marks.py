@@ -10,10 +10,17 @@
 """
 from __future__ import annotations
 
-MARKS = ("accent", "staccato", "tenuto", "marcato", "fermata", "harmonic", "slide", "slur", "finger1", "finger2", "finger3", "finger4", "finger5")
+MARKS = ("accent", "staccato", "tenuto", "marcato", "fermata", "harmonic", "slide", "slur",
+         "hammer", "pull", "bend", "bend_half", "vibrato", "palm_mute", "finger1", "finger2", "finger3", "finger4", "finger5")
 NAMES = {"accent": "악센트", "staccato": "스타카토", "tenuto": "테누토", "marcato": "마르카토", "fermata": "늘임표", "harmonic": "하모닉", "slide": "슬라이드", "slur": "이음줄",
+         "hammer": "해머링", "pull": "풀링", "bend": "벤딩(온음)", "bend_half": "벤딩(반음)", "vibrato": "비브라토", "palm_mute": "팜뮤트",
          "finger1": "손가락 1", "finger2": "손가락 2", "finger3": "손가락 3", "finger4": "손가락 4", "finger5": "손가락 5",
          "clear": "표시 지움"}
+
+# 음 위에 적는 기타 주법 글자. MusicXML 의 <hammer-on>·<bend> 는 화면(Verovio)과 PDF(MuseScore)가 서로 다르게 그리거나 빼먹어
+# 'Harm.' 처럼 글자로 적는다. RUN: 이어지는 음에 되풀이하지 않고 시작에 한 번만.
+TEXTS = {"hammer": "H", "pull": "P", "bend": "↑full", "bend_half": "↑½", "vibrato": "vib.", "palm_mute": "P.M."}
+RUN = ("vibrato", "palm_mute")
 
 ACTIVE: dict[str, dict] | None = None      # {역할: {"pairs": {(t, p)}, "marks": {(t, p): [표시]}}}
 
@@ -55,10 +62,34 @@ def mark(ev, e: dict, measure: int, store: dict) -> None:
             cur.append(m)
 
 
+def write_texts(part) -> None:
+    """주법 글자(H·P·↑full·vib.·P.M.)를 그 순간에 한 번만 적는다. 기타 한 대는 한 화음이 두 성부로 나뉘어도 글자는 하나."""
+    from music21 import expressions, stream
+    at: dict[float, list] = {}
+    for n in part.recurse().notes:
+        have = n.editorial.pop("sori_text", ())
+        if n.tie is None or n.tie.type == "start":
+            at.setdefault(round(float(n.getOffsetInHierarchy(part)), 4), []).append((n, have))
+    last: dict = {}                       # 성부마다 바로 앞 음의 표시 (팜뮤트한 반주 사이에 선율만 치는 음이 끼어도 이어진 것으로)
+    for _, ns in sorted(at.items()):
+        now: set[str] = set()
+        running = set().union(*last.values()) if last else set()
+        for n, have in ns:
+            v = n.getContextByClass(stream.Voice)
+            last[str(v.id) if v is not None else None] = set(have)
+            for m in have:
+                if m not in now and not (m in RUN and m in running) and n.activeSite is not None:
+                    x = expressions.TextExpression(TEXTS[m])
+                    x.placement = "above"
+                    n.activeSite.insert(n.offset, x)
+                now.add(m)
+
+
 def connect(part) -> int:
     """슬라이드·이음줄 표시가 붙은 음을 같은 성부의 다음 음과 잇는다 (score.write_xml 이 쓰기 직전에). 슬라이드 선은 홑음끼리만
     (legato.mark 와 같은 까닭), 화음이 끼면 이음줄. 붙임줄로 이어진 뒷조각은 건너뛴다. 이은 수."""
     from music21 import chord, expressions, spanner, stream
+    write_texts(part)
     groups: dict = {}
     for n in part.recurse().notes:
         v = n.getContextByClass(stream.Voice)
@@ -121,6 +152,12 @@ def attach(obj, t: int, ps, found: dict) -> None:
                 target.articulations.append(A.Fingering(int(m[-1])))
             elif m in ("slide", "slur"):   # 다음 음까지 선·이음줄: 마디로 나눈 뒤 connect 가 잇는다
                 obj.editorial["sori_link"] = m
+            elif m in TEXTS:             # 해머링·풀링은 다음 음까지 이음줄도
+                if m not in seen:
+                    seen.add(m)
+                    obj.editorial["sori_text"] = [*obj.editorial.get("sori_text", []), m]
+                if m in ("hammer", "pull"):
+                    obj.editorial["sori_link"] = "slur"
             elif m == "harmonic":    # 기타 하모닉 (2026-12-22, '살아있다는 느낌' 72~74마디): 마름모 음머리만.
                 # MusicXML <harmonic> 은 MuseScore 가 동그라미를 덧붙이고 TAB 의 줄·프렛(손을 대는 프렛)을 무시해 쓰지 않는다
                 target = next((n for n in notes if getattr(n.pitch, "midi", None) == p), obj)

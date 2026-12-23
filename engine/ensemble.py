@@ -16,7 +16,7 @@ from music21 import clef, instrument, key, layout, metadata, note, stream
 
 import fingering
 import melody as mel
-from score import GRID, TPB, _mark, build_part, drop_empty_voices
+from score import GRID, TPB, _mark, build_part, drop_empty_voices, write_xml
 
 STD = [64, 59, 55, 50, 45, 40]           # standard tuning, string 1 first
 RANGE = {"easy": (40, 79), "faithful": (40, 83)}   # E2 .. G5 (fret 15) / B5 (fret 19)
@@ -197,7 +197,7 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
                     pt.accidental = None
         p.makeAccidentals(inPlace=True, overrideStatus=True, cautionaryNotImmediateRepeat=False)
     drop_empty_voices(score)
-    score.write("musicxml", fp=str(out.with_suffix(".musicxml")))
+    write_xml(score, out.with_suffix(".musicxml"))      # 슬라이드·이음줄·주법 표시도 여기서 이어진다
     parts_path = out.with_name(out.name + "_parts.json")
     E.write_parts(parts_path, {r: ev for r, ev in roles.items() if r in {q for q, _ in roles_named}}, segs, ckey, measure, bpm)
     return {"key": str(ckey), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,

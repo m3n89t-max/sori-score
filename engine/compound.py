@@ -101,9 +101,35 @@ def pulses(heard: dict, period: float) -> tuple[np.ndarray, int]:
     return at, 0 if v[0::2].mean() >= v[1::2].mean() else 1      # 첫 박 = 베이스가 더 세게 시작하는 쪽 (다른 쪽은 스네어)
 
 
+THIRDS, HALF, EACH, OFFBEAT = 0.6, 0.2, 0.08, 40
+
+
+def thirds(onsets, beats) -> bool:
+    """추적한 박 하나가 셋으로 나뉘는가 (12/8·6/8 을 점4분 박으로 바르게 잡은 곡, 드럼 없는 기타·피아노 독주).
+    박 밖에서 시작하는 음 가운데 1/3·2/3 자리의 몫. 'O Holy Night' 핑거스타일(♩.=70) 0.82·박의 반 0.07, 다른 13곡은
+    0~0.21·0.25~0.93. 두 자리가 다 있어야 한다 — 2/3 만 있으면 스윙 8분이라 4/4 로 적는 것이 맞다."""
+    b, on = np.asarray(beats, float), np.unique(np.round(np.asarray(onsets, float), 2))
+    if len(b) < 16:
+        return False
+    on = on[(on >= b[0]) & (on < b[-1])]
+    ph = np.interp(on, b, np.arange(len(b))) % 1
+    off = ph[(ph > 0.12) & (ph < 0.88)]
+    if len(off) < OFFBEAT:
+        return False
+    a, c, h = (float((np.abs(off - x) < 0.07).mean()) for x in (1 / 3, 2 / 3, 0.5))
+    return a + c >= THIRDS and h <= HALF and min(a, c) >= EACH
+
+
+def fix_thirds(grid, onsets):
+    """thirds 인 곡이면 추적한 박을 점4분으로 삼아 6/8 로 적은 새 grid, 아니면 받은 그대로. 그냥 두면 셋잇단이 16분 자리로
+    밀려 '점4분 + 8분' 투성이가 되고 빠르기도 두 배(140)로 적힌다."""
+    if getattr(grid, "compound", False) or grid.num_beats not in (2, 4) or grid.meters or not thirds(onsets, grid.beats):
+        return grid
+    return _six_eight(np.asarray(grid.beats, float), int(grid.origin) % 2)
+
+
 def fix(grid, stems: str | Path, heard: dict | None = None):
     """셋으로 나뉘는 곡이면 6/8 로 바로잡은 새 grid(박 = 4분음표, 큰 박 두 개에 세 개), 아니면 받은 그대로."""
-    from score import Grid
     heard = _sources(Path(stems)) if heard is None else heard
     if not detect(heard, grid.beats):
         return grid
@@ -113,7 +139,12 @@ def fix(grid, stems: str | Path, heard: dict | None = None):
     step = float(np.median(np.diff(big)))
     lead = int(big[0] // step)                                   # 앞쪽: 소리 처음까지 고르게 늘린다
     big = np.concatenate([big[0] - step * np.arange(lead, 0, -1), big])
-    odd = (odd + lead) % 2
+    return _six_eight(big, (odd + lead) % 2)
+
+
+def _six_eight(big: np.ndarray, odd: int):
+    """큰 박(점4분) 시각 → 4분 격자 6/8 grid. odd: 마디 첫 박이 홀수째 큰 박."""
+    from score import Grid
     n = (len(big) - 1) * 3 // 2 + 1                              # 4분 자리 = 큰 박 번호 * 1.5
     # 마디 첫 박(큰 박 odd)이 4분 격자에 놓이도록 거기서부터 센다
     k = np.arange(-int(odd * 1.5), n)

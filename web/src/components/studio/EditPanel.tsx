@@ -1,11 +1,11 @@
 "use client";
 
-import { MARKS } from "@/lib/api";
+import { MARKS, TECHS } from "@/lib/api";
 import { useState } from "react";
 import type { ScoreEdit } from "@/lib/api";
 import { copyBars, GRIDS, pasteBars, pattern, patternsFor, transform, TRANSFORMS, type Clip } from "@/lib/edit-tools";
 import type { PartsJson } from "@/lib/score-text";
-import { isDrums, LENGTHS, partKey, type NoteRef, type PartInfo, type Selection } from "@/lib/studio";
+import { isDrums, isPlucked, LENGTHS, partKey, type NoteRef, type PartInfo, type Selection } from "@/lib/studio";
 import BarEditor, { BarNav, Btn, NoteBox } from "./BarEditor";
 
 export type PenTool = "select" | "draw" | "erase";
@@ -227,7 +227,7 @@ export default function EditPanel(p: Props) {
               </Row>
               {!asWritten && (
                 <Row label="표시">
-                  {MARKS.map((m) => (
+                  {[...MARKS, ...(isPlucked(active) ? TECHS.filter((t) => t.range) : [])].map((m) => (
                     <Btn key={m.value} disabled={busy} label={`${bars}의 모든 음에 ${m.name} (다시 누르면 지움)`} onClick={() => onEdits([{ op: "set_mark", part: key(active), ...range, index: 0, mark: m.value }])}>
                       {m.label} {m.name}
                     </Btn>
