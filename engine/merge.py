@@ -283,6 +283,27 @@ MIN_WARP = 0.55           # 영상 악보: 박마다 짝지은 닮음 평균이 
 MIN_PART = 16             # 소리 쪽 파트가 이만큼 음이 있어야 옮긴다
 
 
+CAPO_SURE = 0.7           # 그대로도 이만큼 닮았으면 다른 조는 보지 않는다
+CAPO_GAIN = 0.15           # 옮긴 쪽 닮음이 그대로보다 이만큼 높아야 다른 조로 본다
+
+
+def capo_shift(sheet: dict, sound: dict, al: dict) -> int:
+    """악보가 소리와 다른 조로 적힌 반음 수 (소리 + 이 값 = 악보, -5~6). 카포를 끼고 치는 기타 악보는 C 로 적고 G♭ 으로
+    울린다('꿈꾸던 어른' 6카포 C키 영상). 그대로 견준 닮음보다 뚜렷이 나은 조가 있을 때만, 없으면 0."""
+    import edits as E
+
+    def sim(n: int) -> float:
+        a = E.shift_analysis(sound, n) if n else sound
+        x = align(sheet, a) if n else al
+        w = warp(sheet, a, x["scale"], x["offset"])[1]
+        return max(w, x["score"])
+    base = sim(0)                                # 조표는 믿지 않는다 (C장조 악보의 4/4 'C' 를 플랫으로 읽기도 한다)
+    if base >= CAPO_SURE:
+        return 0
+    best, n = max((sim(n), n) for n in range(-5, 7) if n)
+    return n if best >= MIN_WARP and best >= base + CAPO_GAIN else 0
+
+
 def merge(sheet: dict, sound: dict) -> dict:
     """악보 analysis(sheet) 에 소리 analysis(sound, fix_tempo 적용 전후 무관)를 더한 새 analysis.
     맞출 수 없으면 sheet 그대로에 an["merged"]["ok"]=False 와 까닭."""
@@ -292,7 +313,13 @@ def merge(sheet: dict, sound: dict) -> dict:
     sheet, sound = copy.deepcopy(sheet), copy.deepcopy(sound)
     R.fix_tempo(sound)
     al = align(sheet, sound)
-    info = {"ok": False, **al}
+    key_shift = capo_shift(sheet, sound, al)
+    if key_shift:                                # 카포 악보: 소리를 적힌 조로 옮겨 맞춘다
+        import edits as E
+        sound = E.shift_analysis(sound, key_shift)
+        sheet["key"] = list(sound["key"])
+        al = align(sheet, sound)
+    info = {"ok": False, **al, **({"key_shift": key_shift} if key_shift else {})}
     scale = al["scale"]
     warp.strips = []
     to_sheet, wsim = warp(sheet, sound, scale, al["offset"])        # 박마다 짝짓기 (루바토·되풀이)

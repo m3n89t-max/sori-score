@@ -35,7 +35,10 @@ def has_backbeat(g: dict, a: int = 0, b: int | None = None) -> bool:
     if not len(bars):
         return False
     snare, snare_off, kick, kick_off = bars.sum(axis=0)
-    return bool(snare >= BACKBEAT_KEEP * snare_off and kick >= BACKBEAT_KEEP * kick_off and kick > 0)
+    if kick <= 0 or snare < snare_off or kick < kick_off:
+        return False
+    # 한쪽이 또렷하면 다른 쪽은 조금 흐려도 된다: 하이햇이 스네어 대역을 덮는 곡('꿈꾸던 어른' 6카포 반주 1.09·1.79)
+    return bool(snare * kick >= BACKBEAT_KEEP ** 2 * snare_off * kick_off)
 
 
 SUNG_HALF = 1.6   # 노래 음 시작이 박의 반(8분) 자리에 16분 자리보다 이만큼 배 많아야 박 추적이 절반으로 잡은 것

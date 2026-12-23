@@ -55,7 +55,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
           mix: str | Path | None = None, device: str = "cpu", multi_notes: list | None = None,
           lead_notes: list | None = None, piano_notes: list | None = None, words: list | None = None,
           guitar_notes: list | None = None, heard_parts: dict | None = None,
-          weak_low: list | None = None, low_notes: list | None = None) -> dict:
+          weak_low: list | None = None, low_notes: list | None = None, mix_beats: bool = False) -> dict:
     """sources: the parts the song has (subset of SOURCES). A stem that is not wanted, or whose file is missing
     (guitar solo: no separation), is simply empty. raw_gp5 None = no guitar: the beat grid then comes from the
     whole mix (mix). Vocals also get their lyrics (lyrics.py, Whisper) as "lyrics": [[tick, syllable], ...].
@@ -63,6 +63,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
     heard_parts: 다악기 모델이 들은 파트별 음표 (multi.parts: 초 단위 [시작, 끝, 음, program]) — 있는 파트는 스템 채보 대신 이 음을
     쓴다. 박자·마디선·코드·조·정리·채우기는 모두 우리 것 (관리자 시험 엔진, 노래하는 곡의 신스 반주).
     weak_low: 기타 모델이 약하게 들은 낮은 음, low_notes: 기타가 못 내는 낮은 음 (둘 다 초 단위 [시작, 끝, 음], low_string.py).
+    mix_beats: 기타가 작아 베이스를 빼고서야 들린 곡 — 박은 기타 스템이 아니라 원음 전체에서 (기타 스템으로는 두 배로 잡히고 미끄러졌다).
     words: what Whisper already heard in the vocals stem (pipeline's sung check), so it does not run twice."""
     import chords as ch
     import fingering
@@ -87,7 +88,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         f = stems / f"{name}.wav"
         return f if name in want and f.exists() else None
 
-    if (raw_gp5 or guitar_notes) and "guitar" not in heard_parts:
+    if (raw_gp5 or guitar_notes) and "guitar" not in heard_parts and not (mix_beats and guitar_notes):
         grid = make_grid(str(stems / "guitar.wav"), stems / "beat_grid.json", device)
     else:
         grid = make_grid(str(mix or stems / "input.wav"), stems / "beat_grid.json", device, guitar=False)

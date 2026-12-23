@@ -70,6 +70,8 @@
   - `playability.py` 연주 난이도 점검, `compare_models.py` 채보 모델 비교, `run_yourmt3.py`
   - `pipeline.py` 한 곡 처리 전체(ffmpeg→Demucs→Guitab→운지→악보→PDF; `--sources guitar`면 분리 생략), `modal_app.py` Modal 배포 정의
   - 악기 자동 감지: sources 를 비우면 Demucs 뒤 `stem_levels`(0.5초 칸별 에너지 비율) → `detect_sources`(ACTIVE_SHARE·PRESENT_FRACTION)로 들리는 악기(보컬·기타·베이스·드럼·피아노)만 채보. 기타가 없으면 Guitab 을 건너뛰고 박자는 원음 전체에서(`make_grid(..., guitar=False)`). 피아노는 Basic Pitch 다성(`score.poly_events`) → 총보 큰보표, 편집 역할 이름 `piano`. 결과 summary 의 `stem_levels` 로 판정 근거 확인
+    - 베이스가 큰 반주 음원 (2026-12-24, '꿈꾸던 어른' 6카포 반주 영상: 에너지 91%가 250Hz 아래라 베이스·드럼만 적히고 휴대폰에서 재생 소리가 거의 안 들림): 베이스·드럼만 나온 곡은 `pipeline.hear_past_bass` 가 150Hz 위 소리로 다시 재 기타·멜로디를 찾는다(기타 3→11%, other 6→30%). 이렇게 찾은 기타는 작으므로 박은 원음 전체에서(`analysis.build(mix_beats=True)`; 기타 스템으로는 ♩=144 로 두 배). `rhythm.has_backbeat` 는 스네어·킥 배수의 곱으로 봄
+    - 카포 악보 영상: 악보는 C, 소리는 G♭ → `merge.capo_shift` 가 12조를 견줘 소리를 적힌 조로 옮겨 합침(merged `key_shift`). 화면 재생은 적힌 조라 원음과 높이가 다르다. 보표 아래 덧줄이 줄지어 나오면 같은 줄이 둘로 갈라지던 것은 `video_sheet._trim_ledger`(LEDGER). 남은 한계: 16분 셋잇단이 많은 노래 악보는 Audiveris 가 박자를 자주 틀림(63마디 중 46), 색 글자 코드 이름
   - `lyrics.py` 가사: 가사 악보(사진·PDF → AI 가 읽은 글, `lyrics_sheet`)가 있을 때만 총보 보컬 음표에 싣는다. 음원에서 받아 적은 글자(Whisper turbo, analysis.json `lyrics`/`lyrics_heard`)는 틀려서 싣지 않고 부른 위치 맞추기(`apply_sheet`)에만 쓴다 (사용자 결정 2026-12-15)
   - 링크 채보(2-4): `POST /jobs/link`(url 폼) → 변환 컨테이너가 yt-dlp 로 소리만 받아 같은 파이프라인. 받은 소리는 변환 뒤 지움. 유튜브는 Modal IP 를 "로봇 확인"으로 막아 실패함(우회하지 않기로 함, 사용자에게 이유 표시). `yt_probe.py` 는 그 실측 스크립트. 유튜브 대안은 화면의 🎙 탭 소리 녹음(Chat.tsx, PC 크롬·엣지 화면 공유 + MediaRecorder) — `web/scripts/diag-record.mjs` 로 시험
   - `requirements.txt` 엔진 의존성 (Python 3.11, Linux)

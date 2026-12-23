@@ -32,6 +32,7 @@ KEEP_OBS = 15            # 중간값에 쓰는 장면 수
 TAB_CHECK = 30.0         # 오선 줄이 화면에 나온 시간이 이보다 짧으면 TAB 줄도 찾아 더 오래 보인 쪽으로 읽음
 OUT_SPACE = 20.0         # 내보내는 그림의 줄 간격(px) — Audiveris 가 잘 읽는 크기 (300dpi 안팎)
 PAD = 9                  # 보표 위아래로 남기는 여백(줄 간격의 배수) — 덧줄·8va 표시가 들어갈 자리
+LEDGER = 0.8             # 이웃 줄 길이의 이만큼도 안 되는 끝 줄은 덧줄
 MIN_SPACE = 5.0          # 줄 간격이 이보다 좁으면 흐려서 못 읽는다
 
 
@@ -142,7 +143,7 @@ def _staves(rgb: np.ndarray, line_row: float) -> list[Staff]:
         j = i + 1
         while j + 1 < len(rows) and abs((rows[j + 1] - rows[j]) - space) <= max(1.3, 0.12 * space):
             j += 1
-        if j - i + 1 in (6, 7) and space >= MIN_SPACE:     # 나란히 놓인 덧줄은 보표 줄이 아니다: 왼쪽 끝까지 이어지지 않음
+        if 6 <= j - i + 1 <= 10 and space >= MIN_SPACE:    # 나란히 놓인 덧줄은 보표 줄이 아니다: 왼쪽 끝까지 이어지지 않음
             i, j = _trim_ledger(thin, rows, i, j, space)
         n = j - i + 1
         if n in (5, 6) and space >= MIN_SPACE:
@@ -166,6 +167,14 @@ def _trim_ledger(thin: np.ndarray, rows: list[float], i: int, j: int, space: flo
     if not len(cols):
         return i, j
     x0 = int(cols[0])
+    # 낮은 도가 줄지어 나오면 덧줄도 화면 폭의 30% 를 넘는다. 진짜 줄은 끝까지 이어지므로 위아래 끝 가운데 훨씬 짧은 쪽을
+    # 뺀다 (왼쪽 끝만 보면 재생 막대가 지날 때 한 칸 밀려, 같은 줄이 다른 줄로 갈라졌다: '꿈꾸던 어른' 12~14마디가 세 번)
+    cover = [float(line(k)[x0:int(cols[-1]) + 1].mean()) for k in range(i, j + 1)]
+    while len(cover) > 5 and min(cover[0], cover[-1]) < LEDGER * float(np.median(cover)):
+        if cover[0] < cover[-1]:
+            i, cover = i + 1, cover[1:]
+        else:
+            j, cover = j - 1, cover[:-1]
     starts = [line(k)[x0:x0 + max(4, int(1.2 * space))].mean() > 0.5 for k in range(i, j + 1)]
     while j - i + 1 > 5 and not starts[j - i]:
         j -= 1
@@ -587,7 +596,8 @@ def join(strips: list[Strip], files: list[Path | None]) -> dict:
                         continue
                     up = octave.get((i, b, round(float(n.offset) * 96)), 0)
                     ps = [p + up for p in ps]
-                    parts[i].append((tick + min(at, size - TPB // 8), max(TPB // 8, int(round(float(n.quarterLength) * k * TPB))), ps))
+                    parts[i].append((tick + min(at, size - TPB // 8), max(TPB // 8, int(round(float(n.quarterLength) * k * 8)) * TPB // 8 if k != 1.0
+                                                                                else int(round(float(n.quarterLength) * TPB))), ps))
             bars_by_len[beats_per_bar] += 1
             tick += size
         times.append([tick0, tick, float(s.t0), float(s.t1)])

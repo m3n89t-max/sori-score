@@ -44,6 +44,7 @@ PRESENT_SHARE = 0.12
 # 반주 음원은 드럼·베이스가 워낙 커서 멜로디 악기가 위 기준에 못 미친다('파이프라인' 리드 기타 share 0.10·active 0.18,
 # 베이스·드럼만 적힘). 베이스·드럼만 나온 곡은 음 있는 악기 중 가장 큰 것이 이만큼이면 넣는다.
 LEAD_FLOOR = 0.04
+BASS_TOP = 150             # Hz: hear_past_bass 가 이 위 소리만 잰다
 PARTS = {"duet": 2, "trio": 3, "quartet": 4}
 
 STAGES = ("uploaded", "extracting", "separating", "transcribing", "arranging", "rendering", "done")
@@ -117,8 +118,8 @@ def separate(wav: Path, out_dir: Path, device: str) -> Path:
     return out_dir
 
 
-def stem_levels(stems: Path) -> dict[str, dict]:
-    """악기마다 {"share": 소리 나는 칸에서 평균 에너지 비율, "active": 이 악기가 뚜렷한 칸의 비율}."""
+def stem_levels(stems: Path, above: float = 0) -> dict[str, dict]:
+    """악기마다 {"share": 소리 나는 칸에서 평균 에너지 비율, "active": 이 악기가 뚜렷한 칸의 비율}. above(Hz): 그 위 소리만."""
     import numpy as np
     import soundfile as sf
     names = [n for n in (*STEMS, "other") if (stems / f"{n}.wav").exists()]
@@ -126,6 +127,9 @@ def stem_levels(stems: Path) -> dict[str, dict]:
     for n in names:
         y, sr = sf.read(str(stems / f"{n}.wav"), dtype="float32", always_2d=True)
         y = y.mean(axis=1)
+        if above:
+            from scipy.signal import butter, sosfiltfilt
+            y = sosfiltfilt(butter(4, above, "high", fs=sr, output="sos"), y)
         hop = sr // 2
         k = len(y) // hop
         energy[n] = (y[: k * hop].reshape(k, hop) ** 2).mean(axis=1) if k else np.zeros(1)
@@ -157,6 +161,20 @@ def detect_sources(levels: dict[str, dict]) -> list[str]:
         if top and levels[top]["share"] >= LEAD_FLOOR and levels[top]["share"] >= levels.get("other", {}).get("share", 0):
             found.append(top)
     return sorted(found)
+
+
+def hear_past_bass(stems: Path, levels: dict[str, dict]) -> dict[str, dict]:
+    """베이스·드럼만 나온 곡을 BASS_TOP 위 소리로 다시 재 본다. 베이스가 크게 울리는 반주 음원은 에너지의 90% 가 250Hz
+    아래라 귀에는 또렷한 기타·멜로디가 '안 들림' 이 된다('꿈꾸던 어른' 6카포 반주 영상: 기타 3%·other 6% → 12%·30%).
+    기타·피아노·노래·멜로디 악기가 하나라도 들리면 그 값으로 바꾼 levels, 아니면 받은 그대로."""
+    import multi
+    sung = heard(levels, "vocals")
+    if not set(detect_sources(levels)) <= {"bass", "drums"} or multi.wanted(levels, sung) or multi.lead_in_other(levels, sung):
+        return levels
+    high = stem_levels(stems, BASS_TOP)
+    if not any(heard(high, n) for n in ("guitar", "piano", "vocals")) and not multi.lead_in_other(high, False):
+        return levels
+    return {n: levels[n] if n in ("bass", "drums") else high[n] for n in levels}
 
 
 def transcribe_guitar(guitar_wav: Path, out_dir: Path, device: str) -> Path:
@@ -404,7 +422,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     stage("extracting", "소리 추출")
     wav = extract_audio(src, work / "input.wav")
 
-    levels = None
+    levels, faint = None, False
     if asked == ["guitar"]:
         stage("separating", "기타 솔로: 악기 분리 건너뜀")
         shutil.copy(wav, stems / "guitar.wav")
@@ -413,6 +431,9 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
         stage("separating", "악기 분리 (Demucs)")
         separate(wav, stems, device)
         levels = stem_levels(stems)
+        if auto and not piano_heard:
+            measured, levels = levels, hear_past_bass(stems, levels)
+            faint = levels is not measured
         srcs = ["piano"] if piano_heard else detect_sources(levels) if auto else asked
 
     import multi
@@ -505,7 +526,8 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     an = A.build(stems, raw_gp5, tab, srcs, mix=wav, device=device,
                  multi_notes=None if (lead_notes or piano_notes) else notes, lead_notes=lead_notes,
                  piano_notes=piano_notes, words=words, guitar_notes=gtr_notes, heard_parts=heard_parts,
-                 weak_low=weak, low_notes=low_notes)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
+                 weak_low=weak, low_notes=low_notes,
+                 mix_beats=faint)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
     if multi_by in ("yourmt3", "basic_pitch", "yourmt3-lead"):   # 합주·멜로디 악기 곡의 군더더기 음 정리 (cleanup.py)
         import cleanup
         cleanup.clean_analysis(an)
