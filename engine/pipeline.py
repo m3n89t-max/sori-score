@@ -455,7 +455,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
         try:
             if multi_model is None:
                 raise RuntimeError("no multi-instrument model here")
-            (notes, rep), multi_by = verify.multi(wav, multi_model), "yourmt3"
+            (notes, rep), multi_by = verify.multi(wav, multi_model, ensemble=True), "yourmt3"
             checked.append((notes, rep))
         except Exception as e:  # noqa: BLE001 — 모델 서버가 안 되면 대신할 것이 있다
             print(f"[pipeline] multi-instrument model skipped: {e!r}", file=sys.stderr)

@@ -30,7 +30,9 @@ class Grid:
         self.period = float(np.median(np.diff(self.beats)))
         self.origin, self.num_beats = origin, num_beats
         self.compound = False       # 셋으로 나뉘는 박(6/8, compound.py): 마디는 3박(4분) 그대로, 적는 박자표만 6/8
-        self.tempo = int(round(60.0 / self.period))
+        d = np.diff(self.beats)         # 추적기는 박을 0.02초 칸에 놓아 가운데값이 한쪽으로 쏠린다 ('포뇨' 118 을 117 로) → 튄 박을 뺀 평균
+        near = d[np.abs(d / self.period - 1) < 0.08]
+        self.tempo = int(round(60.0 / float(near.mean() if len(near) >= 16 else self.period)))
 
     def ticks(self, t: float) -> int:
         b = self.beats
@@ -778,7 +780,9 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     drm = R.drum_events(an, level) if present["drums"] else []
     pno = R.piano_events(an, level) if present.get("piano") else []
     as_written = level == "faithful" and bool((an.get("sheet") or {}).get("video"))   # 영상 악보 그대로(3-9): 적힌 음을 코드에 맞춰 바꾸지 않는다
-    if pno and not as_written and not (level == "faithful" and R.solo_piano(an)):
+    # 통째로 들은 곡(피아노 독주·합주)은 들은 음 그대로: 코드에 맞춰 옮긴 음이 거의 다 틀렸다 (합주 17곡 정밀 81→86, 88→91)
+    as_heard = level == "faithful" and (R.solo_piano(an) or R.is_ensemble(an))
+    if pno and not as_written and not as_heard:
         pno, _ = ch.clean_chords(pno, segs, scale)
     k = 0
     if voc:
@@ -791,7 +795,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     # 2-2: chord progression first, then snap stray notes to it
     moved_v = moved_b = dropped_g = 0
     if not as_written:
-        voc, moved_v = ch.snap_line(voc, segs, scale, max_len=2 * GRID)
+        if not as_heard:
+            voc, moved_v = ch.snap_line(voc, segs, scale, max_len=2 * GRID)
         bas, moved_b = ch.snap_line(bas, segs, scale, max_len=2 * GRID)
         gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
         if gtr and an.get("origin") != "sheet":

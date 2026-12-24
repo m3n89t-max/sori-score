@@ -219,6 +219,15 @@ def drum_hits(notes: list[list], grid) -> list:
     return [(t, GRID, sorted(by[t])) for t in sorted(by)]
 
 
+DRUM_HITS = 24              # 합주곡에서 타악기 보표를 만드는 가장 적은 타격 수
+
+
+def drum_part(notes: list[list], grid) -> list:
+    """합주곡의 타악기(작은북·심벌 등) 이벤트. 몇 번 안 들렸으면 만들지 않는다."""
+    hits = [n for n in notes if n[3] == DRUM]
+    return drum_hits(hits, grid) if len(hits) >= DRUM_HITS else []
+
+
 PIANO_CHORD = 10            # 두 손: 한 박에 이만큼까지
 
 

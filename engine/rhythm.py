@@ -340,16 +340,16 @@ def _merge_fragments(ev: list[Event]) -> list[Event]:
     return out
 
 
-def clean_line(ev: list[Event], level: str, max_gap: int = TPB) -> list[Event]:
-    """단선율(보컬 멜로디·베이스) 박자 정리."""
+def clean_line(ev: list[Event], level: str, max_gap: int = TPB, merge: bool = True) -> list[Event]:
+    """단선율(보컬 멜로디·베이스) 박자 정리. merge=False: 이어진 같은 음을 합치지 않는다 (합주곡: 정말로 되풀이해 켜는 음)."""
     ev = sorted((int(t), int(l), list(ps)) for t, l, ps in ev if l > 0)
     ev = [(t, min(l, ev[i + 1][0] - t) if i + 1 < len(ev) else l, ps) for i, (t, l, ps) in enumerate(ev)]
     ev = [e for e in ev if e[1] > 0]
-    ev = _merge_fragments(ev)
+    ev = _merge_fragments(ev) if merge else ev
     ev = _fill_gaps(ev, max_gap)
     ev = _dedupe(_quantize_onsets(ev, level))
     ev = _fit_lengths(ev, level, max_gap)
-    return _merge_same(ev)
+    return _merge_same(ev) if merge else ev
 
 
 def _merge_same(ev: list[Event]) -> list[Event]:
@@ -747,7 +747,8 @@ def parts_present(an: dict) -> dict[str, bool]:
                   len(an["melody"]) >= bars * 0.5,
         "guitar": "guitar" in want and (len(an["guitar"]["easy"]) >= 1 or an.get("origin") == "sheet"),
         "bass": "bass" in want and len(an["bass"]) >= bars * 0.25,
-        "drums": "drums" in want and len(an["drums"]) >= bars * 2,       # a real drum part hits every beat or two
+        "drums": "drums" in want and len(an["drums"]) >= (1 if is_ensemble(an) else bars * 2),   # 합주곡은 multi.drum_part 가 이미 가림
+             # a real drum part hits every beat or two
         "piano": "piano" in want and len(an.get("piano", [])) >= bars * 0.5,
     }
 
@@ -756,7 +757,7 @@ def melody_line(an: dict, level: str) -> list[Event]:
     """보컬 멜로디(정리됨). 보컬이 없으면 기타 윗성부."""
     import analysis as A
     if parts_present(an)["vocals"]:
-        return clean_line(A.events(an, "melody"), level)
+        return clean_line(A.events(an, "melody"), level, merge=level != "faithful" or not is_ensemble(an))
     if an["guitar"][level] or not an.get("piano"):
         return top_line(A.events(an, "guitar", level), level)
     return clean_line(piano_melody(A.events(an, "piano"), int(an.get("tpb", 960))), level)   # 피아노 곡: 피아노 멜로디

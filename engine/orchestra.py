@@ -57,21 +57,24 @@ def split(an: dict, melody: list, rest: list, off: int) -> dict[str, dict[str, l
     every.sort()
     ticks = [e[0] for e in every]
 
-    def who(t: int, p: int) -> str:
-        """같은 높이로 가장 가까이 들린 음의 악기 (정리하며 자리·옥타브가 조금 바뀐 음도), 없으면 그때 많이 들린 악기."""
+    def who(t: int, p: int) -> set[str]:
+        """같은 높이로 가장 가까이 들린 음의 악기 (정리하며 자리·옥타브가 조금 바뀐 음도; 같은 음을
+        함께 연주한 악기가 여럿이면 모두), 없으면 그때 많이 들린 악기."""
         near = [(abs(x - t) + (0 if q == p else 240), f) for q in (p, p - 12, p + 12) for x, f in where.get(q, ()) if abs(x - t) <= TPB]
         if near:
-            return min(near)[1]
+            best = min(near)[0]
+            return {f for d, f in near if d == best}
         i = bisect.bisect_left(ticks, t)
         around = [f for _, f in every[max(0, i - 5):i + 5]]
-        return max(set(around), key=around.count)
+        return {max(set(around), key=around.count)}
 
     out: dict[str, dict[str, list]] = {f: {"melody": [], "rest": []} for f in by}
     for role, ev in (("melody", melody), ("rest", rest)):
         for t, l, ps in ev:
             groups: dict[str, list] = {}
             for p in ps:
-                groups.setdefault(who(t, p), []).append(p)
+                for f in who(t, p):
+                    groups.setdefault(f, []).append(p)
             for f, qs in groups.items():
                 out[f][role].append((t, l, sorted(qs)))
     return {f: v for f, v in out.items() if v["melody"] or v["rest"]}

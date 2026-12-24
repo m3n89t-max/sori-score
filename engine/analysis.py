@@ -171,7 +171,8 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         melody, piano, lead = multi.build(multi_notes, grid)
         import orchestra
         by = orchestra.heard_by(multi_notes, grid)      # 음마다 들린 악기 무리: 총보를 악기대로 나눠 적는다
-        want = {"lead", "piano"}
+        drums = multi.drum_part(multi_notes, grid)
+        want = {"lead", "piano"} | ({"drums"} if drums else set())
     lyr = []
     if melody and stem("vocals"):
         try:

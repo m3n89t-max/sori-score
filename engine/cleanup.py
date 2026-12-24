@@ -20,6 +20,7 @@ from __future__ import annotations
 from statistics import median
 
 TPB = 960
+ENSEMBLE_RUNS = (4, 7)      # 합주곡에서 합치는 이어짐: 16분 이하 4개, 8분 이하 7개부터
 
 
 def _flat(events):
@@ -133,6 +134,13 @@ def clean_analysis(an: dict, tpb: int | None = None) -> dict:
     tpb = tpb or an.get("tpb") or TPB
     rep = {}
     mel, piano = an.get("melody") or [], an.get("piano") or []
+    # 합주곡(원음을 통째로 다섯 번 들은 음): 겹침·옥타브는 여러 악기가 정말로 함께 낸 소리다. 정답 있는 17곡에서 지운 겹침의
+    # 87~94%, 합친 되풀이 음의 78%가 진짜 음이었다 → 아주 길게 이어진 잘게 쪼개짐만 합친다 (2026-12-24, '벼랑 위의 포뇨')
+    ensemble = bool(an.get("heard_by"))
+    if ensemble:
+        for k in ("melody", "piano"):
+            an[k], rep[f"{k}_merged"] = merge_chopped(an.get(k) or [], tpb, *ENSEMBLE_RUNS)
+        mel = piano = []
     if mel:
         mel, rep["melody_merged"] = merge_chopped(mel, tpb)
         mel, rep["melody_octave_moved"], rep["melody_dropped"] = fix_melody_octaves(mel, tpb, piano=piano)
