@@ -50,7 +50,7 @@ def _once(notes: list) -> list:
 
 def combine(passes: list[list]) -> tuple[list[list], dict]:
     """합주곡의 합의: 두 번 넘게 들린 음. 음마다 세 번 넘게 들린 악기 무리는 모두 남긴다 (바이올린과 피아노가 같은 음을 함께 연주 — 같은 음이
-    악기만 달리해 여러 번 나온다), 타악기도 세 번 들린 것만 (정답 관현악에서 시작 78%·악기 67% 맞음, 드럼 없는 곡 0개)."""
+    악기만 달리해 여러 번 나온다), 타악기도 세 번 들린 것만 (정답 관현악에서 시작 78%·악기 67% 맞음, 드럼 없는 4곡 헛타격 0~3개)."""
     import multi as M
     import orchestra as OR
     out, rep = agree([_once([n for n in ns if n[3] != M.DRUM]) for ns in passes], ENSEMBLE_VOTES)
