@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import levels
 import json
+from fractions import Fraction
 from pathlib import Path
 
 import guitarpro
@@ -35,6 +36,10 @@ class Grid:
         self.tempo = int(round(60.0 / float(near.mean() if len(near) >= 16 else self.period)))
 
     def ticks(self, t: float) -> int:
+        return int(round(self.place(t) / GRID)) * GRID
+
+    def place(self, t: float) -> float:
+        """초 → 틱 (격자에 맞추기 전)."""
         b = self.beats
         if t < b[0]:
             idx = (t - b[0]) / self.period
@@ -42,7 +47,7 @@ class Grid:
             idx = len(b) - 1 + (t - b[-1]) / self.period
         else:
             idx = float(np.interp(t, b, np.arange(len(b))))
-        return int(round((idx - self.origin) * TPB / GRID)) * GRID
+        return (idx - self.origin) * TPB
 
 
 def make_grid(audio: str, cache: Path, device: str = "cpu", guitar: bool = True) -> Grid:
@@ -406,10 +411,16 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
     events = sorted(e for e in events if e[0] >= 0)
     import marks as MK
     found = {} if drums else MK.for_events(events)          # 악센트·스타카토·손가락 번호 (set_mark)
+    fine, gaps = [], []
+    if any(t % GRID for t, _, _ in events):                 # 32분·셋잇단 줄이 있는 성부 (subdivide)
+        import subdivide
+        fine, gaps = subdivide.spans(events, end_tick)
+    for t, length in gaps:
+        part.insert(Fraction(t, TPB), note.Rest(quarterLength=Fraction(length, TPB)))
     for i, (t, length, ps) in enumerate(events):
         nxt = events[i + 1][0] if i + 1 < len(events) else end_tick
-        length = max(GRID, min(length, nxt - t))
-        q = length / TPB
+        length = fine[i] if fine else max(GRID, min(length, nxt - t))
+        q = Fraction(length, TPB)
         if drums:
             obj = drum_note(ps)
         elif len(ps) == 1:
@@ -422,7 +433,7 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
                 obj.expressions.append(expressions.ArpeggioMark())     # 한 손에 안 닿는 화음: 굴려 치기
         obj.duration = duration.Duration(q)
         MK.attach(obj, t, ps, found)
-        part.insert(t / TPB, obj)
+        part.insert(Fraction(t, TPB), obj)
     # 마지막 마디까지 쉼표로 채움 — 끝 음이 아직 울리면 그 뒤부터 (겹치면 마지막 마디가 넘친다)
     tail = min(TPB, end_tick - max(events[-1][0] + max(GRID, events[-1][1]), 0)) if events else TPB
     if tail > 0:

@@ -94,7 +94,8 @@ def fix_tempo(an: dict) -> float:
         return s
 
     def ev(lst):
-        return [[_snap(int(t * s)), max(GRID, _snap(int(l * s))), ps] for t, l, ps in lst]
+        # 두 배로 늘리면 32분·셋잇단(subdivide) 자리도 두 배로 정확히 옮겨진다
+        return [[int(t * s) if s == 2.0 else _snap(int(t * s)), max(GRID, _snap(int(l * s))), ps] for t, l, ps in lst]
 
     an["melody"] = ev(an["melody"])
     an["bass"] = ev(an["bass"])
@@ -370,17 +371,19 @@ def _merge_same(ev: list[Event]) -> list[Event]:
 
 
 # ---------- 기타 스트럼 ------------------------------------------------------------------------------------
-def clean_strums(ev: list[Event], level: str, coarse_long: bool = True, end_unit: int | None = None) -> list[Event]:
+def clean_strums(ev: list[Event], level: str, coarse_long: bool = True, end_unit: int | None = None,
+                 fine: bool = False) -> list[Event]:
     """기타(다성) 박자 정리: 같은 격자 칸의 스트럼은 하나로 합치고, 다음 스트럼까지 울린다(한 마디 이내).
     coarse_long=False: 길게 울린 음도 한 단계 굵은 격자로 옮기지 않는다 (피아노 — 페달로 길게 잡힌 16분음표가
-    8분 자리로 옮겨져 옆 음과 화음으로 뭉쳤다, '비밀' 23~30마디)."""
+    8분 자리로 옮겨져 옆 음과 화음으로 뭉쳤다, '비밀' 23~30마디).
+    fine: 16분보다 잘게 적은 자리(subdivide)를 그대로 둔다."""
     unit = UNIT[level]
     by: dict[int, tuple[int, set[int]]] = {}
     for t, length, ps in ev:
         if length <= 0 or not ps:
             continue
         u = unit * 2 if coarse_long and length >= LONG[level] else unit
-        q = _snap(int(t), u)                    # 전주는 음수 자리일 수 있다 (bar_offset 이 1마디부터로 옮긴다)
+        q = int(t) if fine and t % GRID else _snap(int(t), u)      # 전주는 음수 자리일 수 있다 (bar_offset 이 1마디부터로 옮긴다)
         cur = by.get(q)
         by[q] = (max(int(length), cur[0]) if cur else int(length), (cur[1] if cur else set()) | set(ps))
     out: list[Event] = []
@@ -394,6 +397,8 @@ def clean_strums(ev: list[Event], level: str, coarse_long: bool = True, end_unit
                 end = nxt
             end = min(end, nxt)
         end = max(end, t + unit)
+        if fine and (t % GRID or (i + 1 < len(ticks) and ticks[i + 1] - t < unit)):      # 32분·셋잇단: 다음 음이나 8분 칸 끝까지
+            end = min([(t // 480 + 1) * 480] + ticks[i + 1:i + 2])
         out.append((t, end - t, sorted(ps)))
     return out
 
@@ -1004,7 +1009,11 @@ def piano_events(an: dict, level: str) -> list[Event]:
     hands = written_hands(an, raw) or (ensemble_hands(raw) if ens else split_hands(raw, int(an.get("tpb", 960))))
     for hand_ev in hands:
         # 합주는 길게 끄는 현·관악기라 음 끝을 8분 자리로 (16분·겹점 쉼표가 마디마다 생겼다)
-        ev = clean_strums(hand_ev, level, coarse_long=False, end_unit=TPB // 2 if ens else None)
+        fine = level == "faithful"
+        if fine:
+            import subdivide
+            hand_ev = subdivide.settle(hand_ev)
+        ev = clean_strums(hand_ev, level, coarse_long=False, end_unit=TPB // 2 if ens else None, fine=fine)
         if level == "easy":
             ev = [(t, l, ps if len(ps) <= 4 else [ps[0], *ps[-3:]]) for t, l, ps in ev]
         out += ev

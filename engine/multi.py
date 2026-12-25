@@ -276,10 +276,13 @@ def rolled(notes: list[list]) -> tuple[list[list], list[float]]:
 def piano_events(notes: list[list], grid) -> list:
     """다악기 모델 음표 전부(드럼 제외) → 피아노 큰보표 이벤트 [(tick, 길이, [음...])], 같은 칸에서 시작하는 음은 화음."""
     by: dict[int, dict[int, int]] = {}
-    for s, e, p, prog in rolled([n for n in notes if n[3] != DRUM])[0]:
+    import subdivide
+    notes = rolled([n for n in notes if n[3] != DRUM])[0]
+    fine = subdivide.positions([(n[0], int(n[2])) for n in notes if n[1] > n[0] and 21 <= n[2] <= 108], grid.place)      # 32분·셋잇단
+    for s, e, p, prog in notes:
         if e <= s or not 21 <= p <= 108:
             continue
-        t = grid.ticks(s)
+        t = fine.get((s, int(p)), grid.ticks(s))
         by.setdefault(t, {})[int(p)] = max(by.get(t, {}).get(int(p), 0), max(GRID, grid.ticks(e) - t))
     out = []
     for t in sorted(by):
