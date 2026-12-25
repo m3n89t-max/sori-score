@@ -576,6 +576,8 @@ KEY_MARGIN = 0.12     # 바꾼 조의 음계에 드는 음 비율이 원래 조�
 KEY_HOME_CHORD = 0.2  # 바꾼 조의 으뜸화음(장조 I 또는 나란한 단조 i)이 구간 길이의 이만큼은 울려야. 실제 조바꿈 0.21~1.0
                       # ('보헤미안 랩소디'·하이든), 조표가 안 바뀌는 선법 구간 0~0.15 (짐노페디 1번, '파이프라인')
 KEY_NEAR_BARS = 16    # 이웃조(조표가 하나 차이)는 이만큼 길어야: 잠깐 들르는 이웃조는 악보에서 임시표로 적는다 (짐노페디 1번 2절)
+KEY_TELL = 0.8        # 이웃조는 음 하나(사장조·라장조면 도 대 도♯)만 다르니 그 음이 이만큼은 새 조 쪽이어야 (캐롤 메들리 앞 38마디 0.86)
+KEY_LONG = (0.2, 0.08)  # 이웃조가 아닌 긴 구간에서 음이 이만큼 더 맞으면 으뜸화음은 이만큼만 울려도 된다 (자리바꿈이 많은 현악 4중주)
 KEY_SHORT = (4, 0.2)  # 짧은 구간(이 마디 수부터)은 차이가 이만큼 커야 ('보헤미안 랩소디' 내림가장조 5마디: 0.87 대 0.48)
 
 
@@ -634,21 +636,63 @@ def key_sections(events, key: Key, measure, segs: list["Segment"] | None = None)
         if b == n + 1 or path[b] != path[a]:
             runs.append((a, b, path[a]))
             a = b
-    def at_home(a: int, b: int, k: int) -> bool:      # 새 으뜸화음이 실제로 울리는지: 임시표만 많은 구간에 조표를 넣지 않게
+    def joined(rs):
+        out = []
+        for a, b, k in rs:
+            if out and out[-1][2] == k:
+                out[-1] = (out[-1][0], b, k)
+            else:
+                out.append((a, b, k))
+        return out
+
+    def share(a: int, b: int, k: int) -> float:
+        return sum(hist[a:b, pc].sum() for pc in major(k).scale) / (hist[a:b].sum() or 1)
+
+    # 한 음 차이인 조가 번갈아 나오면(D·A: 솔이 안 나오는 몇 마디) 이웃 구간의 조로도 똑같이 맞는지 보고 하나로
+    for i, (a, b, k) in enumerate(runs):
+        for j in (i - 1, i + 1, i - 2, i + 2):
+            if 0 <= j < len(runs) and k != home and runs[j][2] != home and (runs[j][2] - k) % 12 in (5, 7) \
+                    and share(a, b, runs[j][2]) >= share(a, b, k) - 0.03:
+                runs[i] = (a, b, runs[j][2])
+                break
+    runs = joined(runs)
+    # 구간 경계는 앞뒤 마디를 섞어 본 값이라 한두 마디 어긋난다 → 마디마다의 음으로 다시 (±3마디)
+    raw = np.array([[sum(hist[b, pc] for pc in major(k).scale) - hist[b].sum() for k in range(12)] for b in range(n + 1)])
+    for i in range(len(runs) - 1):
+        (a, m, k), (_, z, q) = runs[i], runs[i + 1]
+        lo, hi = max(a + 1, m - 3), min(z - 1, m + 3)
+        m = max(range(lo, hi + 1), key=lambda c: (raw[lo:c, k].sum() + raw[c:hi, q].sum(), -abs(c - m))) if lo <= hi else m
+        runs[i], runs[i + 1] = (a, m, k), (m, z, q)
+    # 같은 조 사이에 잠깐(4마디 미만) 낀 조는 조표로 안 적으니 앞뒤를 한 구간으로
+    runs = joined([(a, b, runs[i - 1][2]) if 0 < i < len(runs) - 1 and b - a < KEY_SHORT[0] and runs[i - 1][2] == runs[i + 1][2]
+                   else (a, b, k) for i, (a, b, k) in enumerate(runs)])
+
+    def tells(a: int, b: int, k: int) -> bool:        # 이웃조: 두 조를 가르는 음이 새 조 쪽인지
+        w = hist[a:b].sum(axis=0)
+        mine = sum(w[pc] for pc in major(k).scale - major(home).scale)
+        other = sum(w[pc] for pc in major(home).scale - major(k).scale)
+        return mine >= KEY_TELL * (mine + other) > 0
+
+    def at_home(a: int, b: int, k: int, need: float = KEY_HOME_CHORD) -> bool:      # 새 으뜸화음이 실제로 울리는지: 임시표만 많은 구간에 조표를 넣지 않게
         if not segs:
             return True
         lo, hi = R.bar_start(measure, a + 1), R.bar_start(measure, b + 1)
         inside = [s for s in segs if lo <= s.tick < hi]
         total = sum(s.length for s in inside) or 1
         return max(sum(s.length for s in inside if s.root == r and s.quality == q)
-                   for r, q in ((k, "maj"), ((k + 9) % 12, "min"))) >= KEY_HOME_CHORD * total
+                   for r, q in ((k, "maj"), ((k + 9) % 12, "min"))) >= need * total
 
     keep = []
     for a, b, k in runs:
         gain = fit[a:b, k].mean() - fit[a:b, home].mean()
-        if (k - home) % 12 in (5, 7) and b - a < KEY_NEAR_BARS:
+        near = (k - home) % 12 in (5, 7)
+        if near and b - a < KEY_NEAR_BARS:
             continue
-        if k != home and at_home(a, b, k) and ((b - a >= KEY_MIN_BARS and gain >= KEY_MARGIN) or (b - a >= KEY_SHORT[0] and gain >= KEY_SHORT[1])):
+        if near and tells(a, b, k) and at_home(a, b, k):
+            keep.append((a, b, k))
+            continue
+        far = not near and b - a >= KEY_NEAR_BARS and gain >= KEY_LONG[0]
+        if k != home and at_home(a, b, k, KEY_LONG[1] if far else KEY_HOME_CHORD) and ((b - a >= KEY_MIN_BARS and gain >= KEY_MARGIN) or (b - a >= KEY_SHORT[0] and gain >= KEY_SHORT[1])):
             keep.append((a, b, k))
     out = [(0, key)]
     for a, b, k in keep:

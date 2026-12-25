@@ -123,6 +123,8 @@ def fix_tempo(an: dict) -> float:
         keep = g["origin"] % 2
         g["beats"], g["origin"] = beats[keep::2], g["origin"] // 2
     g["tempo"] = int(round(g["tempo"] * s))
+    if g.get("tempos"):
+        g["tempos"] = [[int(t * s), int(round(b * s))] for t, b in g["tempos"]]
     g["tab_shift"] = int(g.get("tab_shift", 0) * s)
     if g.get("meters"):          # 박자표 바뀜: 두 배면 한 마디가 두 마디로(4/4 한 마디 = 새 4박 두 마디와 같은 규칙)
         g["meters"] = [[b * 2, k, n * 2] for b, k, n in g["meters"]] if s == 2.0 else []

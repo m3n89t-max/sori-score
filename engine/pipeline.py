@@ -269,11 +269,30 @@ def arrange(an: dict, out_base: Path, arrangement: str, instrument: str, level: 
     return summary
 
 
+TITLE_WIDTH = 52   # 악보 첫 쪽 제목 한 줄 (한글은 두 칸)
+
+
+def sheet_title(title: str) -> str:
+    """악보에 적을 제목: 영상 제목처럼 길면 '｜' 앞쪽만, 그래도 길면 줄인다 (캐롤 메들리: 제목이 쪽 밖으로 넘쳤다)."""
+    import re
+    width = lambda t: sum(2 if ord(c) > 0x2E7F else 1 for c in t)                   # noqa: E731
+    title = (title or "").strip() or "소리악보"
+    if width(title) <= TITLE_WIDTH:
+        return title
+    head = next((h.strip() for h in re.split(r"[|｜]", title) if width(h.strip()) >= 4), title)
+    if width(head) > TITLE_WIDTH:
+        while width(head) > TITLE_WIDTH - 1:
+            head = head[:-1]
+        head = head.rstrip() + "…"
+    return head
+
+
 def _arrange_song(an: dict, out_base: Path, arrangement: str, instrument: str, level: str, title: str,
                   parts: list[dict] | None, edits: list[dict] | None) -> dict:
     import edits as E
     import levels
     import relisten
+    title = sheet_title(title)
     an, rest = relisten.apply(an, edits)           # 원음을 다시 듣고 고친 마디 (3-17): 채보 결과부터 바꾼다
     shift, rest = E.split_song(rest)
     if shift:                                      # 곡 전체 조옮김: 채보 결과를 옮긴 뒤 새 조로 편곡

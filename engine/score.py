@@ -508,6 +508,19 @@ def orchestra_parts(own: dict, parts: list, groups: list, ts, end: int, ks) -> N
             groups.append(layout.StaffGroup(mine, symbol="bracket", barTogether=True))
 
 
+def quartet_parts(voices: list, parts: list, groups: list, ts, end: int, ks) -> None:
+    """현악 4중주 네 보표 (orchestra.quartet)."""
+    import orchestra as OR
+    made = []
+    for (name, short), inst, clf, ev in zip(OR.QUARTET, (instrument.Violin, instrument.Violin, instrument.Viola, instrument.Violoncello),
+                                            (clef.TrebleClef, clef.TrebleClef, clef.AltoClef, clef.BassClef), voices):
+        p = build_part(name, inst(), ev, clf(), ts, end, ks=ks)
+        p.getInstrument(returnDefault=False).partAbbreviation = short
+        made.append(p)
+    parts += made
+    groups.append(layout.StaffGroup(made, symbol="bracket", barTogether=True))
+
+
 OTTAVA_HIGH = 86   # D6 (덧줄 3개)부터 "높은 음"
 OTTAVA_KEEP = 74   # 8va 안에 함께 넣을 수 있는 가장 낮은 음 (한 옥타브 내려 적어도 보표 안·바로 아래)
 OTTAVA_MIN = 4     # 높은 음이 이만큼 이어지고
@@ -838,6 +851,10 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     if own:                                                  # 합주곡: 들린 악기대로 보표를 나눈다 (피아노 독주로 시작하는 곡 등)
         orchestra_parts(own, parts, groups, ts, end, ks)
         # 아래의 '멜로디 + 합주 큰보표'는 쓰지 않는다
+    four = OR.quartet(an, voc, pno) if pno and not own and level == "faithful" and R.is_ensemble(an) else None
+    if four:                                                 # 현악 4중주: 네 악기 보표
+        quartet_parts(four, parts, groups, ts, end, ks)
+        own = True
     if voc and not own:
         lead = {f: (ko, make) for (f, ko, _), make in zip(multi.FAMILIES, (
             instrument.Piano, instrument.AcousticGuitar, instrument.Violin, instrument.Trumpet, instrument.Clarinet,

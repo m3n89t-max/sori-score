@@ -197,6 +197,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
                  "meters": [list(map(int, m)) for m in getattr(grid, "meters", [])],
                  **({"compound": True} if grid.compound else {}),
                  **({"barlines": True} if getattr(grid, "barlines", False) else {}),
+                 **({"tempos": grid.tempos} if getattr(grid, "tempos", None) else {}),      # 곡 중간 빠르기 바뀜 (barlines.half_time)
                  **({"backbeat": grid.backbeat} if getattr(grid, "backbeat", None) else {})},
         "melody": melody,
         **({"heard_by": by} if multi_notes is not None else {}),
