@@ -128,6 +128,89 @@ def fix_thirds(grid, onsets):
     return _six_eight(np.asarray(grid.beats, float), int(grid.origin) % 2)
 
 
+ROLL, ROLL_OVER, LOW_SHARE = 3.0, 2.0, 20     # 낮은 음(아래 20%)이 1.5박마다 오는 세기와, 1박마다 오는 세기의 몇 배여야 하는지
+THIRD = 0.35           # 큰 박의 1/3·2/3 자리에서 시작하는 음의 무게
+EVEN = 6.0             # 박 길이가 갑자기 바뀌는 값 (barlines.PULL 과 같음; 12 는 늘임표에서 박을 하나 더 센다)
+BASS = 1.5             # 낮은 음이 시작하는 곳에 더하는 무게
+HOLD = 0.1             # 이 안(큰 박의 몫)에서 시작하는 음이 없으면 빈 박 (늘임표로 끄는 곳)
+TURN = 3.0             # 빈 박 하나를 빼고 마디 첫 박을 옮기는 값
+
+
+def rolls(notes: list, beats) -> tuple[float, float]:
+    """낮은 음의 시작을 3박 = 12칸에 접은 (1.5박 주기, 1박 주기) 세기. 48박 구간마다 재서 가운데값."""
+    b = np.asarray(beats, float)
+    low = np.percentile([p for _, _, p in notes], LOW_SHARE)
+    hits: dict = {}
+    for a, _, p in notes:                # 한꺼번에 친 음은 한 번으로
+        hits[round(a / 0.03)] = min(hits.get(round(a / 0.03), (999, 0.0)), (p, a))
+    x = np.interp([a for p, a in hits.values() if p < low], b, np.arange(len(b)))
+    rows = []
+    for i in range(0, max(1, len(b) - MIN_BEATS // 2), MIN_BEATS):
+        h = np.bincount(np.round(x[(x >= i) & (x < i + MIN_BEATS)] * 4).astype(int) % 12, minlength=12).astype(float)
+        if h.sum() >= 12:
+            rows.append(strength(h / h.mean()))
+    return tuple(float(v) for v in np.median(rows, axis=0)) if rows else (0.0, 0.0)
+
+
+def _downbeats(big: np.ndarray, e: np.ndarray, notes: list) -> tuple[np.ndarray, int]:
+    """큰 박 둘이 한 마디: 어느 쪽이 첫 박인지 마디 첫 박다움(barlines.evidence)으로 고른다. 늘임표에서 추적이 박을 하나 더 세면
+    그 뒤가 모두 반 마디 밀리므로, 음이 시작하지 않는 빈 박에서만 박 하나를 빼고 옮길 수 있다. (박, 첫 박이 홀수째인지)"""
+    n, step = len(big), float(np.median(np.diff(big)))
+    on = np.sort([a for a, _, _ in notes])
+    at = np.searchsorted(on, big)
+    near = np.minimum(np.abs(on[np.clip(at, 0, len(on) - 1)] - big), np.abs(on[np.clip(at - 1, 0, len(on) - 1)] - big))
+    empty = near > HOLD * step
+    e = e - e[~empty].mean()
+    e[empty] = -1.0                      # 아무 음도 시작하지 않는 박은 마디 첫 박이기 어렵다
+    s = np.zeros(2)                      # s[k] = 지금 박이 마디의 k 째 큰 박
+    s += (e[0], 0.0)
+    back = np.zeros((n, 2), int)         # 0 이어 감, 1 이 빈 박을 뺌
+    for i in range(1, n):
+        go = s[::-1] + (e[i], 0.0)
+        cut = s - TURN if empty[i] and i > 1 else np.full(2, -np.inf)      # 빼면 자리가 그대로 멈춘다
+        back[i] = cut > go
+        s = np.maximum(go, cut)
+    k, drop, first = int(s.argmax()), [], 0
+    for i in range(n - 1, 0, -1):
+        if back[i, k]:
+            drop.append(i)
+        else:
+            k = 1 - k
+    first = k
+    out = big.copy()
+    for i in drop:                       # 끄는 동안의 남은 빈 박을 다음 소리까지 고르게
+        a, b = i - 1, i + 1
+        while a > 0 and empty[a]:
+            a -= 1
+        while b < n - 1 and empty[b]:
+            b += 1
+        if b < n:
+            keep = [j for j in range(a, b + 1) if j not in drop]
+            out[keep] = np.linspace(big[a], big[b], len(keep))
+    return np.delete(out, drop), first
+
+
+def fix_rolls(grid, notes: list, audio: str):
+    """드럼 없는 독주의 6/8·12/8 (피아노 '아름다운 나라', 2026-12-25): 추적기는 점4분 두 개를 4분 세 개로 잡아 3/4 로 적는다.
+    낮은 음이 1박이 아니라 1.5박마다 오면 큰 박을 음의 시작에 맞춰 새로 따라가 6/8 로. 실측(1.5박/1박): 아름다운 나라 6.1/1.0,
+    진짜 3/4 짐노페디 9.8/12.0 · maria 10.0/12.0, 4/4 곡들 0.3~3.3/2.7~12."""
+    notes = [n[:3] for n in notes]
+    if getattr(grid, "compound", False) or grid.num_beats != 3 or len(grid.beats) < MIN_BEATS or len(notes) < 80:
+        return grid
+    b = np.asarray(grid.beats, float)
+    roll, beat = rolls(notes, b[int(grid.origin) % 3:])
+    if roll < ROLL or roll < ROLL_OVER * beat:
+        return grid
+    import librosa
+    import barlines
+    first = b[int(grid.origin) % 3:]
+    big = np.interp(np.arange(0, len(first) - 1, 1.5), np.arange(len(first)), first)
+    big = barlines.retrack(notes, big, sub=((1 / 3, THIRD), (2 / 3, THIRD)), pull=EVEN, bass=(np.percentile([p for _, _, p in notes], LOW_SHARE + 10), BASS))
+    y, sr = librosa.load(audio, sr=SR)
+    big, odd = _downbeats(big, barlines.evidence(y, sr, big, notes), notes)
+    return _six_eight(big, odd)
+
+
 def fix(grid, stems: str | Path, heard: dict | None = None):
     """셋으로 나뉘는 곡이면 6/8 로 바로잡은 새 grid(박 = 4분음표, 큰 박 두 개에 세 개), 아니면 받은 그대로."""
     heard = _sources(Path(stems)) if heard is None else heard

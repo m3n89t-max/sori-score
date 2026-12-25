@@ -92,6 +92,10 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         grid = make_grid(str(stems / "guitar.wav"), stems / "beat_grid.json", device)
     else:
         grid = make_grid(str(mix or stems / "input.wav"), stems / "beat_grid.json", device, guitar=False)
+    rolls = []
+    if piano_notes and multi_notes is None:        # 굴려 친 화음을 한 화음으로 (박도 그 자리에 맞춘다)
+        import multi
+        piano_notes, rolls = multi.rolled(piano_notes)
     tracked = grid
     try:                             # 슬로우락: ♩=108 의 3/4 로 잡힌 것을 마디선을 옮겨 6/8 로
         import compound
@@ -103,7 +107,10 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
             import barlines
             grid = barlines.fix(grid, str(mix or stems / "input.wav"), [n for n in multi_notes if n[3] != 128])
         if "drums" not in heard:                   # 드럼 없는 독주: 음이 박의 1/3·2/3 자리에 오면 6/8
-            grid = compound.fix_thirds(grid, [n[0] for n in (guitar_notes or piano_notes or [])])
+            solo = guitar_notes or piano_notes or []
+            grid = compound.fix_thirds(grid, [n[0] for n in solo])
+            if solo and multi_notes is None:      # 낮은 음이 1.5박마다 오는 3/4 → 6/8
+                grid = compound.fix_rolls(grid, solo, str(mix or stems / "input.wav"))
         grid.backbeat = steady.backbeat(heard, grid)
     except Exception as e:  # noqa: BLE001 — 실패하면 추적한 박 그대로
         import sys
@@ -128,6 +135,8 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         melody = multi.line_events(heard_parts["melody"], grid)
     elif stem("vocals"):
         raw, quiet = mel.vocal_notes(str(stem("vocals")))
+        raw, unsung = mel.drop_unsung(raw, str(stem("vocals")))      # 전주의 말소리·끝의 환호
+        quiet += unsung
         fixed_notes, moved, dropped = mel.fix_octaves(raw)
         melody = mel.to_line(fixed_notes, grid)
     if "bass" in heard_parts:
@@ -207,6 +216,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         "bass": bass,
         "drums": drums,
         "piano": piano,
+        **({"rolled": sorted({grid.ticks(s) for s in rolls})} if rolls and piano_notes and "piano" in want else {}),   # 물결표
         "lyrics": lyr,
         "chords": [[s.tick, s.length, s.root, s.quality] + ([s.name] if s.name else []) for s in segs],
         "key": [key.tonic, key.mode],

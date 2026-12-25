@@ -294,26 +294,59 @@ def poly_events(wav: str, grid: Grid, lo: int = 21, hi: int = 108, min_amp: floa
     return ev
 
 
+# 드럼 스템에서 듣는 타격: GM 번호 → (주파수 띠, 가까운 센 타격의 이만큼은 커야). 정답을 아는 밴드 16곡에서 고른 값 (sample/drums/)
+DRUM_BANDS = {36: ((30, 150), 0.2), 38: ((180, 5000), 0.3), 42: ((7000, 11000), 0.08)}
+DRUM_NEAR = 10.0      # 초: 세기를 견주는 앞뒤 범위 (곡에서 가장 큰 한 방과 견주면 조용한 절이 통째로 빠진다)
+DRUM_FLOOR = 0.1      # 곡 전체 센 타격의 이만큼도 안 되는 곳은 드럼이 쉬는 곳 (다른 악기에서 샌 소리)
+DRUM_RISE = 0.35      # 타격 직전보다 이만큼은 솟아야 (울림이 흔들린 것이 아니라)
+DRUM_CLAP = (0.4, 0.1)  # 박수·환호: 앞뒤 3초의 0.25초 칸마다 가장 작은 소리가 가장 큰 소리의 0.4 넘게 깔리고 (드럼은 타격 사이에 꺼져
+                        # 0.02~0.2, 'Hotel California' 라이브의 환호 0.44~0.57) 그 바닥이 타격의 0.1 넘을 때 (조용한 데서 친 한 타는 남긴다)
+
+
+def drum_hits(y, sr: int = 22050, hop: int = 256) -> list[tuple[float, int]]:
+    """드럼 소리 → [(초, 36 킥·38 스네어·42 하이햇)]."""
+    S = np.abs(librosa.stft(y, n_fft=2048, hop_length=hop))
+    freqs = librosa.fft_frequencies(sr=sr, n_fft=2048)
+    hits = []
+    for pitch, ((lo, hi), need) in DRUM_BANDS.items():
+        band = S[(freqs >= lo) & (freqs < hi)]
+        env = band.sum(axis=0)
+        if not env.max():
+            continue
+        frames = librosa.onset.onset_detect(onset_envelope=librosa.onset.onset_strength(S=librosa.amplitude_to_db(band), sr=sr),
+                                            sr=sr, hop_length=hop, units="frames", delta=0.05, wait=4)
+        frames = [f for f in frames if f < len(env)]
+        if not frames:
+            continue
+        # 시작 칸은 소리가 커지기 직전이라 세기는 그 뒤 5칸(약 0.06초)의 꼭대기로 잰다
+        peak = np.array([env[f:f + 5].max() for f in frames])
+        gain = peak - np.array([env[max(0, f - 3):f + 1].min() for f in frames])
+        t = np.array(frames) * hop / sr
+        top = float(np.percentile(gain, 95))
+        for i in range(len(frames)):
+            near = gain[np.abs(t - t[i]) <= DRUM_NEAR]
+            ref = max(float(np.percentile(near, 90)), DRUM_FLOOR * top) if len(near) > 3 else top
+            if gain[i] >= need * ref and gain[i] >= DRUM_RISE * peak[i]:
+                hits.append((float(t[i]), pitch))
+    whole = S[freqs > 150].sum(axis=0)
+    block = max(1, int(0.25 * sr / hop))
+    m = len(whole) // block
+    cells = whole[: m * block].reshape(m, block) if m else np.ones((1, 1))
+    floor, steady = cells.min(axis=1), cells.min(axis=1) / (cells.max(axis=1) + 1e-9)
+
+    def clapping(t: float) -> bool:
+        f, w = int(t * sr / hop), int(3 * sr / hop / block)
+        at = slice(max(0, f // block - w), f // block + w + 1)
+        return np.median(steady[at]) >= DRUM_CLAP[0] and np.median(floor[at]) >= DRUM_CLAP[1] * whole[f:f + 5].max()
+    return sorted(h for h in hits if not clapping(h[0]))
+
+
 def drum_events(wav: str, grid: Grid):
     """Kick / snare / hi-hat from band-limited onsets of the drum stem (GM drum pitches 36 / 38 / 42)."""
     y, sr = librosa.load(wav, sr=22050, mono=True)
-    S = np.abs(librosa.stft(y, n_fft=2048, hop_length=256))
-    freqs = librosa.fft_frequencies(sr=sr, n_fft=2048)
-    bands = {36: (30, 150), 38: (180, 2500), 42: (6000, 11000)}
-    hits = {}
-    peak = float(np.abs(y).max()) or 1.0
-    for pitch, (lo, hi) in bands.items():
-        env = S[(freqs >= lo) & (freqs < hi)].sum(axis=0)
-        onset_env = librosa.onset.onset_strength(S=librosa.amplitude_to_db(S[(freqs >= lo) & (freqs < hi)]), sr=sr)
-        frames = librosa.onset.onset_detect(onset_envelope=onset_env, sr=sr, hop_length=256, units="frames",
-                                            delta=0.25, wait=4)
-        thresh = 0.25 * env.max()
-        for f in frames:
-            if env[min(f, len(env) - 1)] < thresh:
-                continue
-            t = grid.ticks(f * 256 / sr)
-            hits.setdefault(t, set()).add(pitch)
-    _ = peak
+    hits: dict[int, set[int]] = {}
+    for sec, pitch in drum_hits(y, sr):
+        hits.setdefault(grid.ticks(sec), set()).add(pitch)
     return [(t, GRID, sorted(ps)) for t, ps in sorted(hits.items())]
 
 
@@ -358,8 +391,8 @@ def drum_note(ps):
 HAND_SPAN = HD.SPAN   # 이보다 넓은 피아노 화음은 굴려 치는 표시
 
 
-def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None, part_cls=stream.Part, lyrics=None):
-    """lyrics: {음표 시작 틱: 가사} (보컬 줄)."""
+def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None, part_cls=stream.Part, lyrics=None, rolled=()):
+    """lyrics: {음표 시작 틱: 가사} (보컬 줄). rolled: 굴려 친 피아노 화음의 틱 (multi.rolled)."""
     part = part_cls(id=name)
     inst.partName = name
     inst.partAbbreviation = name
@@ -385,7 +418,7 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
                 obj.lyric = lyrics[t]
         else:
             obj = chord.Chord(ps)
-            if isinstance(inst, instrument.Piano) and max(ps) - min(ps) > HAND_SPAN:
+            if isinstance(inst, instrument.Piano) and (max(ps) - min(ps) > HAND_SPAN or t in rolled):
                 obj.expressions.append(expressions.ArpeggioMark())     # 한 손에 안 닿는 화음: 굴려 치기
         obj.duration = duration.Duration(q)
         MK.attach(obj, t, ps, found)
@@ -429,14 +462,14 @@ def sound_octave_lower(part) -> None:
         n.transpose(-12, inPlace=True)
 
 
-def two_voice_part(name, inst, upper, lower, clef_obj, ts, end_tick, ks=None, part_cls=stream.PartStaff):
+def two_voice_part(name, inst, upper, lower, clef_obj, ts, end_tick, ks=None, part_cls=stream.PartStaff, rolled=()):
     """한 보표에 두 성부: upper(멜로디, 꼬리 위)와 lower(반주, 꼬리 아래). 반주가 없는 마디는 한 성부로.
     반주 성부의 쉼표는 숨긴다(손으로 쓴 피아노 악보처럼 멜로디 쉼표만 보이게)."""
     if not lower:
-        return build_part(name, inst, upper, clef_obj, ts, end_tick, ks=ks, part_cls=part_cls)
+        return build_part(name, inst, upper, clef_obj, ts, end_tick, ks=ks, part_cls=part_cls, rolled=rolled)
     import copy
-    pu = build_part(name, inst, upper, copy.deepcopy(clef_obj), ts, end_tick, ks=ks).makeNotation()
-    pl = build_part(name, copy.deepcopy(inst), lower, copy.deepcopy(clef_obj), ts, end_tick, ks=ks).makeNotation()
+    pu = build_part(name, inst, upper, copy.deepcopy(clef_obj), ts, end_tick, ks=ks, rolled=rolled).makeNotation()
+    pl = build_part(name, copy.deepcopy(inst), lower, copy.deepcopy(clef_obj), ts, end_tick, ks=ks, rolled=rolled).makeNotation()
     part = part_cls(id=name)
     inst.partName = name
     inst.partAbbreviation = name
@@ -883,9 +916,10 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         if not hands:                                        # 한 손에 안 닿는 음은 다른 손으로
             rh_acc, lh = HD.fit_hands(rh_acc, [e for e in lh if e[2]], rh_mel)
         p_name = "합주" if ensemble else "피아노"
-        ps_r = two_voice_part(p_name, instrument.Piano(), rh_mel, rh_acc, clef.TrebleClef(), ts, end, ks=ks)
+        waves = {t + off for t in an.get("rolled") or []} if level == "faithful" else set()      # 굴려 친 화음
+        ps_r = two_voice_part(p_name, instrument.Piano(), rh_mel, rh_acc, clef.TrebleClef(), ts, end, ks=ks, rolled=waves)
         ps_l = build_part(p_name, instrument.Piano(), [e for e in lh if e[2]], clef.BassClef(), ts, end, ks=ks,
-                          part_cls=stream.PartStaff)
+                          part_cls=stream.PartStaff, rolled=waves)
         parts += [ps_r, ps_l]
         groups.append(layout.StaffGroup([ps_r, ps_l], name=p_name, abbreviation="합주" if ensemble else "Pno.", symbol="brace", barTogether=True))
     if gtr:

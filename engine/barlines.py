@@ -153,9 +153,12 @@ def in_step(notes: list, beats: np.ndarray) -> list:
     return [[a + d, b + d, p] for a, b, p in notes]
 
 
-def retrack(notes: list, beats: np.ndarray, slow: float = STRETCH[1]) -> np.ndarray:
+def retrack(notes: list, beats: np.ndarray, slow: float = STRETCH[1], sub: tuple = ((0.5, HALF_BEAT),),
+            pull: float = PULL, bass: tuple | None = None) -> np.ndarray:
     """드럼 없는 합주는 느려지는 악구 끝에서 추적이 한 박을 더 넣거나, 빨라지는 곳에서 한 박을 놓친다. 채보한 음의 시작은
-    또렷하므로 (시각, 박 길이) 를 상태로 두고 음이 시작하는 순간에 박이 오도록 곡 전체를 다시 따라간다. 빠르기는 천천히만 바뀐다."""
+    또렷하므로 (시각, 박 길이) 를 상태로 두고 음이 시작하는 순간에 박이 오도록 곡 전체를 다시 따라간다. 빠르기는 천천히만 바뀐다.
+    sub: 박 안에서 음이 시작할 만한 자리와 그 무게 (셋으로 나뉘는 박은 1/3·2/3, compound.fix_rolls).
+    bass: (이 높이 아래 음이 시작하는 곳에, 이만큼 더) — 음이 드문 구간은 낮은 음만 박을 알려 준다."""
     f = FPS
     beats = np.asarray(beats, float)
     n = int((max(x[0] for x in notes) + 2) * f)
@@ -165,13 +168,19 @@ def retrack(notes: list, beats: np.ndarray, slow: float = STRETCH[1]) -> np.ndar
     on = np.log1p(np.convolve(on, np.exp(-(np.arange(-4, 5) / 2.0) ** 2), "same"))
     at = np.round(beats * f).astype(int)
     on /= on[at[at < n]].mean() + 1e-9
+    if bass:
+        low = np.zeros(len(on))
+        for a, _, p in notes:
+            low[int(round(a * f))] += p < bass[0]
+        on += bass[1] * np.minimum(1.0, np.convolve(low, np.exp(-(np.arange(-4, 5) / 2.0) ** 2), "same"))
     base = float(np.median(np.diff(beats)))
     size = np.arange(int(base * STRETCH[0] * f), int(base * slow * f) + 1)
-    pen = PULL * np.abs(np.log(size)[:, None] - np.log(size)[None])
+    pen = pull * np.abs(np.log(size)[:, None] - np.log(size)[None])
     top, k = int(size[-1]), np.arange(len(size))
     score = np.full((n + top, len(size)), -1e9)          # 앞에 top 만큼 밀어 둠 (0초보다 앞)
     back = np.full((n, len(size)), -1, np.int16)
     start = int((beats[0] + 1.6 * base) * f)
+    inner = [(np.round(size * (1 - x)).astype(int), w) for x, w in sub]
     for t in range(n):
         v = score[t + top - size] - pen                  # v[지금 길이, 앞 길이]
         j = v.argmax(axis=1)
@@ -180,7 +189,7 @@ def retrack(notes: list, beats: np.ndarray, slow: float = STRETCH[1]) -> np.ndar
             j = np.where(best > 0, j, -1)
             best = np.maximum(best, 0.0)
         back[t] = j
-        score[t + top] = best + on[t] + HALF_BEAT * on[np.maximum(0, t - size // 2)] - PER_BEAT
+        score[t + top] = best + on[t] + sum(w * on[np.maximum(0, t - q)] for q, w in inner) - PER_BEAT
     tail = score[top + n - int(2.5 * base * f):]
     t, i = np.unravel_index(int(tail.argmax()), tail.shape)
     t, out = int(t) + n - int(2.5 * base * f), []

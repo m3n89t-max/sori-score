@@ -30,6 +30,47 @@ def vocal_notes(wav: str, quiet_db: float = -35.0):
     return kept, len(notes) - len(kept)
 
 
+ISLAND_GAP = 6.0       # 초: 이만큼 떨어지면 다른 덩어리
+SUNG_VOICED = 0.15     # 덩어리의 pYIN 유성 확률 평균. 노래 0.3~0.7, 말소리·환호·휘파람 0.01~0.12 ('Hotel California' 라이브)
+SPECK = (3, 10.0, -12.0)   # 음 몇 개뿐이고 노래에서 몇 초 넘게 떨어졌고 노래보다 이만큼(dB) 작으면 다른 악기에서 샌 소리
+
+
+def drop_unsung(notes, wav: str):
+    """노래가 이어지는 가장 큰 덩어리에서 멀리 떨어진 음 덩어리 가운데 노래가 아닌 것(전주의 말소리, 끝의 환호, 샌 악기 소리)을 뺀다.
+    노래 안이나 바로 옆의 흐린 구절(여럿이 부르는 후렴 화음)은 안 건드린다. (남은 음, 뺀 음 수)"""
+    import librosa
+    isles: list[list] = []
+    end = -1e9
+    for n in sorted(notes, key=lambda n: n[0]):
+        if n[0] - end > ISLAND_GAP:
+            isles.append([])
+        isles[-1].append(n)
+        end = max(end, n[1])
+    if len(isles) < 2:
+        return notes, 0
+    sr, hop = 16000, 320
+    y, _ = librosa.load(wav, sr=sr, mono=True)
+    rms = librosa.feature.rms(y=y, frame_length=2048, hop_length=hop)[0]
+    loud = float(np.percentile(rms, 95)) + 1e-9
+    span = lambda g: (g[0][0], max(n[1] for n in g))                          # noqa: E731
+    main = max(isles, key=len)
+    keep = []
+    for g in isles:
+        a, b = span(g)
+        if g is not main:
+            _, _, prob = librosa.pyin(y[int(max(0, a - 0.2) * sr):int((b + 0.2) * sr)], sr=sr, fmin=65, fmax=1100,
+                                      frame_length=2048, hop_length=hop)
+            at = lambda t: int((t - max(0, a - 0.2)) * sr / hop)              # noqa: E731
+            voiced = np.mean([prob[at(n[0]):max(at(n[1]), at(n[0]) + 2)].mean() for n in g])
+            level = np.mean([20 * np.log10(rms[int(n[0] * sr / hop):max(int(n[1] * sr / hop), int(n[0] * sr / hop) + 2)].mean() / loud + 1e-9)
+                             for n in g])
+            away = max(span(main)[0] - b, a - span(main)[1])
+            if voiced < SUNG_VOICED or (len(g) <= SPECK[0] and away > SPECK[1] and level < SPECK[2]):
+                continue
+        keep += g
+    return keep, len(notes) - len(keep)
+
+
 def fix_octaves(notes, window: int = 8, slip: int = 7, outlier: int = 9):
     if not notes:
         return notes, 0, 0

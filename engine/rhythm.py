@@ -101,6 +101,8 @@ def fix_tempo(an: dict) -> float:
     an["drums"] = ev(an["drums"])
     if "piano" in an:
         an["piano"] = ev(an["piano"])
+    if an.get("rolled"):
+        an["rolled"] = [_snap(int(t * s)) for t in an["rolled"]]
     if an.get("piano_left"):
         an["piano_left"] = [[_snap(int(t * s)), p] for t, p in an["piano_left"]]
     if an.get("lyrics"):

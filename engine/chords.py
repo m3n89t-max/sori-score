@@ -186,7 +186,8 @@ def extract(stems: str | Path, beats_sec, origin: int, tpb: int, ticks_of=None, 
     if notes:
         cb, sure = add_notes(cb, notes, tick_of, tpb)
     if bass_pc is not None and not hasattr(beats_per_bar, "beat_in_bar"):      # 중간에 박자표가 바뀌는 곡은 마디 자리가 어긋난다
-        cb, bass_pc = share_repeats(cb, bass_pc, int(beats_per_bar))
+        half = round(REPEAT_HALF / 1.5) if isinstance(beats_per_bar, BigBeats) else REPEAT_HALF      # 큰 박으로 세도 같은 길이
+        cb, bass_pc = share_repeats(cb, bass_pc, int(beats_per_bar), half)
     return _decode(cb, energy, bass_pc, tick_of, tpb, stay, beats_per_bar, sure)
 
 
@@ -195,7 +196,7 @@ REPEAT_SIM = 0.8      # 그 구간의 음 성분(반주·베이스) 평균 닮�
 REPEAT_TOP, REPEAT_W = 4, 0.5      # 가장 닮은 자리 몇 곳을, 얼마나 섞을지
 
 
-def share_repeats(cb: np.ndarray, bass: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+def share_repeats(cb: np.ndarray, bass: np.ndarray, n: int, half: int = REPEAT_HALF) -> tuple[np.ndarray, np.ndarray]:
     """되풀이되는 구간(2절, 돌아온 후렴, 같은 진행의 네 마디)은 같은 코드로 듣는다: 마디 안 자리가 같고 앞뒤 4마디가 닮은 다른
     박들의 음 성분을 섞는다. 한 번은 노래·잡음에 가려도 다른 절에서는 또렷하다. 정답 7곡: 코드 'iruh' 97.6→99.7·'바람' 92→93,
     코드 이름 '애심' 86→93·'찻잔' 92→94, 한 박·반 마디 떨어진 곡 둘('파이프라인'·'겨울의 찻집')."""
@@ -205,9 +206,9 @@ def share_repeats(cb: np.ndarray, bass: np.ndarray, n: int) -> tuple[np.ndarray,
     alike = (v.T @ v + b.T @ b) / 2
     c, low = v.copy(), b.copy()
     for i in range(count):
-        back, ahead = min(REPEAT_HALF, i), min(REPEAT_HALF, count - i)
+        back, ahead = min(half, i), min(half, count - i)
         at = np.array([j for j in range(i % n, count, n) if j != i and j >= back and j + ahead <= count])
-        if back + ahead < REPEAT_HALF or not len(at):
+        if back + ahead < half or not len(at):
             continue
         d = np.arange(-back, ahead)
         s = alike[i + d, at[:, None] + d].mean(axis=1)
@@ -267,7 +268,7 @@ def _viterbi(prob: np.ndarray, ticks: list[int], tpb: int, beats_per_bar: int, s
             pos = (ticks[b] // tpb) % k if k else 0
         if pos == 0:
             return STAY_BAR
-        if k == 4 and pos == 2:
+        if (k == 4 and pos == 2) or isinstance(beats_per_bar, BigBeats):
             return STAY_HALF
         return sw
 
@@ -543,9 +544,19 @@ def chord_tone_ratio(events, segs: list[Segment]) -> float:
     return round(hit / tot, 3) if tot else 0.0
 
 
+class BigBeats(int):
+    """한 마디의 큰 박 수 (6/8 = 2): 둘째 큰 박도 반 마디 자리라 코드가 쉽게 바뀐다."""
+
+
 def for_grid(stems, grid, tpb: int, notes=None) -> tuple[list[Segment], Key]:
     """extract() on a score.Grid, so chord ticks match the parts' ticks exactly."""
     bpb = grid.num_beats
+    if getattr(grid, "compound", False) and bpb == 3 and not grid.meters:
+        # 6/8: 화음은 4분이 아니라 큰 박(점4분)에서 바뀐다. 4분 자리로 보면 마디 한가운데(1.5박)에서 바뀔 수가 없다
+        b = np.asarray(grid.beats, float)
+        k = np.arange(-int(grid.origin // 1.5), int((len(b) - 1 - grid.origin) // 1.5) + 1)
+        big = np.interp(grid.origin + 1.5 * k, np.arange(len(b)), b)
+        return extract(stems, big, int(-k[0]), tpb * 3 // 2, beats_per_bar=BigBeats(2), notes=notes)
     if getattr(grid, "meters", None):
         import rhythm as R
         bpb = R.Bars(grid.num_beats * tpb, [(b * tpb, k, n) for b, k, n in grid.meters])

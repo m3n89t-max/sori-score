@@ -165,6 +165,7 @@ def rechord(an: dict, stems: Path) -> dict:
     from score import Grid
     g = an["grid"]
     grid = Grid(g["beats"], g["origin"], g["num_beats"], g.get("tab_shift", 0), g.get("meters"))
+    grid.compound = bool(g.get("compound"))              # 6/8 은 큰 박마다 코드를 듣는다
     notes = [tuple(e) for e in an["guitar"]["faithful"] + (an.get("piano") or [])]
     segs, key = ch.for_grid(stems, grid, an["tpb"], notes or None)
     out = dict(an)

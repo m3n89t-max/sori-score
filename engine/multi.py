@@ -237,11 +237,47 @@ def solo_piano(srcs, sung: bool) -> bool:
     return not sung and set(srcs) == {"piano"}
 
 
+ROLL_GAP, ROLL_SPAN = 0.09, 0.25     # 굴려 친 화음: 아래에서 위로 이만큼(초) 안의 간격으로, 처음부터 끝까지 이만큼 안에
+ROLL_TIGHT = 0.06                    # 한 음씩만 올라가면 빠른 줄과 헷갈리므로 이만큼 붙어 있어야
+ROLL_RING = 0.25                     # 마지막 음이 나온 뒤에도 모두 이만큼은 함께 울려야
+
+
+def rolled(notes: list[list]) -> tuple[list[list], list[float]]:
+    """굴려 친 화음(아르페지오 물결표)을 한 화음으로 모은다 → (음표, 모은 화음의 시각). 그냥 두면 음이 16분 자리로 흩어져
+    '16분 + 붙임줄' 로 적힌다. 피아노 '아름다운 나라': 두 손이 0.07초 간격으로 세 번에 나눠 쌓는다. 빠른 줄은 한 음씩
+    여섯 번 넘게 이어지므로 셋~다섯 무리에서 끝나는 것만."""
+    out = [list(n) for n in sorted(notes, key=lambda n: (n[0], n[2]))]
+    heaps: list[list[list]] = []
+    for n in out:
+        if heaps and n[0] - heaps[-1][0][0] <= 0.03:
+            heaps[-1].append(n)
+        else:
+            heaps.append([n])
+    at, i = [], 0
+    while i < len(heaps):
+        j = i
+        while j + 1 < len(heaps) and heaps[j + 1][0][0] - heaps[j][0][0] <= ROLL_GAP:
+            j += 1
+        run = heaps[i:j + 1]
+        flat = [n for h in run for n in h]
+        lows, highs = [min(n[2] for n in h) for h in run], [max(n[2] for n in h) for h in run]
+        gaps = [b[0][0] - a[0][0] for a, b in zip(run, run[1:])]
+        if (3 <= len(run) <= 5 and len(flat) >= 4 and sum(gaps) <= ROLL_SPAN
+                and all(b > a for v in (lows, highs) for a, b in zip(v, v[1:]))
+                and (sum(len(h) > 1 for h in run) >= 2 or max(gaps) <= ROLL_TIGHT)
+                and min(n[1] for n in flat) >= run[-1][0][0] + ROLL_RING):
+            at.append(float(run[0][0][0]))
+            for n in flat:
+                n[0] = run[0][0][0]
+        i = j + 1
+    return out, at
+
+
 def piano_events(notes: list[list], grid) -> list:
     """다악기 모델 음표 전부(드럼 제외) → 피아노 큰보표 이벤트 [(tick, 길이, [음...])], 같은 칸에서 시작하는 음은 화음."""
     by: dict[int, dict[int, int]] = {}
-    for s, e, p, prog in notes:
-        if prog == DRUM or e <= s or not 21 <= p <= 108:
+    for s, e, p, prog in rolled([n for n in notes if n[3] != DRUM])[0]:
+        if e <= s or not 21 <= p <= 108:
             continue
         t = grid.ticks(s)
         by.setdefault(t, {})[int(p)] = max(by.get(t, {}).get(int(p), 0), max(GRID, grid.ticks(e) - t))
