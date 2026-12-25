@@ -101,6 +101,17 @@ def restore(events: list, notes: list, grid, lo: int = 40, hi: int = 84) -> tupl
     fine = positions([(a, p) for a, _, p in ns], grid.place)
     if not fine:
         return events, 0
+    cells: dict[int, list] = {}
+    for n in ns:
+        if (n[0], n[2]) in fine:
+            cells.setdefault(fine[(n[0], n[2])] // CELL, []).append(n)
+    for c, hits in cells.items():                  # 끝 화음을 천천히 훑어 친 것은 빠른 줄이 아니라 한 화음
+        hits.sort()
+        last = hits[-1][0]
+        rising = all(x[2] < y[2] and y[0] > x[0] for x, y in zip(hits, hits[1:]))
+        alone = not any(last < a and grid.place(a) < (c + 1) * CELL + BEAT or a < hits[0][0] and grid.place(a) >= (c - 1) * CELL for a, _, _ in ns)
+        if len(hits) >= 3 and rising and alone and all(b > last for _, b, _ in hits):
+            fine.update({(a, p): c * CELL for a, _, p in hits})
     stay = {(grid.ticks(a), p) for a, _, p in ns if (a, p) not in fine}
     gone = {(grid.ticks(a), p) for a, p in fine} - stay
     by: dict[int, list] = {}
