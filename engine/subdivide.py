@@ -114,6 +114,7 @@ def restore(events: list, notes: list, grid, lo: int = 40, hi: int = 84) -> tupl
             fine.update({(a, p): c * CELL for a, _, p in hits})
     stay = {(grid.ticks(a), p) for a, _, p in ns if (a, p) not in fine}
     gone = {(grid.ticks(a), p) for a, p in fine} - stay
+    stop = max((t + length for t, length, _ in events), default=0)      # 끝 음의 울림은 TAB 이 끊은 데까지
     by: dict[int, list] = {}
     for t, length, ps in events:
         if keep := [p for p in ps if (t, p) not in gone]:
@@ -121,7 +122,7 @@ def restore(events: list, notes: list, grid, lo: int = 40, hi: int = 84) -> tupl
     for a, b, p in ns:
         if (a, p) in fine:
             t = fine[(a, p)]
-            length = max(GRID, grid.ticks(b) - t // GRID * GRID)
+            length = max(GRID, min(grid.ticks(b), stop) - t // GRID * GRID)
             old = by.get(t)
             by[t] = [max(old[0], length), sorted({*old[1], p})] if old else [length, [p]]
     return [(t, v[0], v[1]) for t, v in sorted(by.items())], len(fine)
