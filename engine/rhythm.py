@@ -21,6 +21,8 @@ LONG = {"easy": 2 * 480, "faithful": 3 * 240}  # 이 길이부터는 한 단계 
 
 import numpy as np
 
+from subdivide import settle, split_cells
+
 Event = tuple[int, int, list[int]]
 
 
@@ -228,7 +230,7 @@ def fix_sections(an: dict) -> list:
         return max(GRID, _snap(mt(t + l) - mt(t)))
 
     def ev(lst):
-        return [[_snap(mt(int(t))), ml(int(t), int(l)), ps] for t, l, ps in lst]
+        return [[mt(int(t)) if t % GRID else _snap(mt(int(t))), ml(int(t), int(l)), ps] for t, l, ps in lst]      # 32분 자리는 그대로
     for k in ("melody", "bass", "drums", "piano"):
         if an.get(k):
             an[k] = ev(an[k])
@@ -291,13 +293,14 @@ def _fill_gaps(ev: list[Event], max_gap: int) -> list[Event]:
     return out
 
 
-def _quantize_onsets(ev: list[Event], level: str) -> list[Event]:
+def _quantize_onsets(ev: list[Event], level: str, fine: bool = False) -> list[Event]:
     """시작점을 격자에 맞춘다. 긴 음은 한 단계 굵은 격자(박 앞뒤로 흔들린 긴 음은 박에 붙인다)."""
     unit, long_len = UNIT[level], LONG[level]
     out = []
+    cells = split_cells(ev) if fine else ()
     for t, length, ps in ev:
-        u = unit * 2 if length >= long_len else unit
-        q = _snap(t, u)                         # 첫 박(틱 0) 앞의 전주는 음수 그대로: 0 으로 밀면 한 화음으로 뭉친다
+        u = unit * 2 if length >= long_len and t // 480 not in cells else unit
+        q = t if fine and t % GRID else _snap(t, u)                         # 첫 박(틱 0) 앞의 전주는 음수 그대로: 0 으로 밀면 한 화음으로 뭉친다
         out.append((q, length - (q - t), ps))   # 시작이 뒤로 가면 그만큼 짧아지고, 앞으로 가면 길어진다
     return out
 
@@ -312,7 +315,7 @@ def _dedupe(ev: list[Event]) -> list[Event]:
     return [by[t] for t in sorted(by)]
 
 
-def _fit_lengths(ev: list[Event], level: str, max_gap: int) -> list[Event]:
+def _fit_lengths(ev: list[Event], level: str, max_gap: int, fine: bool = False) -> list[Event]:
     """끝점을 격자에 맞추고 다음 음까지의 짧은 틈(max_gap 미만)은 앞 음을 늘려 메운다. 겹침 금지."""
     unit = UNIT[level]
     out = []
@@ -323,7 +326,9 @@ def _fit_lengths(ev: list[Event], level: str, max_gap: int) -> list[Event]:
             if nxt - end < max_gap:
                 end = nxt
             end = min(end, nxt)
-        if end - t < unit:
+        if fine and (t % GRID or (i + 1 < len(ev) and ev[i + 1][0] - t < unit)):      # 32분·셋잇단: 다음 음이나 8분 칸 끝까지
+            end = min([(t // 480 + 1) * 480] + [e[0] for e in ev[i + 1:i + 2]])
+        elif end - t < unit:
             end = t + unit
             if i + 1 < len(ev) and end > ev[i + 1][0]:
                 continue                       # 격자 한 칸도 안 되는 음: 버린다
@@ -345,15 +350,15 @@ def _merge_fragments(ev: list[Event]) -> list[Event]:
     return out
 
 
-def clean_line(ev: list[Event], level: str, max_gap: int = TPB, merge: bool = True) -> list[Event]:
+def clean_line(ev: list[Event], level: str, max_gap: int = TPB, merge: bool = True, fine: bool = False) -> list[Event]:
     """단선율(보컬 멜로디·베이스) 박자 정리. merge=False: 이어진 같은 음을 합치지 않는다 (합주곡: 정말로 되풀이해 켜는 음)."""
     ev = sorted((int(t), int(l), list(ps)) for t, l, ps in ev if l > 0)
     ev = [(t, min(l, ev[i + 1][0] - t) if i + 1 < len(ev) else l, ps) for i, (t, l, ps) in enumerate(ev)]
     ev = [e for e in ev if e[1] > 0]
     ev = _merge_fragments(ev) if merge else ev
     ev = _fill_gaps(ev, max_gap)
-    ev = _dedupe(_quantize_onsets(ev, level))
-    ev = _fit_lengths(ev, level, max_gap)
+    ev = _dedupe(_quantize_onsets(ev, level, fine))
+    ev = _fit_lengths(ev, level, max_gap, fine)
     return _merge_same(ev) if merge else ev
 
 
@@ -379,10 +384,11 @@ def clean_strums(ev: list[Event], level: str, coarse_long: bool = True, end_unit
     fine: 16분보다 잘게 적은 자리(subdivide)를 그대로 둔다."""
     unit = UNIT[level]
     by: dict[int, tuple[int, set[int]]] = {}
+    cells = split_cells(ev) if fine else ()
     for t, length, ps in ev:
         if length <= 0 or not ps:
             continue
-        u = unit * 2 if coarse_long and length >= LONG[level] else unit
+        u = unit * 2 if coarse_long and length >= LONG[level] and int(t) // 480 not in cells else unit
         q = int(t) if fine and t % GRID else _snap(int(t), u)      # 전주는 음수 자리일 수 있다 (bar_offset 이 1마디부터로 옮긴다)
         cur = by.get(q)
         by[q] = (max(int(length), cur[0]) if cur else int(length), (cur[1] if cur else set()) | set(ps))
@@ -414,7 +420,8 @@ def clean_drums(ev: list[Event], level: str) -> list[Event]:
 
 def top_line(gtr: list[Event], level: str) -> list[Event]:
     """보컬이 없는 곡: 기타의 맨 위 음을 멜로디로."""
-    return clean_line([(t, l, [max(ps)]) for t, l, ps in gtr if ps], level)
+    fine = level == "faithful"
+    return clean_line([(t, l, [max(ps)]) for t, l, ps in (settle(gtr) if fine else gtr) if ps], level, fine=fine)
 
 
 # ---------- 쉬운 버전 반주: 코드 진행으로 다시 쓰기 ----------------------------------------------------------------
@@ -1011,8 +1018,7 @@ def piano_events(an: dict, level: str) -> list[Event]:
         # 합주는 길게 끄는 현·관악기라 음 끝을 8분 자리로 (16분·겹점 쉼표가 마디마다 생겼다)
         fine = level == "faithful"
         if fine:
-            import subdivide
-            hand_ev = subdivide.settle(hand_ev)
+            hand_ev = settle(hand_ev)
         ev = clean_strums(hand_ev, level, coarse_long=False, end_unit=TPB // 2 if ens else None, fine=fine)
         if level == "easy":
             ev = [(t, l, ps if len(ps) <= 4 else [ps[0], *ps[-3:]]) for t, l, ps in ev]
@@ -1074,7 +1080,9 @@ def fretted_voices(melody: list[Event], accomp: list[Event], bar: int, xs: dict 
         nxt = lows[k + 1][0] if k + 1 < len(lows) else t + bar
         end = min(nxt, t + max(l, min(bar, nxt - t)))
         lower.append((t, max(GRID, end - t), [b]))
-    upper = clean_strums(list(melody) + rest, level, coarse_long=False)
+    fine = level == "faithful"
+    both = list(melody) + rest
+    upper = clean_strums(settle(both) if fine else both, level, coarse_long=False, fine=fine)
     return upper, lower
 
 
@@ -1092,7 +1100,8 @@ def guitar_events(an: dict, level: str, segs) -> list[Event]:
         return per_meter(an, segs, lambda s, k, _: strum_pattern(s, k, dense, compound=bool(an["grid"].get("compound"))))
     if level == "faithful" and an.get("origin") == "sheet":   # 악보에 적힌 박자 그대로 (셋잇단은 격자에 안 맞는다)
         return sorted((int(t), int(l), sorted(ps)) for t, l, ps in gtr if ps and l > 0)
-    return clean_strums(gtr, level, coarse_long=not an["grid"].get("compound"))   # 6/8 의 큰 박(1.5박)은 4분 격자에 없다   # 6/8 의 큰 박(1.5박)은 4분 격자에 없다
+    fine = level == "faithful"
+    return clean_strums(settle(gtr) if fine else gtr, level, coarse_long=not an["grid"].get("compound"), fine=fine)   # 6/8 의 큰 박(1.5박)은 4분 격자에 없다
 
 
 def bass_line(an: dict, level: str, segs) -> list[Event]:

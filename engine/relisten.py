@@ -278,6 +278,9 @@ def events(an: dict, heard: dict, t0: float, work) -> tuple[dict, np.ndarray]:
             fixed = Path(work) / f"guitar_{level}.gp5"
             fingering.correct(str(raw), str(fixed), level)
             out[f"guitar_{level}"] = guitar_events(str(fixed), shift)
+        if not {"vocals", "lead"} & set(an.get("sources") or ()) and "guitar" not in (an.get("heard") or ()):
+            import subdivide
+            out["guitar_faithful"], _ = subdivide.restore(out["guitar_faithful"], late(heard["guitar"]), grid)
     if heard.get("vocals"):
         import melody as mel
         out["melody"] = mel.to_line(mel.fix_octaves(late(heard["vocals"]))[0], grid)

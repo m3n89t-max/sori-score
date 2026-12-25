@@ -128,6 +128,9 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         guitar[level] = guitar_events(str(fixed), grid.tab_shift if guitar_notes else tracked.tab_shift)
         if grid is not tracked and not guitar_notes:      # Guitab 이 바로잡기 전 박자로 쓴 TAB
             guitar[level] = compound.move(guitar[level], tracked, grid)
+    if guitar_notes and guitar["faithful"] and not want & {"vocals"} and not lead_stem and "guitar" not in heard_parts:
+        import subdivide               # 기타 독주: 16분보다 빠른 줄(32분·셋잇단 16분)을 들린 자리로
+        guitar["faithful"], fing["fine"] = subdivide.restore(guitar["faithful"], guitar_notes, grid)
 
     melody, quiet, moved, dropped = [], 0, 0, 0
     if "melody" in heard_parts:

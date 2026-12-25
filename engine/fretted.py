@@ -178,6 +178,49 @@ def _bar_pieces(start16: int, n16: int, starts: list[int]):
         start16 = stop
 
 
+def _slots(events: list, end: int, starts: list[int]):
+    """fretted events → (틱, 길이, 음표 값, 점, 셋잇단, 음 [(줄, 프렛)] 또는 None, 첫 조각인가). 32분·셋잇단 16분 줄(subdivide)이 있는
+    8분 칸은 그 안에서만 채우고, 나머지는 16분 격자 그대로."""
+    import subdivide
+    G = subdivide.GRID
+    evs = sorted((e for e in events if 0 <= e[0] < end), key=lambda e: e[0])
+    kinds: dict[int, set[int]] = {}
+    for t, _, _ in evs:
+        if t % G:
+            kinds.setdefault(t // subdivide.CELL, set()).add(160 if t % 160 == 0 else 120 if t % 120 == 0 else 1)
+    if any(len(k) > 1 or 1 in k for k in kinds.values()):          # TAB 파일로 적을 수 없는 나눔: 16분 자리로
+        evs = [(t // G * G, length, fr) for t, length, fr in evs]
+    zone = subdivide.zones([t for t, _, _ in evs])
+    fine = any(t % G for t, _, _ in evs)
+    lens = subdivide.spans(evs, end)[0] if fine else [max(G, length // G * G) for _, length, _ in evs]
+    items, cursor = [], 0
+
+    def rest(a: int, b: int) -> None:
+        while a < b:                                       # 쉼표는 묶음의 경계를 넘지 않게
+            z = zone(a)
+            edge = z[1] if z else next((x for x in range(a // 480 * 480 + 480, b, 480) if zone(x)), b)
+            items.append((a, min(b, edge) - a, None))
+            a = min(b, edge)
+    for i, (t, _, fr) in enumerate(evs):
+        stop = min(t + lens[i], evs[i + 1][0] if i + 1 < len(evs) else end)
+        if stop > t:
+            rest(cursor, t)
+            items.append((t, stop - t, fr))
+            cursor = stop
+    rest(cursor, end)
+    three = {160: (16, False), 320: (8, False), 640: (4, False)}
+    two = {120: (32, False), 240: (16, False), 360: (16, True)}
+    for t, length, fr in items:
+        if t % G or length % G:
+            value, dotted = (three if length in three else two)[length]
+            yield t, length, value, dotted, length in three, fr, True
+            continue
+        first = True
+        for p16, d, value, dotted in _bar_pieces(t // G, length // G, starts):
+            yield p16 * G, d * G, value, dotted, False, fr, first
+            first = False
+
+
 def _chord_effect(beat, seg: ch.Segment, key: ch.Key):
     shape = SHAPES.get((seg.root, seg.quality))
     if shape is None:
@@ -225,45 +268,26 @@ def write_gp5(tracks: list[tuple[str, str, list, bool]], segs, key: ch.Key, temp
     chord_segs = sorted((s for s in segs if s.root >= 0), key=lambda s: s.tick)
     for tr, (_, _, events, diagrams) in zip(song.tracks, tracks):
         nxt_seg = 0
-        # one slot per 16th: (string,fret) list starting there, or None
-        timeline: list[tuple[int, int, list]] = []
-        evs = sorted(((t // g16, max(1, length // g16), fr) for t, length, fr in events), key=lambda e: e[0])
-        for i, (s16, n16, fr) in enumerate(evs):
-            nxt = evs[i + 1][0] if i + 1 < len(evs) else total
-            n16 = min(n16, nxt - s16)
-            if n16 > 0 and s16 < total:
-                timeline.append((s16, n16, fr))
-        cursor = 0
-        items: list[tuple[int, int, list | None]] = []
-        for s16, n16, fr in timeline:
-            if s16 > cursor:
-                items.append((cursor, s16 - cursor, None))
-            items.append((s16, n16, fr))
-            cursor = s16 + n16
-        if cursor < total:
-            items.append((cursor, total - cursor, None))
-        for s16, n16, fr in items:
-            first = True
-            for p16, d, value, dotted in _bar_pieces(s16, n16, starts):
-                voice = tr.measures[bisect.bisect_right(starts, p16) - 1].voices[0]
-                beat = gm.Beat(voice)
-                beat.duration = gm.Duration(value=value, isDotted=dotted)
-                if fr is None:
+        for tick, _, value, dotted, three, fr, first in _slots(events, total * g16, starts):
+            p16 = tick // g16
+            voice = tr.measures[bisect.bisect_right(starts, p16) - 1].voices[0]
+            beat = gm.Beat(voice)
+            beat.duration = gm.Duration(value=value, isDotted=dotted, tuplet=gm.Tuplet(3, 2) if three else gm.Tuplet())
+            if fr is None:
+                beat.status = gm.BeatStatus.rest
+            else:
+                beat.status = gm.BeatStatus.normal
+                kind = gm.NoteType.normal if first else gm.NoteType.tie
+                beat.notes = [gm.Note(beat, value=f or 0, velocity=95, string=s, type=kind if f is not None else gm.NoteType.dead)
+                              for s, f in fr if f is not None or first]
+                if not beat.notes:
                     beat.status = gm.BeatStatus.rest
-                else:
-                    beat.status = gm.BeatStatus.normal
-                    kind = gm.NoteType.normal if first else gm.NoteType.tie
-                    beat.notes = [gm.Note(beat, value=f or 0, velocity=95, string=s, type=kind if f is not None else gm.NoteType.dead)
-                                  for s, f in fr if f is not None or first]
-                    if not beat.notes:
-                        beat.status = gm.BeatStatus.rest
-                if diagrams and fr is not None and first:   # diagram on the first chord played in each chord
-                    due = None
-                    while nxt_seg < len(chord_segs) and chord_segs[nxt_seg].tick // g16 <= p16:
-                        due = chord_segs[nxt_seg]
-                        nxt_seg += 1
-                    if due is not None and p16 < (due.tick + due.length) // g16:
-                        _chord_effect(beat, due, key)
-                voice.beats.append(beat)
-                first = False
+            if diagrams and fr is not None and first:   # diagram on the first chord played in each chord
+                due = None
+                while nxt_seg < len(chord_segs) and chord_segs[nxt_seg].tick // g16 <= p16:
+                    due = chord_segs[nxt_seg]
+                    nxt_seg += 1
+                if due is not None and p16 < (due.tick + due.length) // g16:
+                    _chord_effect(beat, due, key)
+            voice.beats.append(beat)
     gp.write(song, str(path), encoding="utf-8")   # MuseScore on Linux reads the title as UTF-8

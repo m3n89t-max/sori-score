@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
-CELL, GRID = 480, 240            # 8분, 16분 (틱)
+BEAT, CELL, GRID = 960, 480, 240      # 4분, 8분, 16분 (틱)
 FINE = (3, 4)                    # 셋잇단 16분, 32분
 SAME = 0.03                      # 이 안(초)에서 시작한 음은 한 번에 친 것
 FAST = 0.05                      # 이보다 촘촘하면(초) 사람이 치는 줄이 아니다 (꾸밈음·굴려 치기)
@@ -89,6 +89,33 @@ def positions(notes: list, place) -> dict[tuple[float, int], int]:
     return {k: c * CELL + t for c, r in pick.items() for k, t in r.items()}
 
 
+def split_cells(events: list) -> set[int]:
+    """잘게 나눠 적는 8분 칸 번호."""
+    return {t // CELL for t, _, _ in events if t % GRID}
+
+
+def restore(events: list, notes: list, grid, lo: int = 40, hi: int = 84) -> tuple[list, int]:
+    """기타: TAB(16분 격자)을 거치며 옆 자리로 뭉친 32분·셋잇단 음을 들린 자리로 되돌린다. events: TAB 에서 읽은 [(틱, 길이, 음들)],
+    notes: 모델이 들은 [(시작 초, 끝 초, 음)]. 돌려주는 값: (events, 옮긴 음 수)."""
+    ns = [(float(n[0]), float(n[1]), int(n[2])) for n in notes if lo <= n[2] <= hi]
+    fine = positions([(a, p) for a, _, p in ns], grid.place)
+    if not fine:
+        return events, 0
+    stay = {(grid.ticks(a), p) for a, _, p in ns if (a, p) not in fine}
+    gone = {(grid.ticks(a), p) for a, p in fine} - stay
+    by: dict[int, list] = {}
+    for t, length, ps in events:
+        if keep := [p for p in ps if (t, p) not in gone]:
+            by[t] = [length, keep]
+    for a, b, p in ns:
+        if (a, p) in fine:
+            t = fine[(a, p)]
+            length = max(GRID, grid.ticks(b) - t // GRID * GRID)
+            old = by.get(t)
+            by[t] = [max(old[0], length), sorted({*old[1], p})] if old else [length, [p]]
+    return [(t, v[0], v[1]) for t, v in sorted(by.items())], len(fine)
+
+
 def settle(events: list) -> list:
     """한 손(보표)에서 한 8분 칸에 셋잇단과 16분·32분이 섞이면 적을 수 없다 → 많은 쪽으로."""
     cells: dict[int, list[int]] = {}
@@ -110,23 +137,45 @@ def settle(events: list) -> list:
     return [(t, v[0], v[1]) for t, v in sorted(by.items())]
 
 
+def zones(starts: list[int]):
+    """틱 → 그 틱이 든 묶음 (시작, 끝) 또는 None. 묶음 = 잘게 나눈 8분 칸, 또는 한 박을 셋으로 나눈 8분 셋잇단(올린 악보: 0·320·640)."""
+    by: dict[int, set[int]] = {}
+    for t in starts:
+        by.setdefault(t // BEAT, set()).add(t % BEAT)
+    thirds = {b for b, at in by.items() if at & {320, 640} and at <= {0, 320, 640}}
+    split = {t // CELL for t in starts if t % GRID and t // BEAT not in thirds}
+
+    def zone(t: int) -> tuple[int, int] | None:
+        if t // BEAT in thirds:
+            return t // BEAT * BEAT, (t // BEAT + 1) * BEAT
+        if t // CELL in split:
+            return t // CELL * CELL, (t // CELL + 1) * CELL
+        return None
+    return zone
+
+
 def spans(events: list, end: int) -> tuple[list[int], list[tuple[int, int]]]:
-    """한 성부의 음 길이와, 잘게 나눈 칸을 채울 쉼표 [(틱, 길이)]. 음이 잘게 나눈 칸 한가운데서 끝나거나 쉼표가 그 칸을 넘으면 적을 수
-    없는 길이(셋잇단 하나 + 8분 …)가 되어 MuseScore 가 파일을 열지 못한다 → 음은 칸 끝에서 끊고 쉼표는 칸 안에서 채운다."""
+    """한 성부의 음 길이와, 묶음(zones)을 채울 쉼표 [(틱, 길이)]. 음이 묶음 한가운데서 끝나거나 쉼표가 그 묶음을 넘으면 적을 수
+    없는 길이(셋잇단 하나 + 8분 …)가 되어 MuseScore 가 파일을 열지 못한다 → 음은 묶음 끝에서 끊고 쉼표는 묶음 안에서 채운다."""
     starts = [t for t, _, _ in events]
-    split = {t // CELL for t in starts if t % GRID}
+    zone = zones(starts)
     out, rests = [], []
     last = 0                                                        # 앞 음이 끝난 자리
     for i, (t, length, _) in enumerate(events):
         nxt = starts[i + 1] if i + 1 < len(events) else end
         stop = min(t + max(length, GRID), nxt) if nxt > t else t + max(length, GRID)
-        c = t // CELL
-        if c in split:
-            if last <= c * CELL < t:                                # 칸 앞쪽이 빔
-                rests.append((c * CELL, t - c * CELL))
-            stop = min(nxt, (c + 1) * CELL) if nxt > t else (c + 1) * CELL      # 다음 음이나 칸 끝까지
-        elif stop % CELL and stop // CELL in split and stop // CELL > c:
-            stop = stop // CELL * CELL                              # 잘게 나눈 칸으로 넘어가는 음은 그 앞에서 끊는다
+        z = zone(t)
+        if z:
+            if last <= z[0] < t:                                    # 묶음 앞쪽이 빔
+                rests.append((z[0], t - z[0]))
+            lim = min(nxt, z[1]) if nxt > t else z[1]
+            stop = lim                                              # 다음 음이나 묶음 끝까지
+            if z[1] - z[0] == BEAT:                                 # 8분 셋잇단은 적힌 길이대로, 남으면 쉼표
+                stop = min(lim, t + max(1, round(length / 320)) * 320)
+                if stop < lim:
+                    rests.append((stop, lim - stop))
+        elif (e := zone(stop)) and e[0] < stop and e[0] > t:
+            stop = e[0]                                             # 묶음으로 넘어가는 음은 그 앞에서 끊는다
         elif stop % GRID:
             stop = max(t + GRID, stop // GRID * GRID)
         out.append(stop - t)
