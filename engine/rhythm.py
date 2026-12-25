@@ -60,6 +60,28 @@ def sung_slow(an: dict) -> bool:
     return bool(slot[2] < SUNG_HALF * (slot[1] + slot[3]) / 2)
 
 
+SLOW_BPM = 80        # 이 아래로 추적된 곡만 화음 간격으로 느린 곡인지 본다
+SLOW_CHANGES = 8     # 화음 바뀜이 이만큼은 있어야
+
+
+def slow_harmony(an: dict, a: int = 0, b: int | None = None, least: int = SLOW_CHANGES) -> bool:
+    """추적한 느린 박에서 화음이 이미 한 마디에 한 번 바뀌는가. 그러면 16분음표가 많은 느린 곡이다: 두 배로 적으면 화음 하나가
+    두 마디를 차지한다. '아드린느를 위한 발라드' 기타 68(악보 68) 4.0박. 두 배가 맞는 곡은 반 마디마다 바뀐다:
+    'Canon Rock' 95 → 190 2.0박, '썸머' 77 → 154 2.0박. a, b: 이 마디들만 (곡 중간만 두 배로 적을지, fast_sections)."""
+    if float(an["grid"]["tempo"]) > SLOW_BPM:
+        return False
+    at: list[tuple[int, tuple]] = []
+    for c in an.get("chords") or []:
+        if c[2] >= 0 and (not at or at[-1][1] != (c[2], c[3])):
+            at.append((int(c[0]), (c[2], c[3])))
+    bar = int(an["grid"]["num_beats"]) * TPB
+    ts = [t / bar for t, _ in at if t >= a * bar and (b is None or t <= b * bar)]
+    if len(ts) <= least:
+        return False
+    gaps = np.diff(ts)
+    return bool(np.median(gaps) >= 0.95 and gaps.mean() >= 0.85)
+
+
 def tempo_scale(an: dict) -> float:
     """2.0 = 두 배로(느리게 잡혀 16분음표투성이), 0.5 = 절반으로, 1.0 = 그대로."""
     tempo = an["grid"]["tempo"]
@@ -73,7 +95,7 @@ def tempo_scale(an: dict) -> float:
         onsets += [t for t, _, _ in an.get("piano", [])]
     if len(onsets) < 40:
         return 1.0
-    backbeat = has_backbeat(an["grid"]) or sung_slow(an)
+    backbeat = has_backbeat(an["grid"]) or sung_slow(an) or slow_harmony(an)
     off16 = sum(1 for t in onsets if t % 480) / len(onsets)      # 16분 위치(1·3)에서 시작하는 비율
     off8 = sum(1 for t in onsets if t % 960) / len(onsets)       # 박 밖에서 시작하는 비율
     # 쿵-짝이 지금 박이면 16분음표가 많아도 느린 곡 그대로 ('꿈꾸던 어른' 72)
@@ -194,7 +216,8 @@ def fast_sections(an: dict) -> list[tuple[int, int]]:
         while b > a and (n[b - 1] == 0 or off[b - 1] / n[b - 1] < SEC_REST):
             b -= 1
         if b - a >= SEC_BARS and bpm(a, b) <= SEC_MAX_BPM and not has_backbeat(g, a, b):
-            out.append((a, b))
+            if not slow_harmony(an, a, b, SEC_BARS // 2):       # 화음이 한 마디에 한 번: 그냥 16분이 많은 느린 부분
+                out.append((a, b))
         a = max(b, a + 1)
     rest = np.ones(nb, bool)
     for a, b in out:
