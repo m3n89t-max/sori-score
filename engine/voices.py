@@ -59,8 +59,9 @@ def centers_of(events: list[Event], n: int) -> list[float]:
     return [float(ps[min(len(ps) - 1, int(len(ps) * (n - 1 - v + 0.5) / n))]) for v in range(n)]
 
 
-def split(events: list[Event], n: int, centers: list[float] | None = None) -> list[list[Event]]:
-    """들린 음 → n 성부 [맨 위, ..., 맨 아래]. 각 성부는 한 줄(음이 많으면 가까운 성부가 화음으로 잡음)."""
+def split(events: list[Event], n: int, centers: list[float] | None = None, lens: dict | None = None) -> list[list[Event]]:
+    """들린 음 → n 성부 [맨 위, ..., 맨 아래]. 각 성부는 한 줄(음이 많으면 가까운 성부가 화음으로 잡음).
+    lens: {(틱, 음): 길이} — 두 손을 한 자리로 모은 피아노처럼 음마다 길이가 다를 때."""
     if n <= 1:
         return [list(events)]
     centers = centers or centers_of(events, n)
@@ -110,9 +111,10 @@ def split(events: list[Event], n: int, centers: list[float] | None = None) -> li
                     out[v][-1] = (pt, t - pt, pp)
                 else:
                     out[v].pop()
-            out[v].append((t, l, sorted(g)))
+            gl = max(lens.get((t, p), l) for p in g) if lens else l
+            out[v].append((t, gl, sorted(g)))
             last[v] = g[0] if v == 0 else g[-1] if v == n - 1 else g[len(g) // 2]
-            until[v] = t + l
+            until[v] = t + gl
     return out
 
 
@@ -235,10 +237,83 @@ def enrich(voices: list[list[Event]], segs, active, centers: list[float] | None 
 
 # ---------- 편곡기에서 쓰는 입구 ------------------------------------------------------------------------------
 def wanted(an: dict, level: str, instruments: list[str]) -> bool:
-    """들리는 그대로 나눌 곳: 원곡 충실 + 모든 파트가 기타 무리 + 곡에 기타가 있음 (악보에서 옮긴 곡은 제외)."""
+    """들리는 그대로 나눌 곳: 원곡 충실 + 모든 파트가 기타 무리 + 곡에 기타나 피아노(합주 포함)가 있음 (악보에서 옮긴 곡은 제외)."""
     import rhythm as R
     return (level == "faithful" and instruments and all(i in ("guitar", "classical") for i in instruments)
-            and an.get("origin") != "sheet" and R.parts_present(an).get("guitar", False))
+            and an.get("origin") != "sheet" and source_of(an) is not None)
+
+
+def source_of(an: dict) -> str | None:
+    """나눌 음이 있는 악기: 기타, 없으면 피아노. 전에는 기타가 없는 곡이면 코드로 단순한 반주를 새로 지어 '아름다운 나라'
+    피아노 연주의 음이 4중주에서 46%만 남았다 (2026-12-27, 사용자 "음을 최대한 살려서")."""
+    import rhythm as R
+    have = R.parts_present(an)
+    return "guitar" if have.get("guitar") else "piano" if have.get("piano") else None
+
+
+def gather(events: list[Event]) -> tuple[list[Event], dict]:
+    """두 손으로 나뉜 음을 시작 자리마다 한 화음으로. 돌려주는 값: (음, {(틱, 음): 길이})."""
+    by: dict[int, set[int]] = {}
+    lens: dict[tuple[int, int], int] = {}
+    for t, l, ps in events:
+        by.setdefault(t, set()).update(ps)
+        for p in ps:
+            lens[t, p] = max(l, lens.get((t, p), 0))
+    return [(t, max(lens[t, p] for p in ps), sorted(ps)) for t, ps in sorted(by.items())], lens
+
+
+SHIFT_W = 6.0        # 선율의 옥타브를 도중에 바꿀 때 (한 음이 음역을 벗어나 따로 접히는 비용 1.5 의 네 배)
+PHRASE_REST = 480    # 이만큼 쉬고 나면 옥타브를 바꿔도 덜 어색하다
+
+
+def phrase_shift(line: list[Event], lo: int, hi: int) -> list[int]:
+    """선율 음마다 옮길 옥타브(반음). 음 하나씩 접으면 가락이 꺾이므로 되도록 구절 전체를 같은 옥타브로 옮긴다."""
+    ks = (0, -12, 12, -24, 24)
+    cost, back = [0.0] * len(ks), []
+    end = None
+    for t, l, ps in line:
+        turn = SHIFT_W * (0.3 if end is not None and t - end >= PHRASE_REST else 1.0)
+        now, frm = [], []
+        for j, k in enumerate(ks):
+            i = min(range(len(ks)), key=lambda i: cost[i] + (turn * abs(ks[i] - k) / 12 if back else 0))
+            p = ps[-1] + k
+            now.append(cost[i] + (turn * abs(ks[i] - k) / 12 if back else 0) + 0.02 * abs(k) / 12 + (0.0 if lo <= p <= hi else 1.5))
+            frm.append(i)
+        cost = now
+        back.append(frm)
+        end = t + l
+    out, j = [], min(range(len(ks)), key=lambda i: cost[i])
+    for frm in reversed(back):
+        out.append(ks[j])
+        j = frm[j]
+    return out[::-1]
+
+
+HAND_UP = 57         # 이 위의 음(오른손)은 선율과 같은 옥타브로 옮긴다. 아래는 제자리(낮은 줄 아래면 올림)
+
+
+def piano_parts(events: list[Event], line: list[Event], n: int, lo: int, hi: int) -> list[list[Event]]:
+    """피아노(두 손) 음을 기타 n 대로: 1번 선율, 나머지는 높이 순서. 기타 음역 밖의 음은 옥타브를 옮긴다."""
+    from bisect import bisect_right
+    from ensemble import fold
+    rest, lens = gather(without(events, line))
+    ks = phrase_shift(line, max(lo, 52), hi)
+    top = [(t, l, [fold(ps[-1] + k, lo, hi)]) for (t, l, ps), k in zip(line, ks)]
+    at = [t for t, _, _ in line]
+    moved, ml = [], {}
+    for t, l, ps in rest:
+        i = bisect_right(at, t) - 1
+        k = ks[max(i, 0)] if ks else 0
+        ceil = top[i][2][0] if i >= 0 and top[i][0] + top[i][1] > t else hi
+        qs = set()
+        for p in ps:
+            q = fold(p + (k if p >= HAND_UP else 0), lo, hi)
+            if q > ceil and q - 12 >= lo:        # 선율 위로 올라간 안쪽 음은 한 옥타브 아래로
+                q -= 12
+            qs.add(q)
+            ml[t, q] = max(ml.get((t, q), 0), lens[t, p])
+        moved.append((t, max(ml[t, q] for q in qs), sorted(qs)))
+    return [top] + split(moved, n - 1, lens=ml)
 
 
 def _active_fn(an: dict, part: str = "guitar"):
@@ -361,18 +436,19 @@ def heard_parts(an: dict, n: int, level: str, segs, lo: int, hi: int, measure=No
     나머지는 들린 기타·베이스. 음은 악기 음역(lo~hi)으로 옥타브만 옮기고, 잡기 어려운 화음은 가운데 음부터 뺀다."""
     import ensemble
     import rhythm as R
-    gtr = R.guitar_events(an, level, segs)
+    src = source_of(an) or "guitar"
+    gtr = R.guitar_events(an, level, segs) if src == "guitar" else gather(R.piano_events(an, level))[0]
     line = R.melody_line(an, level) if line is None else line
     info: dict = {}
     if R.parts_present(an)["vocals"] and n >= 2 and line and gtr:
         vs, info = _band(an, n, level, segs, gtr, line)
     else:
-        vs = as_heard(gtr, line, n)
+        vs = as_heard(gtr, line, n) if src == "guitar" else piano_parts(R.piano_events(an, level), line, n, lo, hi)
         bar_end = None
         if measure is not None:
             def bar_end(t):
                 return R.bar_start(measure, R.bar_number(measure, t + off) + 1) - off
-        vs, info["added"] = enrich(vs, segs, _active_fn(an), bar_ticks=bar_end)
+        vs, info["added"] = enrich(vs, segs, _active_fn(an, src), bar_ticks=bar_end)
     out = []
     for i, v in enumerate(vs):
         ev = []
@@ -382,4 +458,4 @@ def heard_parts(an: dict, n: int, level: str, segs, lo: int, hi: int, measure=No
             if q:
                 ev.append((t, l, q))
         out.append(ev)
-    return out, {"voices": [sum(len(e[2]) for e in v) for v in out], **info}
+    return out, {"voices": [sum(len(e[2]) for e in v) for v in out], "from": src, **info}
