@@ -180,4 +180,5 @@ Modal은 2026-12-15 카드 등록 후 T4 GPU로 배포 중(`modal deploy engine/
 - `sample/`(저작권 시험 음원과 결과물)은 커밋 금지.
 - 모델 가중치(.pth, .safetensors, .onnx)는 커밋하지 않고 첫 실행 때 내려받는다 (huggingface.co, dl.fbaipublicfiles.com).
 - 배포: 화면은 Vercel, 엔진은 Modal(GPU). 검색 노출 체크리스트는 PRD "배포·검색 노출" 섹션.
+- **작업이 끝나면 묻지 않고 커밋·배포·푸시한다** (사용자 지시 2026-12-27 "배포해 앞으로 자동으로 승인해"). 엔진을 고쳤으면 bench 에서 떨어진 항목이 없는지 확인한 뒤 커밋 → `modal deploy engine/modal_app.py` → `git push origin HEAD:main`(Vercel 운영 자동 배포) → 운영 확인·보고. 예외: 사용자가 배포하지 말라고 한 것(제목 힌트 `engine/hint.py` 등)은 넣지 않는다. 강제 푸시, 데이터 삭제, 운영 DB 변경, 비밀 키·결제 변경은 이 허락에 들지 않으니 먼저 묻는다.
 - 사용자는 한국어로 소통하며, 한 번에 한 단계씩 진행하는 것을 선호한다.
