@@ -92,7 +92,12 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         grid = make_grid(str(stems / "guitar.wav"), stems / "beat_grid.json", device)
     else:
         grid = make_grid(str(mix or stems / "input.wav"), stems / "beat_grid.json", device, guitar=False)
-    rolls = []
+    rolls, tuned = [], None
+    alone = bool(guitar_notes) and want == {"guitar"} and not lead_stem and "guitar" not in heard_parts
+    if alone:                                      # 기타 한 대뿐인 곡 (solo.py): 조율, 굴려 친 화음
+        import solo as SO
+        tuned = SO.tuning(guitar_notes)
+        guitar_notes, rolls = SO.rolled([n for n in guitar_notes if n[2] >= 40 or tuned != "standard"])
     if piano_notes and multi_notes is None:        # 굴려 친 화음을 한 화음으로 (박도 그 자리에 맞춘다)
         import multi
         piano_notes, rolls = multi.rolled(piano_notes)
@@ -111,6 +116,8 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
             grid = compound.fix_thirds(grid, [n[0] for n in solo])
             if solo and multi_notes is None:      # 낮은 음이 1.5박마다 오는 3/4 → 6/8
                 grid = compound.fix_rolls(grid, solo, str(mix or stems / "input.wav"))
+        if alone and "drums" not in heard:         # 느려졌다 되돌아오는 독주: 박·마디 첫 박을 음표에서 다시
+            grid = SO.barlines(grid, guitar_notes)
         grid.backbeat = steady.backbeat(heard, grid)
     except Exception as e:  # noqa: BLE001 — 실패하면 추적한 박 그대로
         import sys
@@ -131,6 +138,9 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
     if guitar_notes and guitar["faithful"] and not want & {"vocals"} and not lead_stem and "guitar" not in heard_parts:
         import subdivide               # 기타 독주: 16분보다 빠른 줄(32분·셋잇단 16분)을 들린 자리로
         guitar["faithful"], fing["fine"] = subdivide.restore(guitar["faithful"], guitar_notes, grid)
+
+    if alone and guitar["faithful"]:
+        guitar["faithful"], fing["restored"] = SO.restore(guitar["faithful"], guitar_notes, grid, tuned)
 
     melody, quiet, moved, dropped = [], 0, 0, 0
     if "melody" in heard_parts:
@@ -219,7 +229,8 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         "bass": bass,
         "drums": drums,
         "piano": piano,
-        **({"rolled": sorted({grid.ticks(s) for s in rolls})} if rolls and piano_notes and "piano" in want else {}),   # 물결표
+        **({"rolled": sorted({grid.ticks(s) for s in rolls})} if rolls and (alone or piano_notes and "piano" in want) else {}),
+        **({"tuning": tuned} if tuned and tuned != "standard" else {}),   # 물결표
         "lyrics": lyr,
         "chords": [[s.tick, s.length, s.root, s.quality] + ([s.name] if s.name else []) for s in segs],
         "key": [key.tonic, key.mode],

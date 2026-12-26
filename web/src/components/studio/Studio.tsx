@@ -926,7 +926,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
               accessKey={key}
               version={version}
               viewer={{ selection, playingBar: now?.bar ?? null, onPick: pickOnScore }}
-              tuning={tuningOf(serverEdits)}
+              tuning={tuningOf(serverEdits, (done?.summary as { tuning?: string } | null)?.tuning)}
               onPart={onScorePart}
             />
           </div>

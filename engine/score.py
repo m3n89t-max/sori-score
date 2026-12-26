@@ -429,7 +429,7 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
                 obj.lyric = lyrics[t]
         else:
             obj = chord.Chord(ps)
-            if isinstance(inst, instrument.Piano) and (max(ps) - min(ps) > HAND_SPAN or t in rolled):
+            if t in rolled or isinstance(inst, instrument.Piano) and max(ps) - min(ps) > HAND_SPAN:
                 obj.expressions.append(expressions.ArpeggioMark())     # 한 손에 안 닿는 화음: 굴려 치기
         obj.duration = duration.Duration(q)
         MK.attach(obj, t, ps, found)
@@ -937,12 +937,13 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         if (an.get("sheet") or {}).get("video") and voc:      # 영상 악보의 아래 보표(3-9): 무슨 악기인지 모르므로 적힌 높이 그대로
             parts.append(build_part("둘째 선율", instrument.Flute(), gtr, clef.TrebleClef(), ts, end, ks=ks))
         else:
+            waves = {t + off for t in an.get("rolled") or []} if level == "faithful" else set()
             up, lo = ([], []) if voc else R.fretted_voices([], gtr_x, int(measure), xs, level)
             if lo:                      # 노래 없는 기타 곡: 위 성부 + 울리는 베이스 (클래식기타 적는 법, rhythm.fretted_voices)
                 parts.append(two_voice_part("기타", instrument.AcousticGuitar(), up, lo, clef.Treble8vbClef(), ts, end,
-                                            ks=ks, part_cls=stream.Part))
+                                            ks=ks, part_cls=stream.Part, rolled=waves))
             else:
-                parts.append(build_part("기타", instrument.AcousticGuitar(), gtr_x, clef.Treble8vbClef(), ts, end, ks=ks))
+                parts.append(build_part("기타", instrument.AcousticGuitar(), gtr_x, clef.Treble8vbClef(), ts, end, ks=ks, rolled=waves))
             TP.mark(parts[-1], xs)
             LG.mark(parts[-1], slurs)
     if bas:

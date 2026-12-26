@@ -28,13 +28,14 @@ TUNINGS = {"ukulele": UKULELE, "guitar": GUITAR, "classical": GUITAR}   # 어떤
 GUITAR_TUNINGS = {
     "standard": [64, 59, 55, 50, 45, 40],     # E A D G B E
     "drop_d": [64, 59, 55, 50, 45, 38],       # D A D G B E
+    "drop_dg": [64, 59, 55, 50, 43, 38],      # D G D G B E (스페인 곡의 클래식기타)
     "half_down": [63, 58, 54, 49, 44, 39],    # E♭ A♭ D♭ G♭ B♭ E♭ (반음 내림)
     "drop_c": [62, 57, 53, 48, 43, 36],       # C G C F A D
     "dadgad": [62, 57, 55, 50, 45, 38],       # D A D G A D
     "open_g": [62, 59, 55, 50, 43, 38],       # D G D G B D
     "open_d": [62, 57, 54, 50, 45, 38],       # D A D F# A D
 }
-TUNING_NAMES = {"standard": "표준 (EADGBE)", "drop_d": "드롭 D (DADGBE)", "half_down": "반음 내림 (E♭)", "drop_c": "드롭 C (CGCFAD)",
+TUNING_NAMES = {"standard": "표준 (EADGBE)", "drop_d": "드롭 D (DADGBE)", "drop_dg": "드롭 D·G (DGDGBE)", "half_down": "반음 내림 (E♭)", "drop_c": "드롭 C (CGCFAD)",
                 "dadgad": "DADGAD", "open_g": "오픈 G (DGDGBD)", "open_d": "오픈 D (DADF#AD)"}
 CURRENT = "standard"          # pipeline.arrange 가 편곡하는 동안 고른 조율
 

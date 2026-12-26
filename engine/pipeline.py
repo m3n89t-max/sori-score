@@ -199,11 +199,11 @@ def transcribe_guitar_gaps(guitar_wav: Path, out_mid: Path, device: str) -> Path
         return None
 
 
-def guitar_notes(guitar_wav: Path, out_dir: Path, device: str, weak: list | None = None) -> list | None:
+def guitar_notes(guitar_wav: Path, out_dir: Path, device: str, weak: list | None = None, solo: bool = False) -> list | None:
     """기타 음표 [[시작 초, 끝 초, 음], ...]. 영상 TAB 정답 5곡 모두에서 Guitab 보다 나았다 (2026-12-19, 정답 시각을 믿을 수
     있는 마디의 음표 F1 평균 69.6 -> 74.3, '아드린느' 89.0 -> 94.8). 못 쓰거나 아무것도 못 들으면 None → Guitab."""
     import crnn
-    ours = crnn.guitar(guitar_wav, device, weak)             # 우리가 다듬은 모델 (가중치가 있을 때만)
+    ours = crnn.guitar(guitar_wav, device, weak, solo)             # 우리가 다듬은 모델 (가중치가 있을 때만)
     if ours:
         return ours
     mid = transcribe_guitar_gaps(guitar_wav, out_dir / "gaps.mid", device)
@@ -254,7 +254,8 @@ def arrange(an: dict, out_base: Path, arrangement: str, instrument: str, level: 
     import edits as E
     import fretted
     levels.ACTIVE = levels.extra(level)            # 중급·입문: 바탕 난이도로 편곡한 뒤 edits.apply_parts 에서 덜어 낸다
-    fretted.CURRENT = E.tuning(edits)              # 기타 조율: TAB·GP5 의 줄·프렛 (set_tuning)
+    tuned = E.tuning(edits, an.get("tuning"))
+    fretted.CURRENT = tuned              # 기타 조율: TAB·GP5 의 줄·프렛 (set_tuning)
     try:
         summary = _arrange_song(an, out_base, arrangement, instrument, level, title, parts, edits)
     finally:
@@ -262,8 +263,8 @@ def arrange(an: dict, out_base: Path, arrangement: str, instrument: str, level: 
         fretted.CURRENT = "standard"
         import marks
         marks.ACTIVE = None
-    if E.tuning(edits) != "standard":
-        summary["tuning"] = E.tuning(edits)
+    if tuned != "standard":
+        summary["tuning"] = tuned
     if levels.extra(level):
         summary["level_step"] = level
     return summary
@@ -523,8 +524,11 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
             except Exception as e:  # noqa: BLE001 — 안 되면 예전처럼 노래·베이스·드럼만
                 print(f"[pipeline] backing skipped: {e!r}", file=sys.stderr)
     own = "guitar" in srcs and "guitar" not in heard_parts
+    solo = srcs == ["guitar"] and own             # 기타 한 대뿐인 곡: 분리하며 새어 나간 음까지 원음에서 듣는다 (solo.py)
+    if solo and levels is not None and not faint:
+        shutil.copy(wav, stems / "guitar.wav")
     weak: list = []
-    gtr_notes = guitar_notes(stems / "guitar.wav", tab, device, weak) if own else None
+    gtr_notes = guitar_notes(stems / "guitar.wav", tab, device, weak, solo) if own else None
     if heard(levels, "bass"):                    # 큰 베이스가 기타 칸으로 샌 소리일 수 있다
         weak = []
     low_notes: list = []

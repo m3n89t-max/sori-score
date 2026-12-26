@@ -50,7 +50,7 @@ export type EditInput = {
     tempo: number;
     length: number;
     style: "auto" | "strum" | "arpeggio" | "block" | "boomchick" | "";
-    tuning: "standard" | "drop_d" | "half_down" | "drop_c" | "dadgad" | "open_g" | "open_d" | "";
+    tuning: "standard" | "drop_d" | "drop_dg" | "half_down" | "drop_c" | "dadgad" | "open_g" | "open_d" | "";
     mark: "accent" | "staccato" | "tenuto" | "marcato" | "fermata" | "harmonic" | "slide" | "slur" | "hammer" | "pull" | "bend" | "bend_half" | "vibrato" | "palm_mute" | "finger1" | "finger2" | "finger3" | "finger4" | "finger5" | "clear" | "";
   }[];
 };

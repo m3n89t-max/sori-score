@@ -21,7 +21,7 @@ op            필요한 값
               (relisten.py 가 만든다. 채보 결과에 먼저 적용되므로 어느 편성에나 이어진다)
   transpose_song semitones  → 곡 전체 조옮김 (코드·조표 포함, 드럼 제외). 새 조로 다시 편곡한다 (split_song)
   set_mark    part, bar, bar_end, index(0 = 구간의 모든 음), note, mark(marks.MARKS·clear)  → 악센트·스타카토·손가락 번호 (marks.py)
-  set_tuning  tuning(standard·drop_d·half_down·drop_c·dadgad·open_g·open_d)  → 기타 조율 (TAB·GP5 의 줄·프렛, fretted.py)
+  set_tuning  tuning(standard·drop_d·drop_dg·half_down·drop_c·dadgad·open_g·open_d)  → 기타 조율 (TAB·GP5 의 줄·프렛, fretted.py)
   set_style   part(accomp), style(strum·arpeggio·block·boomchick·auto), bar·bar_end(없으면 곡 전체)  → 반주법 (accomp.py)
 """
 from __future__ import annotations
@@ -469,9 +469,9 @@ def tempo(edits: list[dict], default: int) -> int:
     return default
 
 
-def tuning(edits: list[dict] | None) -> str:
-    """고른 기타 조율 (마지막 set_tuning, 없으면 표준)."""
-    return next((e["tuning"] for e in reversed(edits or []) if e.get("op") == "set_tuning"), "standard")
+def tuning(edits: list[dict] | None, heard: str | None = None) -> str:
+    """고른 기타 조율 (마지막 set_tuning, 없으면 채보하며 들은 조율(solo.tuning), 그것도 없으면 표준)."""
+    return next((e["tuning"] for e in reversed(edits or []) if e.get("op") == "set_tuning"), heard or "standard")
 
 
 def describe(edits: list[dict]) -> list[str]:

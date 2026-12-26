@@ -199,12 +199,13 @@ def _mix(wav, multi_model) -> list:
     return out
 
 
-def _guitar(wav, device: str) -> list:
+def _guitar(wav, device: str, low: int | None = None) -> list:
     """기타 스템 다섯 번 (우리 모델, 없으면 한 번 듣는 예전 방식)."""
     import crnn
     import librosa
     ck = crnn.MODELS / "guitar.pth"
     lo, hi = crnn.GUITAR_RANGE
+    lo = low or lo                              # 6번 줄을 내린 곡 (solo.tuning)
     if ck.exists():
         z, marks = tape(librosa.load(str(wav), sr=crnn.SR)[0], crnn.SR)
         return [[a, b, p] for a, b, p, _ in vote(untape(crnn.notes(z, ck, crnn.GUITAR_TH, device), marks)) if lo <= p <= hi]
@@ -234,7 +235,7 @@ def hear(wav, an: dict, work, device: str, multi_model) -> dict:
     src = set(an.get("sources") or ())
     stems = Path(work) / "stems"
     if src == {"guitar"}:                       # 기타 솔로: 나누지 않는다
-        return {"guitar": _guitar(wav, device)}
+        return {"guitar": _guitar(wav, device, 38 if an.get("tuning") else None)}
     pipeline.separate(Path(wav), stems, device)
     out: dict = {"stems": stems}
     if "guitar" in src - set(an.get("heard") or ()):      # 여러 악기를 모은 반주는 기타 스템만 다시 들으면 사라진다 → 그대로 둔다
@@ -272,6 +273,9 @@ def events(an: dict, heard: dict, t0: float, work) -> tuple[dict, np.ndarray]:
     if heard.get("guitar"):
         import fingering
         from score import guitar_events, guitar_tab
+        if src_solo := set(an.get("sources") or ()) == {"guitar"}:
+            import solo
+            heard = {**heard, "guitar": solo.rolled(heard["guitar"])[0]}
         raw = Path(work) / "guitar.gp5"
         shift = guitar_tab(late(heard["guitar"]), grid, raw)
         for level in ("easy", "faithful"):
@@ -281,6 +285,8 @@ def events(an: dict, heard: dict, t0: float, work) -> tuple[dict, np.ndarray]:
         if not {"vocals", "lead"} & set(an.get("sources") or ()) and "guitar" not in (an.get("heard") or ()):
             import subdivide
             out["guitar_faithful"], _ = subdivide.restore(out["guitar_faithful"], late(heard["guitar"]), grid)
+        if src_solo:
+            out["guitar_faithful"], _ = solo.restore(out["guitar_faithful"], late(heard["guitar"]), grid, an.get("tuning") or "standard")
     if heard.get("vocals"):
         import melody as mel
         out["melody"] = mel.to_line(mel.fix_octaves(late(heard["vocals"]))[0], grid)

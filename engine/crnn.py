@@ -14,6 +14,7 @@ SR, FPS, SEG, LOW = 16000, 100, 10.0, 21
 MODELS = Path(os.environ.get("SORI_MODELS", "/models"))
 LEAD_TH, GUITAR_TH = 0.4, 0.6             # 음 시작 세기 문턱 (실제 곡 채점 sample/lead5/zoo_score_all.py)
 LEAD_RANGE, GUITAR_RANGE = (50, 96), (40, 84)
+SOLO_TH, SOLO_LOW = 0.5, 38                # 기타 한 대뿐인 곡: 조금 약한 음도, 6번 줄을 레로 내린 음까지 (solo.py)
 LEAD_STEMS = ("other", "guitar", "piano", "vocals")      # 멜로디는 베이스·드럼만 뺀 소리에서 듣는다
 LEAD_PROGRAM = 73                         # multi.lead_line 이 '노래를 대신하는 악기'로 보는 번호
 
@@ -101,7 +102,8 @@ def lead(stems, device: str) -> list | None:
     return got and [[a, b, p, LEAD_PROGRAM] for a, b, p, _ in got]
 
 
-def guitar(wav, device: str, weak: list | None = None) -> list | None:
-    """기타 [[시작, 끝, 음], ...]. weak 를 주면 문턱 아래로 들린 낮은 음을 거기에 담는다."""
-    got = _run("guitar", [Path(wav)], GUITAR_TH, GUITAR_RANGE, device, weak)
+def guitar(wav, device: str, weak: list | None = None, solo: bool = False) -> list | None:
+    """기타 [[시작, 끝, 음], ...]. weak 를 주면 문턱 아래로 들린 낮은 음을 거기에 담는다. solo: 기타 한 대뿐인 곡."""
+    th, rng = (SOLO_TH, (SOLO_LOW, GUITAR_RANGE[1])) if solo else (GUITAR_TH, GUITAR_RANGE)
+    got = _run("guitar", [Path(wav)], th, rng, device, weak)
     return got and [n[:3] for n in got]

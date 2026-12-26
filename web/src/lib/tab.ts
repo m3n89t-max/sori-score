@@ -14,6 +14,7 @@ const GUITAR: Instrument = { strings: [64, 59, 55, 50, 45, 40], frets: 19 };
 export const TUNINGS = {
   standard: { label: "표준 (EADGBE)", strings: [64, 59, 55, 50, 45, 40] },
   drop_d: { label: "드롭 D (DADGBE)", strings: [64, 59, 55, 50, 45, 38] },
+  drop_dg: { label: "드롭 D·G (DGDGBE)", strings: [64, 59, 55, 50, 43, 38] },
   half_down: { label: "반음 내림 (E♭)", strings: [63, 58, 54, 49, 44, 39] },
   drop_c: { label: "드롭 C (CGCFAD)", strings: [62, 57, 53, 48, 43, 36] },
   dadgad: { label: "DADGAD", strings: [62, 57, 55, 50, 45, 38] },
@@ -21,9 +22,9 @@ export const TUNINGS = {
   open_d: { label: "오픈 D (DADF#AD)", strings: [62, 57, 54, 50, 45, 38] },
 } as const;
 export type Tuning = keyof typeof TUNINGS;
-/** 수정 목록에서 고른 기타 조율 (마지막 set_tuning, 없으면 표준) */
-export function tuningOf(edits?: { op: string; tuning?: string }[] | null): Tuning {
-  const t = [...(edits ?? [])].reverse().find((e) => e.op === "set_tuning")?.tuning;
+/** 수정 목록에서 고른 기타 조율 (마지막 set_tuning, 없으면 채보하며 들은 조율 summary.tuning, 그것도 없으면 표준) */
+export function tuningOf(edits?: { op: string; tuning?: string }[] | null, heard?: unknown): Tuning {
+  const t = [...(edits ?? [])].reverse().find((e) => e.op === "set_tuning")?.tuning ?? (typeof heard === "string" ? heard : undefined);
   return t && t in TUNINGS ? (t as Tuning) : "standard";
 }
 const BASS: Instrument = { strings: [43, 38, 33, 28], frets: 20 };

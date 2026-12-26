@@ -78,11 +78,11 @@ def check(kind: str, events: list, lo: int = 0, hi: int = 127, tuning: list[int]
     return out
 
 
-def read(path) -> list[tuple[str, str, list, dict]]:
+def read(path, tuned: str = "standard") -> list[tuple[str, str, list, dict]]:
     """MusicXML → [(파트 이름, 종류, 이벤트(초), check 인자)]. 피아노는 보표마다(손마다), 드럼·TAB 복사 보표는 뺀다."""
     from music21 import chord, converter, harmony, instrument as m21i, note, stream, tempo
     import orchestrate as O
-    from fretted import GUITAR, UKULELE
+    from fretted import GUITAR_TUNINGS, UKULELE
     sc = converter.parse(str(path)).toSoundingPitch()
     marks = sorted({(float(m.getOffsetInHierarchy(sc)), m.getQuarterBPM()) for m in sc.recurse().getElementsByClass(tempo.MetronomeMark)
                     if m.getQuarterBPM()}) or [(0.0, 100.0)]
@@ -118,7 +118,7 @@ def read(path) -> list[tuple[str, str, list, dict]]:
         if isinstance(p, stream.PartStaff) or key == "piano" or "합주" in name:
             out.append((name or "피아노", "piano", ev, {}))
         elif key in ("guitar", "classical", "ukulele") or (key in (None, "bass_guitar", "contrabass") and "베이스" in name):
-            tuning = UKULELE if key == "ukulele" else GUITAR if key in ("guitar", "classical") else [43, 38, 33, 28]
+            tuning = UKULELE if key == "ukulele" else GUITAR_TUNINGS[tuned] if key in ("guitar", "classical") else [43, 38, 33, 28]
             if key == "contrabass":
                 out.append((name, "mono", ev, {"lo": 28, "hi": 60}))
             else:
@@ -129,10 +129,10 @@ def read(path) -> list[tuple[str, str, list, dict]]:
     return out
 
 
-def report(path) -> dict:
-    """{파트: {무리: %, 까닭: 수}}, '전체': 무리 없는 자리 %"""
+def report(path, tuned: str = "standard") -> dict:
+    """tuned: 기타 조율 (fretted.GUITAR_TUNINGS). {파트: {무리: %, 까닭: 수}}, '전체': 무리 없는 자리 %"""
     res, n, bad = {}, 0, 0
-    for name, kind, ev, kw in read(path):
+    for name, kind, ev, kw in read(path, tuned):
         c = check(kind, ev, **kw)
         n, bad = n + c["n"], bad + c["무리"]
         k = name

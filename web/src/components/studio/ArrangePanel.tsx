@@ -45,7 +45,7 @@ export default function ArrangePanel({ item, status, infos, musicKey, tempo, bus
     status.arrangement === "custom" && status.parts?.length ? status.parts : [P("melody", "flute"), P("accomp", "piano"), P("bass", "cello")],
   );
   const [making, setMaking] = useState<string | null>(null);
-  const nowTuning = tuningOf(status.edits);
+  const nowTuning = tuningOf(status.edits, status.summary?.tuning);
   const [tuning, setTuning] = useState<Tuning>(nowTuning);
   const hasGuitar = infos.some((i) => /기타|guitar/i.test(i.label)) || ["duet", "trio", "quartet"].includes(status.arrangement);
   const [err, setErr] = useState<string | null>(null);

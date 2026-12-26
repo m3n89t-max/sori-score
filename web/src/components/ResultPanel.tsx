@@ -34,7 +34,7 @@ export default function ResultPanel({ apiUrl, jobId, accessKey, status }: Props)
   return (
     <div className="mt-4 space-y-4">
       <ResultNotes status={status} />
-      <ScoreBlock apiUrl={apiUrl} jobId={jobId} accessKey={accessKey} version={status.version ?? 0} reloadKey={unlocked} playable={!preview} tuning={tuningOf(status.edits)} />
+      <ScoreBlock apiUrl={apiUrl} jobId={jobId} accessKey={accessKey} version={status.version ?? 0} reloadKey={unlocked} playable={!preview} tuning={tuningOf(status.edits, status.summary?.tuning)} />
       {preview && (
         <UnlockBox
           jobId={jobId}
