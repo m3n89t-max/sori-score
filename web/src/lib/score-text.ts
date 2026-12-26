@@ -48,7 +48,7 @@ function durName(ticks: number, tpb: number): string {
 /** 한 파트의 bar~barEnd 마디를 글로. 마디 번호는 악보에 보이는 번호(1부터). */
 export function describeBars(data: PartsJson, part: string, bar: number, barEnd: number): string {
   const roles = Object.keys(data.parts);
-  const match = roles.filter((r) => r === part || r.startsWith(`${part} `));
+  const match = part === "all" ? roles.filter((r) => data.parts[r].length) : roles.filter((r) => r === part || r.startsWith(`${part} `));
   if (match.length === 0) {
     return `이 악보에 ${ROLE_KO[part] ?? part} 파트가 없습니다. 있는 파트: ${roles.map((r) => ROLE_KO[r.split(" ")[0]] ?? r).join(", ")}`;
   }
@@ -97,4 +97,28 @@ export function describeBars(data: PartsJson, part: string, bar: number, barEnd:
   }
   lines.push(`(${data.meter ? `${data.meter} 박자(박 번호는 4분음표 기준, 큰 박은 박1·박2.5)` : `${beats}/4 박자`}, ♩=${data.tempo}, ${data.key}. 번호 n: 은 그 마디 안 n번째 음 = set_pitch/delete_note 의 index)`);
   return lines.join("\n");
+}
+
+/** 곡 전체 짜임: 마디마다 코드와 파트별 음 수, 앞에 나온 마디와 선율·코드가 거의 같으면 "=n". 후렴·간주를 찾을 때 읽는다 */
+export function describeOutline(data: PartsJson, starts: number[]): string {
+  const roles = Object.keys(data.parts).filter((r) => data.parts[r].length);
+  const lead = roles.find((r) => r === "melody") ?? roles.find((r) => !r.startsWith("drums")) ?? roles[0];
+  const total = starts.length - 1;
+  const prints: Set<string>[] = [];
+  const lines: string[] = [];
+  for (let b = 1; b <= total; b++) {
+    const lo = starts[b - 1];
+    const hi = starts[b];
+    const inBar = (r: string) => data.parts[r].filter(([t]) => t >= lo && t < hi);
+    const chords = data.chords.filter(([t, l]) => t < hi && t + l > lo).map(([, , n]) => n).filter((n, i, a) => n !== a[i - 1]);
+    const print = new Set(inBar(lead).flatMap(([t, , ps]) => [`${Math.round((t - lo) / (data.tpb / 4))}:${Math.max(...ps) % 12}`]));
+    const same = print.size < 2 ? -1 : prints.findIndex((p) => [...print].filter((x) => p.has(x)).length / new Set([...p, ...print]).size >= 0.7);
+    prints.push(print);
+    lines.push(`${b}${same >= 0 ? `=${same + 1}` : ""} ${chords.join(" ") || "-"} | ${roles.map((r) => inBar(r).length).join(" ")}`);
+  }
+  return [
+    `모두 ${total}마디, ${data.meter ?? `${data.measure / data.tpb}/4`} 박자, ♩=${data.tempo}, ${data.key}.`,
+    `한 줄 = "마디 코드 | 파트별 음 수(${roles.join(" ")})". "17=1" 은 17마디 선율이 1마디와 거의 같다는 뜻(되풀이).`,
+    ...lines,
+  ].join("\n");
 }

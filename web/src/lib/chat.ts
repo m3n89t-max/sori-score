@@ -55,8 +55,23 @@ export type EditInput = {
   }[];
 };
 
-/** 악보 읽기 (read_score 도구, 3-3): 한 파트의 마디 범위를 글로 받는다 */
-export type ReadInput = { job_id: string; part: "melody" | "accomp" | "piano" | "bass" | "harmony" | "drums"; bar: number; bar_end: number };
+/** 마디 단위 편곡 (arrange_bars 도구, 3-21): 화면이 lib/arrange-tools.ts 로 음을 계산해 수정으로 보낸다 */
+export type ArrangeStep = {
+  action: "groove" | "chord" | "pattern" | "harmony" | "transform" | "copy" | "write";
+  part: string; // "melody"·"accomp 2"·copy 는 "all" 도
+  from_part: string;
+  bar: number;
+  bar_end: number;
+  to_bar: number;
+  kind: string;
+  beat: number;
+  grid: number;
+  lines: string[];
+};
+export type ArrangeInput = { job_id: string; undo?: boolean; steps?: Partial<ArrangeStep>[] };
+
+/** 악보 읽기 (read_score 도구, 3-3): 한 파트(all = 모든 파트, outline = 곡 전체 짜임)의 마디 범위를 글로 받는다 */
+export type ReadInput = { job_id: string; part: "melody" | "accomp" | "piano" | "bass" | "harmony" | "drums" | "all" | "outline"; bar: number; bar_end: number };
 
 /** 고른 마디를 원음에서 다시 듣고 고치기 (relisten_bars 도구, 3-17) */
 export type RelistenInput = { job_id: string; bar: number; bar_end: number };

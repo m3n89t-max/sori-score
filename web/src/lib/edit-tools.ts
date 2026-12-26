@@ -204,6 +204,41 @@ export function transform(d: PartsJson, starts: number[], role: string, s: Selec
   return write(d, starts, role, s, out);
 }
 
+/** 정한 음(악보 좌표)으로 다시 쓰기 (대화의 "새로 쓰기") */
+export const writeNotes = write;
+
+export type Harmony = "third_below" | "third_above" | "sixth_below" | "octave_below" | "octave_above" | "unison";
+export const HARMONIES: { value: Harmony; label: string }[] = [
+  { value: "third_below", label: "3도 아래 화음" },
+  { value: "third_above", label: "3도 위 화음" },
+  { value: "sixth_below", label: "6도 아래 화음" },
+  { value: "octave_below", label: "한 옥타브 아래" },
+  { value: "octave_above", label: "한 옥타브 위" },
+  { value: "unison", label: "같은 음" },
+];
+
+/** 다른 파트의 선율을 따라가는 화음 선율. 박에 떨어지는 음이 코드와 안 맞으면 가까운 코드 음(4도·5도)으로 바꾼다 */
+export function harmonize(d: PartsJson, starts: number[], from: string, to: string, s: Selection, kind: Harmony): ScoreEdit {
+  const { lo, hi } = spanOf(starts, s);
+  const scale = scaleOf(d.key);
+  const mod = (p: number) => ((p % 12) + 12) % 12;
+  const out = inside(d, from, lo, hi).map(([t, l, ps]): NoteEvent => {
+    const top = Math.max(...ps);
+    if (kind === "unison") return [t, l, [top]];
+    if (kind === "octave_below" || kind === "octave_above") return [t, l, [top + (kind === "octave_above" ? 12 : -12)]];
+    const dir = kind === "third_below" ? -1 : 1;
+    let p = third(top, dir, scale);
+    const c = (t - starts[barAt(starts, t) - 1]) % d.tpb === 0 ? chordAt(d, t) : null;
+    if (c) {
+      const tones = new Set(c.tones.map((x) => mod(x + c.root)));
+      // 6도 아래 = 3도 위를 한 옥타브 내린 것이라 같은 방향으로 고른다
+      if (tones.has(mod(top)) && !tones.has(mod(p))) p = [5, 3, 4, 6, 7].map((k) => top + dir * k).find((x) => tones.has(mod(x))) ?? p;
+    }
+    return [t, l, [kind === "sixth_below" ? p - 12 : p]];
+  });
+  return write(d, starts, to, s, out.filter(([, , [p]]) => inRange(p)));
+}
+
 // ---- 반주 모양: 악보의 코드대로 새로 쓴다 ----
 export type Pattern = { value: string; label: string; hint: string };
 const CHORDAL: Pattern[] = [
@@ -232,7 +267,7 @@ export function patternsFor(i: PartInfo): Pattern[] {
 
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 /** pc 이면서 near 에 가장 가까운 음 */
-const nearest = (pc: number, near: number) => {
+export const nearest = (pc: number, near: number) => {
   const up = near + ((((pc - near) % 12) + 12) % 12);
   return up - near > 6 ? up - 12 : up;
 };

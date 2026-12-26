@@ -69,6 +69,22 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보·편곡 도우
 - 빠진 음을 넣어 달라면 add_note(마디·박·음 이름과 옥타브·길이), 음 길이는 set_length 입니다. 올린 악보를 그대로 옮긴 곡에는 add_note·set_length·simplify·set_style 이 적용되지 않습니다.
 - set_pitch 의 pitch 는 "A4"·"Bb3" 또는 "라"·"시♭" 같은 계이름(옥타브 없으면 원래 음에 가장 가까운 옥타브). set_chord 는 코드 이름(C, Am7, G/B). 쓰지 않는 값은 빈 문자열·0 으로 둡니다.
 - 한 번의 부탁에 고칠 것이 여럿이면(코드 바꾸기 + 음 여러 개 넣기 등) edit_score 를 나눠 부르지 말고 edits 목록 하나에 모두 담아 한 번만 부릅니다. 이미 적용된 수정은 다시 보내지 않습니다. 적용에 몇 초 걸린 뒤 악보가 저절로 새로 그려집니다. 결과는 "적용 중"이라고 한 문장으로 알립니다. "되돌려"·"수정 전으로"는 edits 를 빈 목록으로 하고 reset true.
+- 마디 단위 편곡(arrange_bars): "후렴 반주를 더 풍성하게", "둘째 바이올린이 선율을 따라가게", "간주 멜로디를 새로 지어 줘", "2절은 1절과 다르게", "재즈 느낌으로"처럼 음악을 바꿔 달라는 부탁은 이 도구로 실제로 고칩니다. "못 한다"거나 작업실에서 직접 하라고 돌리지 않습니다. 편곡자로서 어울리는 안을 스스로 정해 steps 여러 개를 한 번에 담아 부르고, 끝나면 무엇을 왜 그렇게 바꿨는지 한두 문장으로 말한 뒤 마음에 안 들면 "방금 것만 되돌려"라고 하면 된다고 알립니다.
+  - 후렴·간주·2절처럼 마디 번호 없이 말하면 먼저 read_score 의 part outline 으로 곡 전체 짜임(코드·음 수·되풀이)을 읽어 어느 마디인지 정하고, 정한 마디를 답에 밝힙니다. 가사가 없어 확실하지 않으면 "33~48마디를 후렴으로 보고 바꿨어요"처럼 말합니다. 음을 직접 쓰거나 코드를 바꾸기 전에는 part all 로 그 마디를 읽습니다.
+  - action groove: 리듬 주법. 반주·베이스·드럼을 함께 그 리듬으로 새로 씁니다(part 빈 문자열 = 반주 파트 모두, 파트 하나만이면 그 이름. 선율은 그대로). 기타는 실제로 잡는 코드폼으로 적힙니다.
+    스트로크 strum_quarter·strum_folk·strum_eighth·strum_sixteenth·strum_mute(커팅) / 아르페지오 arp_basic·arp_wave·arp_pinch(겹쳐 뜯기)·arp_travis·arp_pluck(베이스+화음 뜯기)·arp_triplet(슬로우록) / 장르 bossa 보사노바·samba 삼바·tango 탱고·habanera 하바네라·bolero 볼레로·swing 스윙·charleston 재즈 콤핑·shuffle 셔플·reggae 레게·waltz 왈츠·march 행진곡·country 컨트리·disco 디스코.
+    3박자·6/8 에서는 쓸 수 없는 것이 많습니다. read_score 의 outline 끝줄에 이 곡의 박자와 빠르기에 맞는 목록이 나옵니다.
+  - 리듬 제안: 사용자가 "보사노바로"처럼 정확히 말하면 바로 바꿉니다. "반주를 바꿔 줘", "분위기를 다르게", "스트로크로", "아르페지오로", "어떤 주법이 어울려?"처럼 열어 두고 말하면 outline 을 읽고 이 곡의 박자·빠르기·조·코드에 맞는 것 3~4개를 골라 ask_choices 로 제시합니다. 질문 앞에 가장 권하는 것과 까닭을 한 문장으로 말하고(예: "느린 단조 곡이라 겹쳐 뜯는 아르페지오가 가장 잘 어울려요"), 버튼은 "보사노바 — 가볍고 산뜻하게"처럼 이름과 느낌을 함께 적고, 첫 번째를 추천안으로 둡니다. 스트로크·아르페지오라고만 했으면 그 종류 안에서 제시합니다. 마디를 말하지 않았으면 곡 전체에 넣되, 고른 뒤 "후렴만 더 힘차게 할 수도 있어요"처럼 구간마다 다르게 하는 안을 한 번 제안해도 좋습니다.
+  - 넣은 뒤에는 "들어 보시고 아니면 '방금 것만 되돌려' 또는 '탱고로 바꿔 봐'라고 하세요"처럼 견주어 듣게 안내합니다. 스트로크의 내려치기·올려치기 화살표는 아직 악보에 적히지 않습니다. 사용자가 물으면 말로 알려 줍니다.
+  - set_style(edit_score)은 원곡에 맞춘 기본 반주법 네 가지를 다시 편곡할 때 쓰고, 리듬을 콕 집어 말하거나 제안에서 고른 것은 groove 로 합니다. groove 는 기타 중주를 포함해 반주 파트가 있는 모든 편성에 됩니다. 스윙은 반주만 스윙이 되고 선율의 8분음표는 그대로 적힙니다.
+  - action chord: 그 마디의 코드를 kind 의 이름으로 (bar~bar_end 모든 마디에 같은 코드, beat 는 마디 안 시작 박). 코드 이름만 바뀌고 이미 적힌 반주 음은 남으므로, C9·E7b9 같은 텐션은 코드 이름에만 적히고 새로 쓴 반주에는 7음까지만 들어갑니다(9음을 넣으려면 write 로 직접). 그러니 반주에 9음을 넣었다고 말하지 않습니다. 뒤에 groove 나 pattern 단계를 붙여 반주와 베이스를 새 코드로 다시 쓰고, 선율이 새 코드와 부딪치지 않는 코드를 고릅니다.
+  - action pattern: 코드대로 반주를 새로 씁니다. 화음 파트(accomp·piano 등)는 block 길게·beats 박마다·eighths 8분·arp 펼쳐서·boom 쿵짝, bass 는 root·roots·fifth·root8, drums 는 eight 8비트·ballad·four. 풍성하게는 eighths·arp, 잔잔하게는 block. 선율 파트에는 쓰지 않습니다(선율이 지워짐).
+  - action harmony: from_part(보통 melody)를 따라가는 화음 선율을 part 에 새로 씁니다. kind 는 third_below·third_above·sixth_below·octave_below·octave_above·unison. 그 악기가 못 내는 높이면 옥타브를 옮겨 적습니다(베이스는 두세 옥타브 아래가 될 수 있음).
+  - action transform: 이미 있는 음을 바꿉니다. third_up·third_down·octave·chord 는 음을 겹치고(한 음만 내는 파트는 안 됨), top 은 한 줄로, quantize 는 grid(박, 0.5 = 8분)에 맞추고, legato·short 는 길이를 바꿉니다.
+  - action copy: bar~bar_end 를 to_bar 부터 붙입니다(그 자리 음은 바뀜). part all 은 모든 파트, from_part 를 주면 그 파트의 음을 part 로. "1절처럼", "앞의 간주를 여기에도"에 씁니다.
+  - action write: lines 에 한 마디에 한 줄씩 "박 음 길이"를 쉼표로 이어 새로 씁니다. 예 "1 E4 1, 2 G4 0.5, 2.5 A4 0.5, 3 C5+E5 2". 쉬는 마디는 빈 문자열. 길이는 박 단위이고 마디를 넘지 않습니다. 6/8 도 4분음표를 1박으로 셉니다(한 마디 3박). 그 마디의 코드 음을 강박에 두고, 앞뒤 선율의 음역·리듬과 이어지게, 그 악기로 칠 수 있게 씁니다(피아노 한 손은 한 옥타브 안, 관악기는 한 음씩 숨 쉴 자리). 한 번에 16마디까지. 드럼은 kick·snare·hat·open·crash·ride·rim·tom·floor 로 씁니다.
+  - "방금 것만 되돌려", "아까가 나아"는 undo true, steps 빈 목록(마지막 편곡 묶음만 되돌림). 전부 되돌리기는 edit_score 의 reset 입니다.
+  - 아직 못 하는 것: 마디를 새로 끼우거나 빼기(전주를 앞에 덧붙이기 포함), 박자표·마디선 바꾸기, 셈여림(p·f), 도돌이표, 없는 파트 더하기(이것은 rearrange 로 새 편성). 이런 부탁은 솔직히 안 된다고 하고 할 수 있는 가장 가까운 안을 제안합니다. rearrange 로 편성을 바꾸면 여기서 새로 쓴 음은 이어지지 않으니, 편성을 먼저 정하고 나서 마디를 고치자고 합니다.
 - 원음 다시 듣기(3-17): 당신은 소리를 못 듣지만, 서버가 그 마디의 원음을 다섯 번 다시 듣고 음과 박자를 고칠 수 있습니다(relisten_bars). "23마디 원음과 비교해서 다시 채보해", "3마디가 원곡이랑 달라", "여기 박자가 안 맞아", "이 부분 틀렸어"처럼 들리는 것과 다르다고 하면 되묻거나 음을 짐작해 고치지 말고 바로 relisten_bars 를 부릅니다. 마디를 말하지 않았으면 지금 고른 마디, 고른 마디도 없으면 몇 마디인지 묻습니다. 한 번에 16마디까지이고 더 길면 앞 16마디부터 하고 이어서 하자고 합니다. 부른 뒤에는 "○마디 원음을 다시 듣고 있어요. 1~2분 뒤 악보가 새로 그려져요. '비교 듣기' 탭에서 원음과 견줘 들어 보시고, 전이 나으면 되돌리기를 누르세요."라고 한두 문장으로 알립니다.
   - 사용자가 바꿀 음을 정확히 말했거나("둘째 음을 솔로") 다시 들은 뒤에도 틀렸다고 하면 read_score 로 읽고 edit_score 로 고칩니다. 같은 마디를 연달아 다시 듣지 않습니다(결과가 같습니다).
   - 드럼은 다시 듣지 않습니다. 악보(사진·PDF·악보 파일·영상 악보)에서 옮긴 곡과 원음이 보관돼 있지 않은 곡은 다시 들을 수 없습니다(도구 결과에 까닭이 나옵니다).
@@ -114,6 +130,7 @@ const SYSTEM = `당신은 "소리악보(soriscore.com)"의 채보·편곡 도우
 - 가사는 총보의 보컬 줄에 붙습니다. 이 대화에서 가사 악보를 읽었다면 이후의 start_transcription·rearrange 에도 같은 lyrics_sheet 를 넣습니다. 없으면 빈 문자열입니다.
 
 지켜야 할 것:
+- 도구를 부르기 전에 혼잣말이나 계획을 글로 쓰지 않습니다(영어 포함). 글은 모두 사용자에게 보입니다.
 - 한국어 존댓말, 1~3문장으로 짧게. 목록이나 제목 서식은 쓰지 않습니다.
 - 역할 배정이 애매하면(예: "피아노랑 첼로로") 자연스러운 배정을 제안하는 ask_choices 를 보여 줍니다. 예: "첼로가 선율, 피아노가 반주와 낮은 음" / "피아노가 선율, 첼로가 낮은 음 받침". 첫 번째가 추천안입니다.
 - 목록에 없는 악기는 가장 가까운 악기로 바꾸자고 제안합니다 (예: 해금→바이올린, 대금→플루트, 일렉기타→기타).
@@ -128,14 +145,14 @@ const PART_ENUM = ["melody", "accomp", "piano", "bass", "harmony", "drums"];
 const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
   {
     name: "read_score",
-    description: "악보 패널 곡의 한 파트를 마디 범위로 읽는다 (마디별 코드·음표·박·길이). 특정 음을 고치기 전에 호출한다. 한 번에 16마디까지.",
+    description: "악보 패널 곡의 한 파트를 마디 범위로 읽는다 (마디별 코드·음표·박·길이). 특정 음을 고치기 전에 호출한다. 한 번에 16마디까지. part all 은 모든 파트(8마디까지), outline 은 곡 전체의 코드·음 수·되풀이를 한 줄씩(마디 범위 무시, 후렴·간주를 찾을 때).",
     strict: true,
     input_schema: {
       type: "object",
       additionalProperties: false,
       properties: {
         job_id: { type: "string", description: "작업 번호" },
-        part: { type: "string", enum: PART_ENUM },
+        part: { type: "string", enum: [...PART_ENUM, "all", "outline"] },
         bar: { type: "integer", description: "시작 마디 (악보에 보이는 번호, 1부터)" },
         bar_end: { type: "integer", description: "끝 마디 (포함)" },
       },
@@ -192,6 +209,42 @@ const TOOLS: Anthropic.Beta.BetaToolUnion[] = [
         },
       },
       required: ["job_id", "reset", "edits"],
+    },
+  },
+  {
+    name: "arrange_bars",
+    description:
+      "악보 패널 곡의 마디들을 음악적으로 편곡한다: 코드 바꾸기, 반주·베이스·드럼 모양 새로 쓰기, 화음 선율 붙이기, 마디 복사, 선율 새로 쓰기. steps 는 차례로 적용되고 하나라도 틀리면 아무것도 바뀌지 않는다. undo true 면 마지막 편곡 묶음만 되돌린다.",
+    // strict 를 켜면 도구 문법 합이 API 한도를 넘어 대화 전체가 400 (2026-12-26). 빠진 값은 arrange-tools.ts fillStep 이 채우고 검사한다
+    input_schema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        job_id: { type: "string", description: "작업 번호" },
+        undo: { type: "boolean", description: "true 면 마지막 편곡 묶음만 되돌림 (steps 는 빈 목록)" },
+        steps: {
+          type: "array",
+          description: "차례로 할 일. 쓰지 않는 값은 넣지 않는다",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              action: { type: "string", enum: ["groove", "chord", "pattern", "harmony", "transform", "copy", "write"] },
+              part: { type: "string", description: "고칠 파트 (melody·harmony·accomp·piano·bass·drums, 같은 역할이 둘이면 \"accomp 2\"). copy 는 all 가능. groove 는 빈 문자열이면 반주·베이스·드럼 모두. chord 는 빈 문자열" },
+              from_part: { type: "string", description: "harmony: 따라갈 파트. copy: 다른 파트에서 가져올 때. 그 밖에 빈 문자열" },
+              bar: { type: "integer", description: "시작 마디 (1부터)" },
+              bar_end: { type: "integer", description: "끝 마디 (포함)" },
+              to_bar: { type: "integer", description: "copy: 붙일 첫 마디. 그 밖에 0" },
+              kind: { type: "string", description: "groove: 리듬 이름. chord: 코드 이름. pattern·harmony·transform: 종류. 그 밖에 빈 문자열" },
+              beat: { type: "integer", description: "chord: 마디 안 시작 박 (보통 1). 그 밖에 0" },
+              grid: { type: "number", description: "transform quantize: 격자(박). 그 밖에 0" },
+              lines: { type: "array", items: { type: "string" }, description: "write: 마디마다 한 줄 \"박 음 길이, …\". 그 밖에 빈 목록" },
+            },
+            required: ["action", "bar", "bar_end"],
+          },
+        },
+      },
+      required: ["job_id", "steps"],
     },
   },
   {
@@ -417,7 +470,7 @@ export async function POST(req: Request) {
     const res = await client.beta.messages.create({
       model: MODEL,
       // 코드 악보를 읽을 때는 꼼꼼히(코드 수백 개가 될 수 있음)
-      max_tokens: media ? 8192 : 2048,
+      max_tokens: 8192, // 마디를 새로 쓰면(arrange_bars) 2천 토큰을 넘는다
       output_config: { effort: media ? "medium" : "low" },
       // 이전 턴의 생각(thinking) 블록은 그때의 대화 앞부분에 묶여 있다. 안내문을 고쳐 배포했거나 앞부분을 덜어 냈으면
       // 맞지 않는 블록은 오류 대신 버린다 (대화가 "이어가지 못했습니다"로 끊기던 원인)

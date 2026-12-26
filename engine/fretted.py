@@ -179,7 +179,53 @@ def _bar_pieces(start16: int, n16: int, starts: list[int]):
         start16 = stop
 
 
+BEAT = 960                  # 4분음표 틱
+_THREE = {160: (16, False), 320: (8, False), 640: (4, False)}
+_TWO = {120: (32, False), 240: (16, False), 360: (16, True)}
+
+
 def _slots(events: list, end: int, starts: list[int]):
+    """_slot_items 로 나눈다. 선율의 16분과 반주의 셋잇단이 한 박에 겹치면(대화·작업실의 스윙·셔플 반주) 적을 수 없는 길이가
+    남는다 → 그 박의 음만 16분 자리로 옮겨 다시 (2026-12-26)."""
+    import subdivide
+    G = subdivide.GRID
+    evs = [e for e in events if 0 <= e[0] < end]
+    for _ in range(4):
+        items = _slot_items(evs, end, starts)
+        bad = {b for t, n, _ in items if (t % G or n % G) and n not in _THREE and n not in _TWO for b in (t // BEAT, (t + n) // BEAT)}
+        if not bad:
+            break
+        evs = _snap16(evs, bad)
+    else:
+        items = _slot_items(_snap16(evs, None), end, starts)
+    for t, length, fr in items:
+        if t % G or length % G:
+            value, dotted = (_THREE if length in _THREE else _TWO)[length]
+            yield t, length, value, dotted, length in _THREE, fr, True
+            continue
+        first = True
+        for p16, d, value, dotted in _bar_pieces(t // G, length // G, starts):
+            yield p16 * G, d * G, value, dotted, False, fr, first
+            first = False
+
+
+def _snap16(evs: list, beats: set[int] | None) -> list:
+    """beats(없으면 전부) 안의 음을 16분 자리로. 같은 자리에 모인 음은 줄이 겹치지 않는 것만 합친다."""
+    import subdivide
+    G, out = subdivide.GRID, {}
+    for t, length, fr in sorted(evs, key=lambda e: e[0]):
+        if beats is None or t // BEAT in beats:
+            t, length = t // G * G, max(G, length // G * G)
+        if t in out:
+            _, n, had = out[t]
+            used = {s for s, _ in had}
+            out[t] = (t, max(n, length), [*had, *(x for x in fr if x[0] not in used)])
+        else:
+            out[t] = (t, length, fr)
+    return [out[t] for t in sorted(out)]
+
+
+def _slot_items(events: list, end: int, starts: list[int]) -> list:
     """fretted events → (틱, 길이, 음표 값, 점, 셋잇단, 음 [(줄, 프렛)] 또는 None, 첫 조각인가). 32분·셋잇단 16분 줄(subdivide)이 있는
     8분 칸은 그 안에서만 채우고, 나머지는 16분 격자 그대로."""
     import subdivide
@@ -209,17 +255,7 @@ def _slots(events: list, end: int, starts: list[int]):
             items.append((t, stop - t, fr))
             cursor = stop
     rest(cursor, end)
-    three = {160: (16, False), 320: (8, False), 640: (4, False)}
-    two = {120: (32, False), 240: (16, False), 360: (16, True)}
-    for t, length, fr in items:
-        if t % G or length % G:
-            value, dotted = (three if length in three else two)[length]
-            yield t, length, value, dotted, length in three, fr, True
-            continue
-        first = True
-        for p16, d, value, dotted in _bar_pieces(t // G, length // G, starts):
-            yield p16 * G, d * G, value, dotted, False, fr, first
-            first = False
+    return items
 
 
 def _chord_effect(beat, seg: ch.Segment, key: ch.Key):

@@ -5,8 +5,11 @@ import JobCard from "./JobCard";
 import StartWizard, { type WizardStart } from "./StartWizard";
 import { MAX_RELISTEN_BARS, arrangeJob, attachJob, createTicket, editJob, fetchParts, getJob, logArrangement, readMediaDuration, refundTicket, relistenJob, songEdits, uploadJob, uploadJobFromLink, waitReady, whenReady, type ScoreEdit } from "@/lib/api";
 import { currentProfile, providersLabel, refreshProfile } from "@/lib/auth";
-import type { ApiBlock, ApiMessage, AssistantBlock, ChatResponse, ChoicesInput, EditInput, ReadInput, RearrangeInput, RelistenInput, StartInput, Viewing } from "@/lib/chat";
-import { describeBars, type PartsJson } from "@/lib/score-text";
+import type { ApiBlock, ApiMessage, ArrangeInput, AssistantBlock, ChatResponse, ChoicesInput, EditInput, ReadInput, RearrangeInput, RelistenInput, StartInput, Viewing } from "@/lib/chat";
+import { planSteps } from "@/lib/arrange-tools";
+import { describeGrooves } from "@/lib/grooves";
+import { describeBars, describeOutline, type PartsJson } from "@/lib/score-text";
+import { barStarts, partInfos } from "@/lib/studio";
 import { history, useHistory } from "@/lib/history";
 import { isSheetFile, readSheet, SHEET_ACCEPT, SHEET_MAX_FILES, type SheetAttachment } from "@/lib/sheet";
 import { showsScore } from "@/lib/video-sheet";
@@ -62,8 +65,26 @@ function recentUserWords(messages: ApiMessage[]): string {
   return said.join(" / ").slice(-600);
 }
 const LINK_NOTICE_KEY = "sori.link.notice.v1"; // 링크 채보 안내 문구를 확인한 브라우저
-const TOOL_NAMES = new Set(["start_transcription", "rearrange", "edit_score", "read_score", "relisten_bars"]);
+const TOOL_NAMES = new Set(["start_transcription", "rearrange", "edit_score", "read_score", "relisten_bars", "arrange_bars"]);
 const READ_MAX_BARS = 16;
+const READ_MAX_BARS_ALL = 8; // 모든 파트를 한꺼번에 읽을 때
+/** 대화로 편곡한 묶음의 앞·뒤 수정 개수 — "방금 것만 되돌려"가 한 묶음을 통째로 되돌리게 */
+const undoKey = (jobId: string) => `sori.chat.undo.${jobId}`;
+type UndoMark = { from: number; to: number };
+function readMarks(jobId: string): UndoMark[] {
+  try {
+    return JSON.parse(window.localStorage.getItem(undoKey(jobId)) ?? "[]") as UndoMark[];
+  } catch {
+    return [];
+  }
+}
+function saveMarks(jobId: string, marks: UndoMark[]) {
+  try {
+    window.localStorage.setItem(undoKey(jobId), JSON.stringify(marks.slice(-30)));
+  } catch {
+    // 저장이 막힌 브라우저: 되돌리기가 마지막 수정 하나로 줄 뿐이다
+  }
+}
 
 /** 탭 소리 녹음이 되는 환경인지 (PC 크롬·엣지 등 화면 공유 + MediaRecorder). 바뀌지 않으므로 구독은 비어 있다 */
 function subscribeNever() {
@@ -138,7 +159,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
       setMessages(withReply);
       const action = body.content.find((b): b is ToolUse => b.type === "tool_use" && TOOL_NAMES.has(b.name));
       if (action) {
-        const run = { rearrange: runRearrange, edit_score: runEdit, read_score: runRead, relisten_bars: runRelisten }[action.name] ?? runStart;
+        const run = { rearrange: runRearrange, edit_score: runEdit, read_score: runRead, relisten_bars: runRelisten, arrange_bars: runArrangeBars }[action.name] ?? runStart;
         setWorking((n) => n + 1);
         void run(action, withReply).finally(() => setWorking((n) => n - 1));
       }
@@ -422,6 +443,70 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
     ]);
   }
 
+  /** 마디 단위 편곡 (3-21): 반주 모양·화음 선율·복사·새로 쓰기를 화면이 계산해 한 묶음으로 보내고, 다 그려진 뒤의 결과를 AI 에게 알린다 */
+  async function runArrangeBars(tool: ToolUse, current: ApiMessage[]) {
+    if (startedRef.current.has(tool.id)) return;
+    startedRef.current.add(tool.id);
+    const input = tool.input as ArrangeInput;
+    const job = history.all().find((h) => h.jobId === input.job_id);
+    let result: { content: string; is_error?: boolean };
+    let forAi = false; // AI 가 단계를 잘못 쓴 것: 사용자에게 보이지 않고 AI 가 고쳐 다시 부르거나 말로 설명한다
+    try {
+      if (!job?.accessKey || !job.apiUrl) throw new Error("곡을 찾지 못했습니다. 왼쪽 기록에서 곡을 열어 주세요");
+      if (job.plan === "preview") throw new Error("맛보기 악보는 수정할 수 없습니다. 회원가입 후 전체 악보로 열어 주세요");
+      const { apiUrl, jobId, accessKey } = job;
+      setRuns((r) => ({ ...r, [tool.id]: { state: "waiting" } }));
+      await waitReady(apiUrl, jobId, accessKey);
+      const before = await getJob(apiUrl, jobId, accessKey);
+      const had = before.edits ?? [];
+      const trainOk = !!currentProfile()?.train_consent;
+      let marks = readMarks(jobId);
+      let summary: string[];
+      let sent: ScoreEdit[] = [];
+      if (input.undo) {
+        if (!had.length) throw new Error("되돌릴 수정이 없습니다");
+        // 그 사이 작업실에서 고친 것이 있으면 묶음의 끝이 맞지 않는다 → 마지막 수정 하나만
+        const mark = marks[marks.length - 1];
+        const keep = mark && mark.to === had.length ? mark.from : had.length - 1;
+        await editJob(apiUrl, jobId, accessKey, had.slice(0, keep), true, trainOk);
+        marks = marks.filter((m) => m.to <= keep);
+        summary = [`방금 고친 것 되돌림 (수정 ${had.length - keep}개)`];
+      } else {
+        if (before.summary?.written) throw new Error("올린 악보를 그대로 옮긴 곡이라 새로 쓸 수 없습니다. 먼저 다른 편성으로 편곡하면 됩니다");
+        const data = await fetchParts<PartsJson>(apiUrl, jobId, accessKey, Date.now());
+        const plan = planSteps(data, partInfos(data, before.arrangement, before.instrument, before.parts), input.steps ?? []);
+        if ("error" in plan) {
+          forAi = true;
+          throw new Error(plan.error);
+        }
+        sent = plan.edits;
+        await editJob(apiUrl, jobId, accessKey, sent, false, trainOk);
+        marks = [...marks.filter((m) => m.to <= had.length), { from: had.length, to: had.length + sent.length }];
+        summary = plan.done;
+      }
+      history.touch(jobId);
+      onOpenJob?.(jobId);
+      await waitReady(apiUrl, jobId, accessKey);
+      const after = await getJob(apiUrl, jobId, accessKey);
+      if (after.edit_error) throw new Error(after.edit_error);
+      saveMarks(jobId, marks);
+      logArrangement({
+        kind: "edit", job: jobId, request: recentUserWords(current), arrangement: job.arrangement, level: job.level,
+        edits: sent.map(({ notes, ...e }) => (notes ? { ...e, index: notes.length } : e)), detail: input.undo ? "undo" : "arrange",
+      });
+      setRuns((r) => ({ ...r, [tool.id]: { state: "edited", summary } }));
+      result = { content: `악보에 적용했습니다: ${summary.join("; ")}. 악보가 새로 그려졌습니다.` };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "편곡하지 못했습니다";
+      setRuns((r) => (forAi ? Object.fromEntries(Object.entries(r).filter(([id]) => id !== tool.id)) : { ...r, [tool.id]: { state: "failed", error: msg } }));
+      result = { content: `악보를 고치지 못했습니다(악보는 그대로입니다): ${msg}`, is_error: true };
+    }
+    await ask([
+      ...current,
+      { role: "user", content: [{ type: "tool_result", tool_use_id: tool.id, content: result.content, is_error: result.is_error }] },
+    ]);
+  }
+
   /** 악보 읽기 (3-3): 서버의 parts.json 을 받아 마디별 음표를 글로 만들어 AI 에게 준다 */
   async function runRead(tool: ToolUse, current: ApiMessage[]) {
     if (startedRef.current.has(tool.id)) return;
@@ -436,8 +521,8 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
         await waitReady(job.apiUrl, job.jobId, job.accessKey); // 고치는 중이면 고친 뒤의 악보를 읽는다
         const data = await fetchParts<PartsJson>(job.apiUrl, job.jobId, job.accessKey, Date.now());
         const bar = Math.max(1, input.bar || 1);
-        const end = Math.min(Math.max(bar, input.bar_end || bar), bar + READ_MAX_BARS - 1);
-        result = { content: describeBars(data, input.part, bar, end) };
+        const end = Math.min(Math.max(bar, input.bar_end || bar), bar + (input.part === "all" ? READ_MAX_BARS_ALL : READ_MAX_BARS) - 1);
+        result = { content: input.part === "outline" ? `${describeOutline(data, barStarts(data))}\n${describeGrooves(data)}` : describeBars(data, input.part, bar, end) };
       } catch (e) {
         const msg = e instanceof Error ? e.message : "악보를 읽지 못했습니다";
         result = { content: `악보를 읽지 못했습니다: ${msg}. 변환이 끝난 곡인지, 예전 방식으로 변환된 곡(수정 불가)은 아닌지 확인하세요.`, is_error: true };
@@ -950,7 +1035,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
                     if (run.state === "failed") {
                       return (
                         <p key={j} className="text-sm text-red-600">
-                          {b.name === "relisten_bars" ? "원음을 다시 듣지 못했습니다" : b.name === "edit_score" ? "수정을 적용하지 못했습니다" : `${b.name === "rearrange" ? "편곡을" : "변환을"} 시작하지 못했습니다`}: {run.error}
+                          {b.name === "relisten_bars" ? "원음을 다시 듣지 못했습니다" : b.name === "edit_score" || b.name === "arrange_bars" ? "수정을 적용하지 못했습니다" : `${b.name === "rearrange" ? "편곡을" : "변환을"} 시작하지 못했습니다`}: {run.error}
                         </p>
                       );
                     }
