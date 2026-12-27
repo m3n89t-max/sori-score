@@ -121,6 +121,7 @@
       - 시험: `sample/relisten/local_test.py`(정답 곡을 마디마다), `ui.mjs`(화면·대화, web/ 에서), `live.py 파일 제목 마디…`(배포된 서버)
     - 직접 편집 (3-15, `EditPanel` + `CompareStrip` 의 `edit`): 음 그림을 크게 펼쳐 끌기(높이·자리·길이)·찍기·지우개, 고른 마디 복사·잘라내기·붙여넣기·되풀이, 화음(3도·옥타브·코드 채우기)·박자(맞추기·이어서·끊기)·반주/베이스/드럼 모양. 계산은 `lib/edit-tools.ts` 가 하고 서버에는 결과만 `write_bars`(part·bar·bar_end·notes) 한 가지로 보낸다. 겹쳐 울리지 않는 파트는 앞뒤 음을 자른다(`edits._write` = `studio.ts writeBars`, 같이 고칠 것). 노래·관악기는 `PartInfo.single` 이라 화음 도구가 꺼진다. 올린 악보 그대로(written)면 높이·지우기만
     - 편집 도구 시험: web/ 에서 `node ../sample/studio/tools_gen.mjs` 뒤 `python sample/studio/tools_check.py`(모든 도구 × 편성의 화면 결과 = 엔진 결과), 화면은 `edit_test.mjs`
+    - 재생 높이 (2026-12-27, 사용자: "플레이 사운드 음이 악보랑 맞는지"): 소리는 악보에 적힌 음 그대로. 조옮김(`transpose_song`)한 악보를 원음과 견줄 때(비교 듣기 탭, 편집의 번갈아·같이)만 `Studio.tsx shiftFor` 가 원음 높이로 되돌린다 — 전에는 악보 탭도 되돌려 C 로 옮긴 악보가 E♭ 로 들렸다. 실제 나는 소리의 음 성분 시험 `sample/nara/q6/ui.mjs`(srv.py + next dev, `BASE`)
     - Verovio `getTimesForElement().qfracOn` 은 값이 틀린다 → 음표 자리는 `renderToTimemap` 으로(`ScoreViewer.quarterAt`)
     - 시험: `npx next dev -p 3100` 뒤 web/ 에서 `node ../sample/studio/ui_test.mjs`(진짜 엔진을 쓰는 가짜 서버 mock.py 를 스스로 띄움), 대화는 `chat_test.mjs`
 - `docs/PRD.md` — 기획 문서

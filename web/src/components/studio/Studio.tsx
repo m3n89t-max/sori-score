@@ -224,18 +224,19 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   );
   const tracks = useMemo<CompareTrack[]>(() => {
     if (!data || !map) return [];
-    const back = data.transpose ?? 0; // 조옮김한 악보는 원음 높이로 되돌려 견준다
     return infos.map((i) => ({
       role: i.role,
       program: i.program,
       notes: ((staffOnly ?? data.parts)[i.role] ?? []).flatMap(([t, l, ps]) => {
         const time = map.toSec(t);
         const sound = data.sounding?.[i.role] ?? 0; // 남자 노래는 한 옥타브 낮게 소리 남
-        return ps.map((p) => ({ midi: isDrums(i.role) ? p : p - back + sound, time, duration: map.toSec(t + l) - time }));
+        return ps.map((p) => ({ midi: isDrums(i.role) ? p : p + sound, time, duration: map.toSec(t + l) - time }));
       }),
     }));
   }, [data, map, infos, staffOnly]);
   const orig = map?.synced ? sound : null;
+  // 소리는 악보에 적힌 음 그대로. 조옮김한 악보를 원음과 견주어 들을 때만 원음 높이로 되돌린다
+  const shiftFor = (m: CompareMode) => (orig && (tab === "compare" || m === "alt" || m === "both") ? -(data?.transpose ?? 0) : 0);
   const summary = (done?.summary ?? {}) as { written?: boolean; key?: string; tempo?: number; check_bars?: number[]; sheet?: { check_bars?: number[] }; verify?: { bars?: number[] } | null };
   const asWritten = !!summary.written;
   const serverEdits = done?.edits ?? [];
@@ -321,6 +322,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
         mode: m,
         rate: o.rate ?? rate,
         loop: o.loop ?? loop,
+        shift: shiftFor(m),
         onEnd: () => {
           setPlay("idle");
           setNow(null);
@@ -353,7 +355,7 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
   }
   function tap(role: string, note: number) {
     const i = infos.find((x) => x.role === role);
-    if (i) void getPlayer().tap(i.program, [note - (data?.transpose ?? 0)]).catch(() => {});
+    if (i) void getPlayer().tap(i.program, [note + shiftFor(mode) + (data?.sounding?.[role] ?? 0)]).catch(() => {});
   }
   function pick(n: NoteRef | null) {
     setPicked(n);
@@ -809,6 +811,9 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
           ) : canRelisten && selection && selection.barEnd - selection.bar >= MAX_RELISTEN_BARS ? (
             <p className="text-xs text-muted">다시 듣고 고치기는 한 번에 {MAX_RELISTEN_BARS}마디까지입니다.</p>
           ) : null}
+          {shiftFor(mode) !== 0 && (
+            <p className="text-xs text-muted">조옮김한 악보라, 여기서는 원음과 견줄 수 있게 원래 높이로 들려줍니다. 적힌 높이 그대로는 “악보” 탭에서 들을 수 있습니다.</p>
+          )}
           {soundMsg ? (
             <p className="text-xs text-muted">{soundMsg}</p>
           ) : !orig && map ? (

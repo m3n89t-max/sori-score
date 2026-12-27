@@ -107,7 +107,7 @@ export class ComparePlayer {
   private sources: AudioBufferSourceNode[] = [];
   private segs: Segment[] = [];
   private timer = 0;
-  private plan: { list: { from: number; to: number; source: Where["source"] }[]; next: number; loop: boolean; rate: number; end: number } | null = null;
+  private plan: { list: { from: number; to: number; source: Where["source"] }[]; next: number; loop: boolean; rate: number; end: number; shift: number } | null = null;
   private cursorNotes = { seg: -1, until: 0 };
   private stretched: { key: string; buf: AudioBuffer } | null = null;
   private balance = 0.5;
@@ -145,7 +145,7 @@ export class ComparePlayer {
   }
 
   /** 필요한 악기 소리를 받는다 (처음 한 번 몇 초). 새 음이 생기면 그 음만 더 받는다. */
-  private async loadInstruments(tracks: CompareTrack[]) {
+  private async loadInstruments(tracks: CompareTrack[], shift = 0) {
     const ctx = this.open();
     const need = new Map<number, Set<number>>();
     let drums = false;
@@ -153,7 +153,7 @@ export class ComparePlayer {
       if (t.role.startsWith("drums")) drums ||= t.notes.length > 0;
       else {
         const s = need.get(t.program) ?? new Set<number>();
-        t.notes.forEach((n) => s.add(n.midi));
+        t.notes.forEach((n) => s.add(n.midi + shift));
         need.set(t.program, s);
       }
     }
@@ -193,8 +193,8 @@ export class ComparePlayer {
     pitches.forEach((note) => f?.start({ note, velocity: 100, time: ctx.currentTime + 0.02, duration: 0.7 }));
   }
 
-  /** from~to 초를 듣는다. alt = 원음 한 번, 채보 한 번 */
-  async play(o: { from: number; to: number; mode: CompareMode; rate: number; loop: boolean; onEnd?: () => void }) {
+  /** from~to 초를 듣는다. alt = 원음 한 번, 채보 한 번. shift = 채보음을 옮겨 낼 반음 수 (조옮김한 악보를 원음과 견줄 때만) */
+  async play(o: { from: number; to: number; mode: CompareMode; rate: number; loop: boolean; shift?: number; onEnd?: () => void }) {
     this.stop();
     const ctx = this.open();
     if (ctx.state === "suspended") await ctx.resume();
@@ -205,8 +205,9 @@ export class ComparePlayer {
       loop: o.loop,
       rate: o.rate,
       end: 0,
+      shift: o.shift ?? 0,
     });
-    if (mode !== "orig") await this.loadInstruments(this.tracks);
+    if (mode !== "orig") await this.loadInstruments(this.tracks, mine.shift);
     if (mode !== "score" && o.rate !== 1) await this.prepareStretch(o.from, o.to, o.rate);
     if (this.plan !== mine) return; // 준비하는 사이 멈췄거나 다시 눌렀다
     this.onEnd = o.onEnd ?? null;
@@ -249,7 +250,7 @@ export class ComparePlayer {
       const g = this.segs[k];
       const lo = k === this.cursorNotes.seg ? this.cursorNotes.until : -1;
       const hi = now + AHEAD;
-      if (g.source !== "orig") this.startNotes(g, lo, hi, plan.rate);
+      if (g.source !== "orig") this.startNotes(g, lo, hi, plan.rate, plan.shift);
       if (g.at > hi) break;
       this.cursorNotes = { seg: k, until: hi };
     }
@@ -286,7 +287,7 @@ export class ComparePlayer {
     };
   }
 
-  private startNotes(g: Segment, lo: number, hi: number, rate: number) {
+  private startNotes(g: Segment, lo: number, hi: number, rate: number, shift: number) {
     const lead = this.tracks.some((t) => t.role === "melody" && !this.muted.has(t.role));
     for (const t of this.tracks) {
       if (this.muted.has(t.role)) continue;
@@ -299,7 +300,7 @@ export class ComparePlayer {
         const time = g.at + Math.max(0, n.time - g.from) / rate;
         if (time <= lo || time > hi) continue;
         const duration = Math.max(0.08, Math.min(n.duration, g.to - n.time) / rate);
-        if (!drums) font?.start({ note: n.midi, velocity, time, duration });
+        if (!drums) font?.start({ note: n.midi + shift, velocity, time, duration });
         else {
           const group = drumGroupOf(this.groups, n.midi);
           if (group) this.drums?.start({ note: group, velocity, time });
