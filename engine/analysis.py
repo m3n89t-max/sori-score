@@ -143,6 +143,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         guitar["faithful"], fing["restored"] = SO.restore(guitar["faithful"], guitar_notes, grid, tuned)
 
     melody, quiet, moved, dropped = [], 0, 0, 0
+    feel = None               # 노래의 리듬: 늦게 들린 정도, 8분 노래인지 16분 엇박 노래인지 (melody.sung_feel)
     if "melody" in heard_parts:
         import multi
         melody = multi.line_events(heard_parts["melody"], grid)
@@ -151,7 +152,9 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         raw, unsung = mel.drop_unsung(raw, str(stem("vocals")))      # 전주의 말소리·끝의 환호
         quiet += unsung
         fixed_notes, moved, dropped = mel.fix_octaves(raw)
-        melody = mel.to_line(fixed_notes, grid)
+        late, unit = mel.sung_feel(fixed_notes, grid)
+        feel = {"late": round(late, 3), "unit": unit}
+        melody = mel.to_line(fixed_notes, grid, late=late, snug=True)
     if "bass" in heard_parts:
         import multi
         bass = multi.line_events(heard_parts["bass"], grid, top=False)
@@ -165,6 +168,8 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         drums = multi.drum_hits(heard_parts["drums"], grid)
     else:
         drums = drum_events(str(stem("drums")), grid) if stem("drums") else []
+    if multi_notes is None and drums and grid.num_beats == 4 and not getattr(grid, "barlines", False):
+        grid.meters = rhythm.drummed_meters(getattr(grid, "meters", []), drums)      # 코드를 마디에 맞추기 전에
     if "piano" in heard_parts:
         import multi
         piano = multi.piano_events(heard_parts["piano"], grid)
@@ -232,6 +237,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         **({"rolled": sorted({grid.ticks(s) for s in rolls})} if rolls and (alone or piano_notes and "piano" in want) else {}),
         **({"tuning": tuned} if tuned and tuned != "standard" else {}),   # 물결표
         "lyrics": lyr,
+        **({"feel": feel} if feel else {}),
         "sung": 1,                    # 노래를 들린 높이로 적고 들린 가사를 싣는 새 방식 (예전 채보는 예전 방식 그대로)
         "chords": [[s.tick, s.length, s.root, s.quality] + ([s.name] if s.name else []) for s in segs],
         "key": [key.tonic, key.mode],

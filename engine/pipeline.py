@@ -160,6 +160,12 @@ def detect_sources(levels: dict[str, dict]) -> list[str]:
         top = max((n for n in ("guitar", "piano", "vocals") if n in levels), key=lambda n: levels[n]["share"], default=None)
         if top and levels[top]["share"] >= LEAD_FLOOR and levels[top]["share"] >= levels.get("other", {}).get("share", 0):
             found.append(top)
+    elif "vocals" in found and set(found) & {"bass", "drums"} and not set(found) & {"guitar", "piano"}:
+        # 노래가 소리의 절반이라 반주 악기가 문턱에 못 미친 밴드 곡('비가 오는 날엔' 노래 48%·기타 5%): 노래·베이스·드럼만 적혔다.
+        # other 가 더 크면 신스 반주라 run 의 multi.backing 이 맡는다
+        top = max((n for n in ("guitar", "piano") if n in levels), key=lambda n: levels[n]["share"], default=None)
+        if top and levels[top]["share"] >= LEAD_FLOOR and levels[top]["share"] >= levels.get("other", {}).get("share", 0):
+            found.append(top)
     return sorted(found)
 
 
@@ -523,13 +529,21 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
                 srcs = sorted(set(srcs) | set(heard_parts))
             except Exception as e:  # noqa: BLE001 — 안 되면 예전처럼 노래·베이스·드럼만
                 print(f"[pipeline] backing skipped: {e!r}", file=sys.stderr)
+    if auto and levels and "vocals" in srcs and "drums" in srcs and "bass" not in srcs \
+            and levels["bass"]["active"] >= PRESENT_FRACTION:       # 노래가 커서 문턱(40%)에 못 미친 베이스 (low_string.is_bass)
+        try:
+            import low_string
+            if low_string.is_bass(stems / "bass.wav"):
+                srcs = sorted({*srcs, "bass"})
+        except Exception as e:  # noqa: BLE001 — 안 되면 예전처럼 베이스 없이
+            print(f"[pipeline] bass check skipped: {e!r}", file=sys.stderr)
     own = "guitar" in srcs and "guitar" not in heard_parts
     solo = srcs == ["guitar"] and own             # 기타 한 대뿐인 곡: 분리하며 새어 나간 음까지 원음에서 듣는다 (solo.py)
     if solo and levels is not None and not faint:
         shutil.copy(wav, stems / "guitar.wav")
     weak: list = []
     gtr_notes = guitar_notes(stems / "guitar.wav", tab, device, weak, solo) if own else None
-    if heard(levels, "bass"):                    # 큰 베이스가 기타 칸으로 샌 소리일 수 있다
+    if heard(levels, "bass") or "bass" in srcs:                    # 큰 베이스가 기타 칸으로 샌 소리일 수 있다
         weak = []
     low_notes: list = []
     if auto and gtr_notes and "bass" not in srcs:      # 일부에서만 치는 베이스: 기타가 못 내는 낮은 음이 근거 (low_string.py)

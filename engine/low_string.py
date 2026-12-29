@@ -89,6 +89,23 @@ def load(stems) -> "object | None":
     return sum(y[:n] for y in ys)
 
 
+def is_bass(wav) -> bool:
+    """드럼 있는 곡의 작은 베이스 스템이 진짜 베이스인가: 또렷한 음이 곡의 1/4 넘게 이어지고, 거의 다 기타 최저음(E2) 아래이며
+    (기타 저음이 샌 소리가 아니다) 음이 여러 가지다(킥 드럼이 아니다). 베이스 활동이 29~38% 라 빠졌던 '두렵다는건'·'내가 선택한 길'·
+    '얼어붙은 마음'은 98~100% 가 E2 아래."""
+    import librosa
+    import numpy as np
+    y = librosa.load(str(wav), sr=11025, mono=True)[0]
+    f, voiced, prob = librosa.pyin(y, fmin=30, fmax=260, sr=11025, frame_length=2048, hop_length=512)
+    r = librosa.feature.rms(y=y, frame_length=2048, hop_length=512)[0][:len(f)]
+    ok = voiced & (prob > 0.5) & (r > np.percentile(r, 95) * 0.15)
+    if ok.mean() < 0.25:
+        return False
+    m = np.round(12 * np.log2(f[ok] / 440) + 69).astype(int)
+    kinds = np.bincount(m % 12, minlength=12) / len(m)
+    return bool(np.mean(m < 40) >= 0.8 and (kinds >= 0.04).sum() >= 4)
+
+
 def second_player(found: list, guitar: list) -> bool:
     """found(`find`)가 기타와 다른 사람이 치는 소리인지: 같이 튕긴 기타 음(초 단위 [시작, 끝, 음])과 한 대로 칠 수 없는 몫."""
     from fingering import MODES, beat_candidates

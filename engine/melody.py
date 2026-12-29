@@ -94,11 +94,45 @@ def fix_octaves(notes, window: int = 8, slip: int = 7, outlier: int = 9):
     return out, moved, dropped
 
 
-def to_line(notes, grid, min_len: int = GRID):
-    """Monophonic line on the grid: (tick, length, [pitch]) events, highest note wins on overlap."""
+FEEL_NOTES = 60        # 이보다 음이 적으면 재지 않는다
+FEEL_LEN = 0.12        # 초: 스치는 음은 빼고 잰다
+FEEL_OFF = 0.25        # 8분 칸 한가운데(16분 엇자리)에서 시작하는 음이 이만큼 넘으면 정말 엇박으로 부르는 노래
+FEEL_LAG = (-0.03, 0.08)   # 늦게 들린 정도로 믿는 범위 (초)
+SNUG = 150             # 16분 엇자리는 8분 자리에서 이만큼(틱) 넘게 떨어졌을 때만 (그냥 반올림이면 120)
+
+
+def sung_feel(notes, grid) -> tuple[float, int]:
+    """노래 음 시작이 8분 칸의 어디에 몰리는지 재서 (늦은 초, 리듬 단위 240=16분·480=8분).
+    빠른 노래(♩=120~148)는 칸 처음 한 곳에만 몰리되 20~55ms 늦다 — 목소리는 자음 뒤에 높이가 잡힌다. 그대로 격자에 놓으면
+    8분 노래가 16분 엇박투성이가 되므로 늦은 만큼 당긴다. 느린 노래(♩=66~95)는 칸 처음과 한가운데 두 곳에 몰린다 —
+    진짜 16분 엇박이라 8분 자리로 옮기면 노래와 어긋난다. (data 노래 20곡, sample/data21)"""
+    ph = np.array([(grid.place(n[0]) % 480) / 480 for n in notes if n[1] - n[0] >= FEEL_LEN])
+    if len(ph) < FEEL_NOTES:
+        return 0.0, 480
+    one, two = np.exp(2j * np.pi * ph).mean(), np.exp(4j * np.pi * ph).mean()
+    late = np.angle(two) / (4 * np.pi)
+    middle = (ph - late) % 1
+    fine = abs(two) > abs(one) and np.mean((middle > 0.375) & (middle < 0.625)) >= FEEL_OFF
+    if not fine and abs(one) >= 0.2:
+        late = np.angle(one) / (2 * np.pi)
+    return float(np.clip(late * grid.period / 2, *FEEL_LAG)), 240 if fine else 480
+
+
+def to_line(notes, grid, min_len: int = GRID, late: float = 0.0, snug: bool = False):
+    """Monophonic line on the grid: (tick, length, [pitch]) events, highest note wins on overlap.
+    late: 늦게 들린 초(당겨 놓는다). snug: 16분 엇자리는 8분 자리에서 또렷이 떨어진 음만."""
+    def tick(t):
+        t -= late
+        if snug:
+            x = grid.place(t)
+            near = round(x / 480) * 480
+            if abs(x - near) <= SNUG:
+                return near
+        return grid.ticks(t)
+
     cells = {}
     for start, end, pitch, amp in notes:
-        t0, t1 = grid.ticks(start), grid.ticks(end)
+        t0, t1 = tick(start), grid.ticks(end - late)
         t1 = max(t1, t0 + min_len)
         for t in range(t0, t1, GRID):
             cur = cells.get(t)

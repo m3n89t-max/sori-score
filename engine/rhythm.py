@@ -132,6 +132,8 @@ def fix_tempo(an: dict) -> float:
         an["piano_left"] = [[_snap(int(t * s)), p] for t, p in an["piano_left"]]
     if an.get("lyrics"):
         an["lyrics"] = [[int(t * s), text] for t, text in an["lyrics"]]
+    if an.get("feel"):                       # 박이 절반이 되면 8분 노래가 16분 노래가 된다 (두 배면 거꾸로)
+        an["feel"]["unit"] = 240 if an["feel"]["unit"] * s <= 240 else 480
     an["guitar"] = {lvl: ev(lst) for lvl, lst in an["guitar"].items()}
     segs = []
     for c in an["chords"]:
@@ -179,6 +181,8 @@ def fast_sections(an: dict) -> list[tuple[int, int]]:
     g = an["grid"]
     if an.get("origin") == "sheet" or g.get("compound"):
         return []
+    if sung_slow(an):                            # 노래가 박 안 네 자리에 고른 발라드: 16분이 많은 후렴도 같은 빠르기다
+        return []                                # ('사랑 참' 82 → 후렴만 164, '사랑은' 89 → 178 로 적혀 마디가 두 배로 늘었었다)
     if any((k * n) % g["num_beats"] for _, k, n in g.get("meters") or []) or g.get("barlines"):
         return []                                # 마디선이 주 박자의 배수가 아닌 곡 (barlines.py)
     bar = g["num_beats"] * TPB
@@ -316,13 +320,13 @@ def _fill_gaps(ev: list[Event], max_gap: int) -> list[Event]:
     return out
 
 
-def _quantize_onsets(ev: list[Event], level: str, fine: bool = False) -> list[Event]:
+def _quantize_onsets(ev: list[Event], level: str, fine: bool = False, offbeat: bool = False) -> list[Event]:
     """시작점을 격자에 맞춘다. 긴 음은 한 단계 굵은 격자(박 앞뒤로 흔들린 긴 음은 박에 붙인다)."""
     unit, long_len = UNIT[level], LONG[level]
     out = []
     cells = split_cells(ev) if fine else ()
     for t, length, ps in ev:
-        u = unit * 2 if length >= long_len and t // 480 not in cells else unit
+        u = unit * 2 if length >= long_len and not offbeat and t // 480 not in cells else unit
         q = t if fine and t % GRID else _snap(t, u)                         # 첫 박(틱 0) 앞의 전주는 음수 그대로: 0 으로 밀면 한 화음으로 뭉친다
         out.append((q, length - (q - t), ps))   # 시작이 뒤로 가면 그만큼 짧아지고, 앞으로 가면 길어진다
     return out
@@ -373,14 +377,16 @@ def _merge_fragments(ev: list[Event]) -> list[Event]:
     return out
 
 
-def clean_line(ev: list[Event], level: str, max_gap: int = TPB, merge: bool = True, fine: bool = False) -> list[Event]:
-    """단선율(보컬 멜로디·베이스) 박자 정리. merge=False: 이어진 같은 음을 합치지 않는다 (합주곡: 정말로 되풀이해 켜는 음)."""
+def clean_line(ev: list[Event], level: str, max_gap: int = TPB, merge: bool = True, fine: bool = False,
+               offbeat: bool = False) -> list[Event]:
+    """단선율(보컬 멜로디·베이스) 박자 정리. merge=False: 이어진 같은 음을 합치지 않는다 (합주곡: 정말로 되풀이해 켜는 음).
+    offbeat: 16분 엇박으로 부르는 노래(melody.sung_feel) — 긴 음도 들린 16분 자리에 둔다."""
     ev = sorted((int(t), int(l), list(ps)) for t, l, ps in ev if l > 0)
     ev = [(t, min(l, ev[i + 1][0] - t) if i + 1 < len(ev) else l, ps) for i, (t, l, ps) in enumerate(ev)]
     ev = [e for e in ev if e[1] > 0]
     ev = _merge_fragments(ev) if merge else ev
     ev = _fill_gaps(ev, max_gap)
-    ev = _dedupe(_quantize_onsets(ev, level, fine))
+    ev = _dedupe(_quantize_onsets(ev, level, fine, offbeat))
     ev = _fit_lengths(ev, level, max_gap, fine)
     return _merge_same(ev) if merge else ev
 
@@ -627,6 +633,27 @@ def detect_meters(act, main: int, origin: int) -> list[list[int]]:
     return sorted(out)
 
 
+def drummed_meters(meters: list, drums: list[Event]) -> list:
+    """킥이 네 박마다 그대로 되풀이되는데 3/4 로 잡힌 구간을 뺀 meters. 가짜 구간('찻잔' 4곳·'심장이 무너진다' 2곳)은 네 박 뒤
+    0.81~1.00, 세 박 뒤 0~0.11 이다. 킥이 적거나 박마다 치면 알 수 없으니 그대로 둔다."""
+    out = []
+    for b, k, n in meters:
+        span = 2 * k * n                             # 8분 칸
+        hit = np.zeros(span)
+        for t, _, ps in drums:
+            i = round((t - b * TPB) / (TPB // 2))
+            if 36 in ps and 0 <= i < span:
+                hit[i] = 1
+
+        def again(lag: int) -> float:
+            x, y = hit[:-lag], hit[lag:]
+            return float((x * y).sum() / max(1.0, min(x.sum(), y.sum())))
+        if k == 3 and span > 8 and hit.sum() >= 8 and again(8) >= 0.7 and again(6) <= 0.3:
+            continue
+        out.append([b, k, n])
+    return out
+
+
 REPEAT_SAME = 0.75     # 여섯 박 뒤에 이만큼 그대로 되풀이되고
 REPEAT_OTHER = 0.45    # 3·4·8박 뒤는 이만큼도 안 닮아야 (3박 되풀이 = 헤미올라, 4·8박 되풀이 = 보통 4/4)
 REPEAT_NOTES = 20      # 여섯 박에 음이 이만큼은 있어야
@@ -796,7 +823,8 @@ def melody_line(an: dict, level: str) -> list[Event]:
     """보컬 멜로디(정리됨). 보컬이 없으면 기타 윗성부."""
     import analysis as A
     if parts_present(an)["vocals"]:
-        return clean_line(A.events(an, "melody"), level, merge=level != "faithful" or not is_ensemble(an))
+        return clean_line(A.events(an, "melody"), level, merge=level != "faithful" or not is_ensemble(an),
+                          offbeat=level == "faithful" and (an.get("feel") or {}).get("unit") == GRID)
     if an["guitar"][level] or not an.get("piano"):
         return top_line(A.events(an, "guitar", level), level)
     return clean_line(piano_melody(A.events(an, "piano"), int(an.get("tpb", 960))), level)   # 피아노 곡: 피아노 멜로디
