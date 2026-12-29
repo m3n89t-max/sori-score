@@ -158,17 +158,37 @@ const chordAt = (d: PartsJson, tick: number): ChordTones | null => {
   return c ? chordTones(c[2]) : null;
 };
 
-export type Transform = "third_up" | "third_down" | "octave" | "chord" | "quantize" | "legato" | "short" | "top";
+export type Transform = "third_up" | "third_down" | "octave" | "chord" | "quantize" | "legato" | "short" | "top" | "low" | "straight";
 export const TRANSFORMS: { value: Transform; label: string; hint: string; chords?: boolean; group: "harmony" | "rhythm" }[] = [
   { value: "third_up", label: "3도 위", hint: "조에 맞는 3도 위 음을 겹칩니다", chords: true, group: "harmony" },
   { value: "third_down", label: "3도 아래", hint: "조에 맞는 3도 아래 음을 겹칩니다", chords: true, group: "harmony" },
   { value: "octave", label: "옥타브 겹치기", hint: "맨 윗음의 한 옥타브 아래를 겹칩니다", chords: true, group: "harmony" },
   { value: "chord", label: "코드로 채우기", hint: "박에 떨어지는 음 아래에 그 자리 코드의 음을 채웁니다", chords: true, group: "harmony" },
   { value: "top", label: "한 줄로", hint: "화음의 맨 윗음만 남깁니다", group: "harmony" },
+  { value: "low", label: "겹음을 한 음으로", hint: "겹친 음마다 코드에 맞는 가장 낮은 음 하나만 남깁니다 (리듬은 그대로)", group: "harmony" },
+  { value: "straight", label: "셋잇단 없애기", hint: "셋잇단음표만 16분 자리로 옮깁니다 (다른 음은 그대로)", group: "rhythm" },
   { value: "quantize", label: "박자 맞추기", hint: "고른 격자(4분·8분·16분)에 음의 시작과 길이를 맞춥니다", group: "rhythm" },
   { value: "legato", label: "이어서", hint: "음마다 다음 음까지 길게 잇습니다", group: "rhythm" },
   { value: "short", label: "짧게 끊기", hint: "음마다 길이를 절반으로 줄입니다", group: "rhythm" },
 ];
+
+/**
+ * 음을 새 자리로 옮긴다. 차례로 치던 음들이 한 자리로 모이면 겹음으로 포개지 않고 그 자리에 가장 가까운 음만 남긴다
+ * (전에는 포개서, 16분 줄을 8분에 맞추면 없던 겹음이 생겼다 — 2026-12-29). 처음부터 함께 친 음은 그대로 함께.
+ */
+function place(ev: NoteEvent[], to: (e: NoteEvent) => [number, number]): NoteEvent[] {
+  const by = new Map<number, { from: number; e: NoteEvent }>();
+  for (const e of ev) {
+    const [at, len] = to(e);
+    const cur = by.get(at);
+    if (cur && cur.from === e[0]) cur.e = [at, Math.max(cur.e[1], len), uniq([...cur.e[2], ...e[2]])];
+    else if (!cur || Math.abs(e[0] - at) < Math.abs(cur.from - at)) by.set(at, { from: e[0], e: [at, len, e[2]] });
+  }
+  return [...by.values()].map((x) => x.e).sort((a, b) => a[0] - b[0]);
+}
+
+/** 셋잇단 자리인가: 16분·32분 격자에 없는 시작 */
+export const offGrid = (d: PartsJson, starts: number[], t: number) => (t - starts[barAt(starts, t) - 1]) % (d.tpb / 8) !== 0;
 
 export function transform(d: PartsJson, starts: number[], role: string, s: Selection, kind: Transform, grid: number): ScoreEdit {
   const { lo, hi } = spanOf(starts, s);
@@ -176,14 +196,22 @@ export function transform(d: PartsJson, starts: number[], role: string, s: Selec
   const ev = inside(d, role, lo, hi);
   let out: NoteEvent[];
   if (kind === "quantize") {
-    const by = new Map<number, NoteEvent>();
-    for (const [t, l, ps] of ev) {
-      const at = Math.min(hi - grid, snap(starts, t, grid));
-      const len = Math.max(grid, Math.round(l / grid) * grid);
-      const cur = by.get(at);
-      by.set(at, cur ? [at, Math.max(cur[1], len), uniq([...cur[2], ...ps])] : [at, len, ps]);
-    }
-    out = [...by.values()];
+    out = place(ev, ([t, l]) => [Math.min(hi - grid, snap(starts, t, grid)), Math.max(grid, Math.round(l / grid) * grid)]);
+  } else if (kind === "straight") {
+    const g = d.tpb / 4;
+    const odd = (t: number) => offGrid(d, starts, t);
+    // 셋잇단 묶음의 첫 음은 자리는 맞아도 길이가 어긋난다 → 끝도 16분 자리로
+    out = place(ev, ([t, l]) => {
+      const at = odd(t) ? Math.min(hi - g, snap(starts, t, g)) : t;
+      const end = odd(t) || l % (d.tpb / 8) !== 0 ? Math.max(at + g, lo + Math.round((t + l - lo) / g) * g) : t + l;
+      return [at, end - at];
+    }).map(([t, l, ps], i, all) => [t, all[i + 1] ? Math.min(l, Math.max(d.tpb / 8, all[i + 1][0] - t)) : l, ps]);
+  } else if (kind === "low") {
+    out = ev.map(([t, l, ps]) => {
+      const c = chordAt(d, t);
+      const pcs = new Set(c?.tones.map((x) => (x + c.root) % 12));
+      return [t, l, [Math.min(...(ps.some((p) => pcs.has(p % 12)) ? ps.filter((p) => pcs.has(p % 12)) : ps))]];
+    });
   } else if (kind === "legato") out = ev.map(([t, , ps], i) => [t, (ev.find(([u], k) => k > i && u > t)?.[0] ?? hi) - t, ps]);
   else if (kind === "short") out = ev.map(([t, l, ps]) => [t, Math.max(d.tpb / 4, Math.round(l / 2 / (d.tpb / 4)) * (d.tpb / 4)), ps]);
   else

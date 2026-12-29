@@ -5,7 +5,7 @@
  */
 import type { ScoreEdit } from "./api";
 import type { ArrangeStep } from "./chat";
-import { chordTones, copyBars, harmonize, HARMONIES, pasteBars, pattern, patternsFor, transform, TRANSFORMS, writeNotes } from "./edit-tools";
+import { chordTones, copyBars, harmonize, HARMONIES, pasteBars, pattern, offGrid, patternsFor, transform, TRANSFORMS, writeNotes } from "./edit-tools";
 import { GROOVES, groove, groovesFor } from "./grooves";
 import { noteName, ROLE_KO, type PartsJson } from "./score-text";
 import { applyEdits, barStarts, isDrums, parsePitch, type NoteEvent, type PartInfo, type Selection } from "./studio";
@@ -13,9 +13,9 @@ import { applyEdits, barStarts, isDrums, parsePitch, type NoteEvent, type PartIn
 const DRUM_KEYS: Record<string, number> = { kick: 36, snare: 38, rim: 37, hat: 42, open: 46, crash: 49, ride: 51, tom: 47, floor: 43 };
 export const MAX_STEPS = 40;
 
-/** 악기 음역 (실음 MIDI, engine/orchestrate.py 와 같게). 이름은 파트 표시 "베이스 · 콘트라베이스" 의 뒤쪽 */
+/** 악기 음역 (실음 MIDI, engine/orchestrate.py 와 같게). 이름은 PartInfo.instrument */
 const RANGE: Record<string, [number, number]> = { 피아노: [28, 96], 기타: [40, 83], 클래식기타: [40, 83], 우쿨렐레: [60, 81], 가야금: [40, 80], 바이올린: [55, 93], 비올라: [48, 81], 첼로: [36, 72], 콘트라베이스: [28, 55], 베이스기타: [28, 60], 플루트: [60, 93], 오보에: [58, 88], 클라리넷: [50, 86], 알토색소폰: [49, 80], 테너색소폰: [44, 75], 트럼펫: [54, 82], 호른: [41, 77], 트롬본: [40, 72], 바순: [34, 72] };
-const rangeOf = (i: PartInfo): [number, number] | undefined => RANGE[i.label.split("·")[1]?.trim() ?? ""];
+const rangeOf = (i: PartInfo): [number, number] | undefined => RANGE[i.instrument ?? ""];
 
 /** 악기가 낼 수 있는 높이로: 구간 전체를 옥타브로 옮기고, 그래도 남는 음은 그 음만 옥타브로 */
 function fitRange(e: ScoreEdit, info: PartInfo): ScoreEdit {
@@ -29,6 +29,66 @@ function fitRange(e: ScoreEdit, info: PartInfo): ScoreEdit {
     return p;
   };
   return { ...e, notes: e.notes.map(([t, l, ps]): NoteEvent => [t, l, [...new Set(ps.map((p) => fold(p + k)))].sort((a, b) => a - b)]) };
+}
+
+/** 줄 악기에서 편히 잡는 가장 높은 음 (기타 1번 줄 12프렛 E5, 우쿨렐레 12프렛 A5) */
+const COMFORT: Record<string, number> = { 기타: 76, 클래식기타: 76, 우쿨렐레: 81 };
+
+/** 너무 높은 가락을 구절째 한 옥타브 내린다: 쉬거나 크게 뛰는 자리에서 구절을 나눠, 편한 높이를 넘는 구절만 */
+function easyReach(d: PartsJson, starts: number[], info: PartInfo, s: Selection): ScoreEdit {
+  const top = COMFORT[info.instrument ?? ""] ?? rangeOf(info)?.[1];
+  if (!top) throw new StepError(`${info.label} 의 편한 음역을 모릅니다`);
+  const low = rangeOf(info)?.[0] ?? 40;
+  const lo = starts[s.bar - 1];
+  const ev = (d.parts[info.role] ?? []).filter(([t]) => t >= lo && t < starts[s.barEnd]);
+  const groups: NoteEvent[][] = [];
+  ev.forEach((e, i) => {
+    const p = ev[i - 1];
+    if (!p || e[0] - p[0] - p[1] >= d.tpb / 2 || Math.abs(Math.max(...e[2]) - Math.max(...p[2])) >= 8) groups.push([]);
+    groups[groups.length - 1].push(e);
+  });
+  const fold = (p: number) => {
+    while (p > top && p - 12 >= low) p -= 12;
+    return p;
+  };
+  const notes = groups.flatMap((g) => {
+    const ps = g.flatMap((e) => e[2]);
+    const k = Math.max(...ps) > top && Math.min(...ps) - 12 >= low ? -12 : 0;
+    return g.map(([t, l, q]): NoteEvent => [t, l, q.map((p) => fold(p + k))]);
+  });
+  return writeNotes(d, starts, info.role, s, notes);
+}
+
+/**
+ * 고친 뒤의 악보를 세어 AI 에게 알린다: 부탁한 것(겹음·셋잇단 없애기 등)이 정말 됐는지, 고치지 않은 마디에 남았는지.
+ * 전에는 "적용했습니다"만 알려 AI 가 겹음이 298곳 남은 악보를 다 됐다고 답했다 (2026-12-29).
+ */
+export function checkup(d: PartsJson, infos: PartInfo[], edits: ScoreEdit[], old?: PartsJson | null): string {
+  const starts = barStarts(d);
+  const last = starts.length - 1;
+  const lines = infos.filter((i) => !isDrums(i.role)).flatMap((i) => {
+    const mine = edits.filter((e) => e.op === "write_bars" && e.part && (e.part === i.role || `${e.part} 1` === i.role));
+    if (!mine.length) return [];
+    const ev = d.parts[i.role] ?? [];
+    if (!ev.length) return [`${i.role}(${i.label}): 음이 없음`];
+    const barOf = (t: number) => starts.findIndex((x, k) => t >= x && (k === last || t < starts[k + 1])) + 1;
+    const where = (hit: NoteEvent[]) => {
+      const bars = [...new Set(hit.map((e) => barOf(e[0])))];
+      return hit.length ? `${hit.length}곳(${bars.slice(0, 6).join("·")}${bars.length > 6 ? ` 등 ${bars.length}마디, 마지막 ${bars[bars.length - 1]}마디` : "마디"})` : "0곳";
+    };
+    const ps = ev.flatMap((e) => e[2]);
+    const from = Math.min(...mine.map((e) => e.bar ?? 1));
+    const to = Math.max(...mine.map((e) => e.bar_end ?? e.bar ?? 1));
+    const high = COMFORT[i.instrument ?? ""];
+    // 음이 사라졌는지: 치는 자리 수와 16분·32분 수를 고치기 전과 견준다
+    const count = (es: NoteEvent[]) => `치는 자리 ${es.length}곳, 32분 이하 ${es.filter((e) => e[1] <= d.tpb / 8).length}개, 16분 ${es.filter((e) => e[1] > d.tpb / 8 && e[1] <= d.tpb / 4).length}개`;
+    const was = old?.parts[i.role];
+    return [
+      `${i.role}(${i.label}) 고친 마디 ${from}~${to} / 전체 1~${last}. 지금 곡 전체에: 겹음 ${where(ev.filter((e) => e[2].length > 1))}, 셋잇단 ${where(ev.filter((e) => offGrid(d, starts, e[0])))}, `
+      + `${was ? `고치기 전 ${count(was)} → 지금 ` : ""}${count(ev)}, 음역 ${noteName(Math.min(...ps))}~${noteName(Math.max(...ps))}${high ? `, 12프렛보다 높은 음 ${where(ev.filter((e) => Math.max(...e[2]) > high))}` : ""}`,
+    ];
+  });
+  return lines.length ? `고친 뒤 센 것:\n${lines.join("\n")}\n사용자가 부탁한 것이 이 숫자에서 아직 남아 있으면 끝났다고 말하지 말고 남은 마디를 바로 이어서 고치세요. 음을 줄여 달라고 하지 않았는데 치는 자리나 16분·32분이 크게 줄었으면 undo 로 되돌리고 다른 방법으로 고치세요.` : "";
 }
 
 /** 단계 하나가 잘못됐을 때: AI 가 고쳐 다시 부를 수 있게 까닭을 말한다 */
@@ -192,8 +252,12 @@ function runStep(d: PartsJson, starts: number[], infos: PartInfo[], st: ArrangeS
   }
   if (st.action === "transform") {
     if (isDrums(info.role)) throw new StepError("드럼에는 쓸 수 없습니다");
+    if (st.kind === "easy_reach") {
+      const e = easyReach(d, starts, info, s);
+      return { list: [e], say: `${span(s)} ${name} 치기 편한 높이로` };
+    }
     const t = TRANSFORMS.find((x) => x.value === st.kind);
-    if (!t) throw new StepError(`transform 의 kind: ${TRANSFORMS.map((x) => x.value).join(", ")}`);
+    if (!t) throw new StepError(`transform 의 kind: ${TRANSFORMS.map((x) => x.value).join(", ")}, easy_reach`);
     if (t.chords && info.single) throw new StepError(`${info.label} 은(는) 한 번에 한 음만 냅니다. 다른 파트에 harmony 로 붙이세요`);
     const e = transform(d, starts, info.role, s, t.value, Math.round((st.grid || 0.5) * d.tpb));
     return { list: [e], say: `${span(s)} ${name} ${t.label}` };

@@ -268,7 +268,7 @@ const GM: Record<string, number> = {
 /** 줄을 손가락으로 짚는 악기(기타·우쿨렐레·베이스기타, GM 24~39)인지 — 해머링·벤딩 같은 주법 버튼을 보일 때 */
 export const isPlucked = (i?: { program: number } | null) => !!i && i.program >= 24 && i.program < 40;
 
-export type PartInfo = { role: string; label: string; program: number; color: string; single: boolean }; // single = 한 번에 한 음 (노래·관악기)
+export type PartInfo = { role: string; label: string; program: number; color: string; single: boolean; instrument?: string }; // single = 한 번에 한 음 (노래·관악기), instrument = 악기 이름 (총보면 없음)
 /** 역할별 색: 멜로디만 포인트 색, 나머지는 서로 구분되는 차분한 색 */
 const COLORS: Record<string, string> = { melody: "#b8632b", harmony: "#7a4fa3", accomp: "#2f6f9f", piano: "#2f6f9f", bass: "#2e7d5b", drums: "#8a8a8a" };
 
@@ -284,9 +284,10 @@ export function partInfos(d: PartsJson, arrangement: string, instrument: string,
     const num = role.includes(" ") ? ` ${role.split(" ")[1]}` : "";
     const spec = byKey.get(role);
     const inst = arrangement === "custom" ? spec?.instrument : undefined;
+    const group = ["duet", "trio", "quartet"].includes(arrangement);
     const program = inst
       ? GM[inst]
-      : ["duet", "trio", "quartet"].includes(arrangement)
+      : group
         ? GM[instrument] ?? 25
         : { melody: 0, accomp: 25, piano: 0, bass: 33, harmony: 0, drums: 0 }[base] ?? 0;
     return {
@@ -294,6 +295,7 @@ export function partInfos(d: PartsJson, arrangement: string, instrument: string,
       label: `${ROLE_KO[base] ?? base}${num}${inst ? ` · ${ORCH_INSTRUMENTS[inst]}` : ""}`,
       program,
       color: COLORS[base] ?? COLORS.accomp,
+      instrument: inst ? ORCH_INSTRUMENTS[inst] : group ? (instrument === "classical" ? "클래식기타" : "기타") : undefined,
       single: (program >= 56 && program <= 79) || (arrangement === "score" && base === "melody"),
     };
   });

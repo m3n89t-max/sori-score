@@ -6,7 +6,7 @@ import StartWizard, { type WizardStart } from "./StartWizard";
 import { MAX_RELISTEN_BARS, arrangeJob, attachJob, createTicket, editJob, fetchParts, getJob, logArrangement, readMediaDuration, refundTicket, relistenJob, songEdits, uploadJob, uploadJobFromLink, waitReady, whenReady, type ScoreEdit } from "@/lib/api";
 import { currentProfile, providersLabel, refreshProfile } from "@/lib/auth";
 import type { ApiBlock, ApiMessage, ArrangeInput, AssistantBlock, ChatResponse, ChoicesInput, EditInput, ReadInput, RearrangeInput, RelistenInput, StartInput, Viewing } from "@/lib/chat";
-import { planSteps } from "@/lib/arrange-tools";
+import { checkup, planSteps } from "@/lib/arrange-tools";
 import { describeGrooves } from "@/lib/grooves";
 import { describeBars, describeOutline, type PartsJson } from "@/lib/score-text";
 import { barStarts, partInfos } from "@/lib/studio";
@@ -463,6 +463,8 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
       let marks = readMarks(jobId);
       let summary: string[];
       let sent: ScoreEdit[] = [];
+      let counted = "";
+      let old: PartsJson | null = null; // 고치기 전 악보
       if (input.undo) {
         if (!had.length) throw new Error("되돌릴 수정이 없습니다");
         // 그 사이 작업실에서 고친 것이 있으면 묶음의 끝이 맞지 않는다 → 마지막 수정 하나만
@@ -475,6 +477,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
         if (before.summary?.written) throw new Error("올린 악보를 그대로 옮긴 곡이라 새로 쓸 수 없습니다. 먼저 다른 편성으로 편곡하면 됩니다");
         const data = await fetchParts<PartsJson>(apiUrl, jobId, accessKey, Date.now());
         const plan = planSteps(data, partInfos(data, before.arrangement, before.instrument, before.parts), input.steps ?? []);
+        old = data;
         if ("error" in plan) {
           forAi = true;
           throw new Error(plan.error);
@@ -490,12 +493,17 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
       const after = await getJob(apiUrl, jobId, accessKey);
       if (after.edit_error) throw new Error(after.edit_error);
       saveMarks(jobId, marks);
+      if (sent.length) {
+        // 부탁한 것이 정말 됐는지 AI 가 숫자로 확인하게 (못 읽어도 수정은 된 것)
+        const now = await fetchParts<PartsJson>(apiUrl, jobId, accessKey, Date.now()).catch(() => null);
+        if (now) counted = checkup(now, partInfos(now, after.arrangement, after.instrument, after.parts), sent, old);
+      }
       logArrangement({
         kind: "edit", job: jobId, request: recentUserWords(current), arrangement: job.arrangement, level: job.level,
         edits: sent.map(({ notes, ...e }) => (notes ? { ...e, index: notes.length } : e)), detail: input.undo ? "undo" : "arrange",
       });
       setRuns((r) => ({ ...r, [tool.id]: { state: "edited", summary } }));
-      result = { content: `악보에 적용했습니다: ${summary.join("; ")}. 악보가 새로 그려졌습니다.` };
+      result = { content: `악보에 적용했습니다: ${summary.join("; ")}. 악보가 새로 그려졌습니다.${counted ? `\n${counted}` : ""}` };
     } catch (e) {
       const msg = e instanceof Error ? e.message : "편곡하지 못했습니다";
       setRuns((r) => (forAi ? Object.fromEntries(Object.entries(r).filter(([id]) => id !== tool.id)) : { ...r, [tool.id]: { state: "failed", error: msg } }));
