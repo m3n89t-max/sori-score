@@ -703,12 +703,14 @@ def run_sheet(src: str | Path, workdir: str | Path, arrangement: str, instrument
 def rearrange(analysis_json: str | Path, workdir: str | Path, arrangement: str = "custom", instrument: str = "guitar",
               level: str = "easy", title: str = "소리악보", progress: Progress = _noop,
               parts: list[dict] | None = None, chord_sheet: list[str] | None = None,
-              edits: list[dict] | None = None, lyrics_sheet: str | None = None) -> dict:
+              edits: list[dict] | None = None, lyrics_sheet: str | None = None, sung: bool = False) -> dict:
     """Another arrangement of an already transcribed song (seconds, no GPU): analysis.json -> score + PDF.
     edits: 3-3 partial edits ("bar 12 melody 2nd note -> A"), applied after rhythm cleanup, before notation."""
     _check(arrangement, level, parts)
     import analysis as A
     an = A.load(analysis_json)
+    if sung and an.get("origin") != "sheet":       # 예전 채보라도 새로 편곡하는 악보는 새 방식으로 (가사·노래 높이, lyrics.sing)
+        an["sung"] = 1
     if chord_sheet:
         A.apply_sheet(an, chord_sheet)
     if lyrics_sheet:

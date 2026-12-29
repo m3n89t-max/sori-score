@@ -232,6 +232,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         **({"rolled": sorted({grid.ticks(s) for s in rolls})} if rolls and (alone or piano_notes and "piano" in want) else {}),
         **({"tuning": tuned} if tuned and tuned != "standard" else {}),   # 물결표
         "lyrics": lyr,
+        "sung": 1,                    # 노래를 들린 높이로 적고 들린 가사를 싣는 새 방식 (예전 채보는 예전 방식 그대로)
         "chords": [[s.tick, s.length, s.root, s.quality] + ([s.name] if s.name else []) for s in segs],
         "key": [key.tonic, key.mode],
         "chord_alts": [getattr(s, "alts", []) for s in segs],   # 코드마다 후보 3개 [근음, 장·단, 점수] (review.py)

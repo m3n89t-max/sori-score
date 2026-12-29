@@ -143,6 +143,16 @@ def melody_shift(melody, accomp, top_limit: int, target: int = 72) -> int:
     return best
 
 
+VOICE_LOW = 62         # 노래의 가운데 높이가 이보다 낮으면 높은음자리표에 덧줄이 많다 → 한 옥타브 올려 적는다 (아래 8)
+
+
+def voice_shift(melody) -> int:
+    """총보의 노래 보표: 들린 높이 그대로, 낮은 노래만 한 옥타브 위로 적는다. 반주와 겹치는지는 보지 않는다(보표가 따로다).
+    전에는 melody_shift 로 올린 뒤 C6 을 넘는 음만 하나씩 내려, 후렴의 가장 높은 음들이 갑자기 한 옥타브 아래로 떨어졌다
+    ('거짓뿐인 진실' 366음 중 24음, 보컬 높이와 맞는 정도 89→83%)."""
+    return 12 if melody and np.median([e[2][0] for e in melody]) < VOICE_LOW else 0
+
+
 def apply_shift(melody, k: int, top_limit: int, low_limit: int):
     out = []
     for t, length, ps in melody:

@@ -845,6 +845,9 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     if voc:
         if an.get("lead") or (an.get("sheet") or {}).get("video"):   # 영상 악보(3-9)는 적힌 높이 그대로, 악기 선율은 들린 높이 그대로 (남자 노래처럼 올리지 않음)
             k = 0
+        elif an.get("sung"):         # 노래: 들린 높이 그대로 (낮은 노래만 한 옥타브 위 + 아래 8), 음역 때문에 접는 음 없이
+            k = mel.voice_shift(voc)
+            voc = mel.apply_shift(voc, k, 96, 43)
         else:
             k = mel.melody_shift(voc, gtr or pno, 84)
             voc = mel.apply_shift(voc, k, 84, 55)
@@ -863,12 +866,17 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         gtr = balance.keep_under(gtr, voc)
 
     gtr, voc, bas, drm, pno = ([(t + off, l, p) for t, l, p in ev if t + off >= 0] for ev in (gtr, voc, bas, drm, pno))
+    words: dict[int, str] = {}
+    if an.get("sung") and present["vocals"] and an.get("lyrics") and (an.get("lyrics_sheet") or not an.get("lead")):   # 들린 가사(또는 가사 악보)를 음표에 짝짓는다
+        import lyrics as L
+        heard = an["lyrics"] if an.get("lyrics_sheet") else L.fix_repeats(an["lyrics"])
+        voc, words = L.sing(voc, heard, an["melody"], off, grid.tempo, GRID if level == "faithful" else 2 * GRID, bool(an.get("lyrics_sheet")))
     roles = E.apply_parts({"melody": voc, "accomp": gtr, "piano": pno, "bass": bas, "drums": drm}, edits, measure)   # 3-3
     voc, gtr, pno, bas, drm = roles["melody"], roles["accomp"], roles["piano"], roles["bass"], roles["drums"]
     import lyrics as L
-    # 가사는 가사 악보(사진·PDF)를 받았을 때만 싣는다. 음원에서 받아 적은 글자는 틀린 게 많아(흘려 부름) 싣지 않고,
-    # 부른 위치(시각)만 가사 악보를 맞추는 데 쓴다 (lyrics.apply_sheet).
-    lyr = L.attach(voc, an.get("lyrics") or [], off, keep_all=True) if present["vocals"] and an.get("lyrics_sheet") else {}
+    # 가사: 가사 악보(사진·PDF)가 있으면 그 글자, 없으면 들리는 대로 (2026-12-29 사용자 "일단 최대한 가사가 들리는 대로 넣어줘").
+    # sung 표시가 없는 예전 채보는 예전처럼 가사 악보가 있을 때만 (고친 음의 자리가 흔들리지 않게).
+    lyr = L.rehome(words, voc) if an.get("sung") else L.attach(voc, an.get("lyrics") or [], off, keep_all=True) if present["vocals"] and an.get("lyrics_sheet") else {}
     allev = gtr + voc + bas + drm + pno
     if not allev:
         raise ValueError("만들 음표가 없습니다")
@@ -998,7 +1006,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     E.write_parts(parts_path, roles, segs, ckey, measure, bpm, {"melody": -12} if k == 12 and voc else None)
     return {"key": str(ckey), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
             "parts": [p for p, ev in (("vocals", voc), ("piano", pno), ("guitar", gtr), ("bass", bas), ("drums", drm)) if ev],
-            "lyrics": len(lyr), "taps": len(xs),
+            "lyrics": len(lyr), "lyrics_heard": bool(lyr) and not an.get("lyrics_sheet"), "taps": len(xs),
             "tab_gp5": str(tab_path) if tab_path else None, "parts_json": str(parts_path),
             "edits": E.describe(edits),
             "tempo_fix": an.get("tempo_fix", 1.0),

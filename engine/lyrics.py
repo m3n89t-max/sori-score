@@ -1,6 +1,6 @@
-"""가사: 가사 악보(사진·PDF 에서 읽은 글)를 보컬 음표에 싣는다. 음원에서 받아 적은 글자는 악보에 싣지 않고
-(흘려 부른 가사는 사람도 못 알아듣는다 — 사용자 판단, 2026-12-15), 부른 위치를 맞추는 데만 쓴다.
-보컬 소리 → Whisper(OpenAI, MIT) 단어 시각 → 음절 → apply_sheet 로 악보 글자를 그 시각에 → 멜로디 음표에 한 음절씩.
+"""가사를 보컬 음표에 싣는다: 가사 악보(사진·PDF·붙여 넣은 글)가 있으면 그 글자(apply_sheet), 없으면 음원에서 들리는 대로
+(사용자 결정 2026-12-29 "일단 최대한 가사가 들리는 대로"; 그 전에는 틀린 글자 때문에 싣지 않았다). sing 이 음표와 순서대로 짝짓는다.
+보컬 소리 → Whisper(OpenAI, MIT) 단어 시각 → 음절 → 멜로디 음표에 한 음절씩.
 
     transcribe(vocals.wav, device)  -> [(start, end, "단어"), ...]       (초)
     syllables(words)                -> [(time, "음"), ...]              한글·한자·가나는 글자마다, 영어는 단어마다
@@ -106,6 +106,164 @@ def attach(melody: list, lyrics: list, off: int = 0, keep_all: bool = False) -> 
             out[last] = _join(out[last], text)
         elif keep_all:
             waiting.append(text)
+    return out
+
+
+def _initial(s: str) -> int:
+    return (ord(s) - 0xAC00) // 588 if len(s) == 1 and "가" <= s <= "힣" else -1
+
+
+def fix_repeats(syls: list) -> list:
+    """되풀이되는 노랫말에서 한 번만 다르게 들은 글자를 여러 번 들은 쪽으로 ("거짓뿐인 너의" 다섯 번 속 "과직뿐인 너의").
+    앞뒤 글자가 같은 자리가 세 번 넘게 같은 글자이고, 이 자리의 글자가 한 번뿐이며, 첫소리(초성)가 같을 때만 —
+    일부러 바꿔 부른 절(가사가 정말 다른 곳)은 첫소리가 다르다."""
+    from collections import Counter
+    out = [[int(t), s] for t, s in syls]
+    text = [s for _, s in out]
+    n = len(text)
+    for size in (1, 2):
+        for left, right in ((3, 3), (0, 5), (5, 0)):
+            seen: dict[tuple, list[int]] = {}
+            for i in range(left, n - size - right + 1):
+                seen.setdefault((tuple(text[i - left:i]), tuple(text[i + size:i + size + right])), []).append(i)
+            for at in seen.values():
+                if len(at) < 4:
+                    continue
+                kinds = Counter(tuple(text[i:i + size]) for i in at)
+                best, times = kinds.most_common(1)[0]
+                for i in at:
+                    mine = tuple(text[i:i + size])
+                    if times >= 3 and mine != best and kinds[mine] == 1 \
+                            and all(_initial(a) == _initial(b) >= 0 for a, b in zip(mine, best)):
+                        for j, s in enumerate(best):
+                            out[i + j][1] = s
+            text = [s for _, s in out]
+    return out
+
+
+SKIP_NOTE = 0.45       # 음절 없이 지나가는 음(앞 음절을 끌며 부른 음) 하나의 값. 단위는 0.44초(♩=137 의 한 박)
+SHARE_NOTE = 0.7       # 한 음에 음절이 둘 (그 음을 나눈다)
+FAR_SYLLABLE = 3.0     # 이보다 멀면 음표 없는 자리에서 들은 글자
+
+
+def sing(melody: list, lyrics: list, raw: list, off: int, bpm: float, cell: int = GRID, keep_all: bool = False) -> tuple[list, dict[int, str]]:
+    """노랫말을 멜로디 음표에 순서대로 짝짓는다 → (음절에 맞게 나눈 멜로디, {음표 시작 틱: 음절}).
+
+    받아 적은 낱말 시각은 음절마다 정확하지 않아(낱말을 고르게 나눈 값) 가까운 음표에 하나씩 붙이면 줄줄이 밀린다.
+    그래서 구절 전체의 순서를 지키며 시각 차이가 가장 작은 짝을 찾는다(동적 계획법). 음 높이·박자는 바꾸지 않는다:
+    같은 높이로 이어 불러 한 음으로 합쳐진 음만, 채보가 새 시작을 들은 자리(raw)나 음절 자리에서 다시 나눈다.
+    raw: 합치기 전 멜로디 [틱, 길이, [음]] (off 를 더하기 전). keep_all: 가사 악보의 글자는 하나도 버리지 않는다."""
+    syl = sorted(([int(t) + off, s] for t, s in lyrics), key=lambda x: x[0])
+    notes = sorted((int(t), int(l), list(p)) for t, l, p in melody)
+    if not syl or not notes:
+        return melody, {}
+    starts = sorted({round((int(t) + off) / cell) * cell for t, _, _ in raw})
+    pieces: list[tuple[int, int, int]] = []             # (시작, 길이, 몇 번째 음)
+    for i, (t, l, _) in enumerate(notes):
+        cuts = [t]
+        for x in starts:
+            if x - cuts[-1] >= cell and t + l - x >= cell and x > t:
+                cuts.append(x)
+        pieces += [(a, b - a, i) for a, b in zip(cuts, cuts[1:] + [t + l])]
+    unit = TPB * bpm / 60 * 0.44                         # 0.44초의 틱
+    far = FAR_SYLLABLE if not keep_all else 1e6
+
+    def match(shift: float) -> list[int]:
+        """음절마다 조각 번호 (없으면 -1)"""
+        n, m, big = len(pieces), len(syl), 1e15
+        first = {i: k for k, (_, _, i) in reversed(list(enumerate(pieces)))}
+        soft = [first[i] != k for k, (_, _, i) in enumerate(pieces)]
+        skip = [0.0 if s else SKIP_NOTE for s in soft]   # 나눌 수 있을 뿐인 자리는 비워도 값이 없다
+        # best[k] = 지금까지의 음절을 조각 0..k 에 넣고 마지막 음절이 조각 k 에 있는 값, idle = 마지막 짝이 k 이하
+        prev = [big] * (n + 1)                           # prev[k+1]: 마지막으로 쓴 조각이 k (0 = 아직 없음)
+        prev[0] = 0.0
+        cum = [0.0]
+        for s in skip:
+            cum.append(cum[-1] + s)
+        back: list[list[tuple[int, int]]] = []
+        for j in range(m):
+            t = syl[j][0] + shift
+            cur, frm = [big] * (n + 1), [(0, -1)] * (n + 1)
+            low, arg = big, 0                            # min(prev[a] - cum[a]) for a <= k
+            for k in range(n):
+                v = prev[k] - cum[k]
+                if v < low:
+                    low, arg = v, k
+                a, l, _ = pieces[k]
+                d = abs(a - t) / unit
+                if d <= far * 1.5:
+                    c = low + cum[k] + d
+                    if c < cur[k + 1]:
+                        cur[k + 1], frm[k + 1] = c, (arg, k)
+                    gap = max(0.0, a - t, t - (a + l)) / unit
+                    c = prev[k + 1] + SHARE_NOTE + gap    # 앞 음절과 같은 음
+                    if c < cur[k + 1]:
+                        cur[k + 1], frm[k + 1] = c, (k + 1, k)
+            for k in range(n + 1):                        # 이 음절은 악보에 없는 소리
+                c = prev[k] + far
+                if c < cur[k]:
+                    cur[k], frm[k] = c, (k, -1)
+            back.append(frm)
+            prev = cur
+        k = min(range(n + 1), key=lambda k: prev[k] + cum[n] - cum[k])
+        got = [-1] * m
+        for j in range(m - 1, -1, -1):
+            k, got[j] = back[j][k]
+        return got
+
+    got = match(0.0)
+    diffs = sorted(pieces[k][0] - syl[j][0] for j, k in enumerate(got) if k >= 0)
+    if len(diffs) >= 8 and abs(diffs[len(diffs) // 2]) > cell / 2:      # 받아 적은 시각이 통째로 조금 이르거나 늦으면 맞춘 뒤 다시
+        got = match(float(diffs[len(diffs) // 2]))
+    for j, k in enumerate(got):                           # 제 음표를 못 찾은 음절: 바로 옆 음절의 음표에 함께 ("차가운"의 "차")
+        if k < 0:
+            near = [(abs(syl[j][0] - syl[x][0]), got[x]) for x in (j - 1, j + 1) if 0 <= x < len(syl) and got[x] >= 0]
+            if near and (keep_all or min(near)[0] <= unit):
+                got[j] = min(near)[1]
+    held: dict[int, list[int]] = {}
+    for j, k in enumerate(got):
+        if k >= 0:
+            held.setdefault(k, []).append(j)
+    out, words = [], {}
+    k = 0
+    for i, (t, l, ps) in enumerate(notes):
+        mine = []
+        while k < len(pieces) and pieces[k][2] == i:
+            mine.append(k)
+            k += 1
+        cuts: list[tuple[int, str]] = []                  # 이 음 안의 새 시작과 음절
+        for x in mine:
+            js = held.get(x, [])
+            a, room = pieces[x][0], pieces[x][1]
+            fit = max(1, min(len(js), room // cell))
+            for n_, j in enumerate(js):
+                if n_ < fit:
+                    # 여러 음절: 부른 자리에 가깝게, 저마다 한 칸은 남기고
+                    want = a if n_ == 0 else max(cuts[-1][0] + cell, min(a + room - (fit - n_) * cell,
+                                                                        a + round((syl[j][0] - a) / cell) * cell))
+                    cuts.append((want, syl[j][1]))
+                else:
+                    cuts[-1] = (cuts[-1][0], _join(cuts[-1][1], syl[j][1]))
+        marks = [c for c, _ in cuts if c > t]
+        edges = [t] + marks + [t + l]
+        out += [(a, b - a, list(ps)) for a, b in zip(edges, edges[1:])]
+        words.update(cuts)
+    return out, words
+
+
+def rehome(words: dict[int, str], melody: list) -> dict[int, str]:
+    """수정(음 지우기·옮기기)이나 난이도 줄이기로 음표가 사라진 음절: 반 박 안의 빈 음표로, 없으면 앞 음표에 이어 적는다."""
+    notes = sorted(int(t) for t, l, ps in melody if ps)
+    have = set(notes)
+    out = {t: s for t, s in words.items() if t in have}
+    for t in sorted(set(words) - have):
+        near = [x for x in notes if x not in out and abs(x - t) <= TPB // 2]
+        if near:
+            out[min(near, key=lambda x: abs(x - t))] = words[t]
+            continue
+        before = [x for x in out if x < t and t - x <= 2 * TPB]
+        if before:
+            out[max(before)] = _join(out[max(before)], words[t])
     return out
 
 

@@ -697,7 +697,7 @@ def process_arrange(job_id: str) -> dict:
         res = pipeline.rearrange(src_dir / "out" / FILE_NAMES["analysis"], work, st.get("arrangement", "custom"),
                                  st.get("instrument", "guitar"), st.get("level", "easy"), st.get("title", "소리악보"),
                                  progress=progress, parts=st.get("parts"), chord_sheet=st.get("chord_sheet"),
-                                 edits=st.get("edits"), lyrics_sheet=st.get("lyrics_sheet"))
+                                 edits=st.get("edits"), lyrics_sheet=st.get("lyrics_sheet"), sung=bool(st.get("sung")))
         out = JOBS_ROOT / job_id / "out"
         out.mkdir(parents=True, exist_ok=True)
         prev_parts = None                          # 고치기 전 악보 (학습용 묶음의 "전", 3-13)
@@ -1257,7 +1257,7 @@ def api():
                     duration=st.get("duration"), title=safe_title(body.get("title") or st.get("title", "")),
                     arrangement=arrangement, instrument=instrument, level=level, parts=part_list,
                     chord_sheet=sheet, lyrics_sheet=lyr, access_key=access, source_job=job_id, eta_seconds=15,
-                    plan=st.get("plan", "full"), user=st.get("user"), edits=carried or None)
+                    plan=st.get("plan", "full"), user=st.get("user"), edits=carried or None, sung=True)
         call = process_arrange.spawn(new_id)
         _set_status(new_id, call_id=call.object_id)
         return JSONResponse({"job_id": new_id, "access_key": access}, status_code=202)

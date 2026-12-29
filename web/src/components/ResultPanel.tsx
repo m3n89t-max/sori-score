@@ -216,6 +216,11 @@ export function ResultNotes({ status }: { status: JobStatus }) {
       {videoNote && <p className="text-xs text-muted">{videoNote}</p>}
       {mergeNote && <p className="text-xs text-muted">{mergeNote}</p>}
       {meterNote && <p className="text-xs text-muted">{meterNote}</p>}
+      {s.lyrics_heard === true && (
+        <p className="text-xs text-muted">
+          가사는 노래에서 들리는 대로 받아 적어 틀린 글자가 있을 수 있습니다. 대화에 바른 가사를 붙여 넣으면 그 글자로 바꿉니다.
+        </p>
+      )}
     </div>
   );
 }
