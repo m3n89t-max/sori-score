@@ -56,7 +56,7 @@ export default function AppShell({ activeJobId, onNew, onSelect, onDeleted, wide
             <span className="mt-1 block h-0.5 w-5 bg-foreground" />
             <span className="mt-1 block h-0.5 w-5 bg-foreground" />
           </button>
-          <div className="font-bold">{site.name}</div>
+          <div className="flex items-center gap-2 font-bold"><span aria-hidden="true" className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent text-white">♫</span>{site.name}</div>
         </header>
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden">{children(() => setOpen(true))}</main>
       </div>

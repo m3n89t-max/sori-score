@@ -1,14 +1,14 @@
 @import "tailwindcss";
 
-/* 악보 사이트답게: 흰 바탕, 짙은 글자, 포인트 색 하나(기타 목재 느낌의 갈색) */
+/* 소리악보 공통 색상: 첫 화면의 잉크색과 청록색을 작업 화면까지 이어 쓴다. */
 :root {
   --background: #ffffff;
-  --foreground: #1a1a1a;
-  --muted: #6b6b6b;
-  --line: #e6e3de;
-  --paper: #faf8f4;
-  --accent: #b8632b;
-  --accent-ink: #8f4a1c;
+  --foreground: #183440;
+  --muted: #526b70;
+  --line: #d8e5e2;
+  --paper: #f1f7f5;
+  --accent: #245f68;
+  --accent-ink: #184b54;
 }
 
 @theme inline {
@@ -25,6 +25,11 @@
 html,
 body {
   height: 100%;
+}
+
+:where(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid #397b7b;
+  outline-offset: 2px;
 }
 
 /* 첫 화면: 파형과 오선의 움직임을 담은 음악 작업실 */

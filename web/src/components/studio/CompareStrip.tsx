@@ -134,10 +134,10 @@ export default function CompareStrip(p: Props) {
   useLayoutEffect(() => {
     const g = prepare(overview.current, width, OH);
     if (!g) return;
-    g.fillStyle = "#faf8f4";
+    g.fillStyle = "#f1f7f5";
     g.fillRect(0, 0, width, OH);
     if (peaks) {
-      g.fillStyle = "#b9b2a6";
+      g.fillStyle = "#9dbbb6";
       for (let i = 0; i < width; i++) {
         const m = peakIn(peaks, lo + (i / width) * total, lo + ((i + 1) / width) * total);
         const h = Math.max(1, m * (OH - 4));
@@ -168,7 +168,7 @@ export default function CompareStrip(p: Props) {
       // 건반 줄무늬와 격자
       for (let q = range.a; q <= range.b; q++) {
         if (!BLACK.has(q % 12)) continue;
-        g.fillStyle = "#f5f3ee";
+        g.fillStyle = "#eff6f4";
         g.fillRect(0, HEAD + waveH + (range.b - q) * rowPx, width, rowPx);
       }
       const step = gridTicks;
@@ -176,7 +176,7 @@ export default function CompareStrip(p: Props) {
         if (secs[b] < v.from || secs[b - 1] > v.from + v.span) continue;
         for (let t = starts[b - 1] + step, k = 1; t < starts[b] - 1; t += step, k++) {
           const onBeat = Math.abs((k * step) / data.tpb - Math.round((k * step) / data.tpb)) < 0.01;
-          g.fillStyle = onBeat ? "#e3dfd6" : "#f0ede6";
+          g.fillStyle = onBeat ? "#d8e5e2" : "#edf3f1";
           g.fillRect(Math.round(px(map.toSec(t))), HEAD + waveH, 1, rollH);
         }
       }
@@ -185,12 +185,12 @@ export default function CompareStrip(p: Props) {
     if (selection) {
       const a = px(secs[selection.bar - 1]);
       const b = px(secs[Math.min(selection.barEnd, secs.length - 1)]);
-      g.fillStyle = "rgba(184,99,43,0.12)";
+      g.fillStyle = "rgba(36,95,104,0.12)";
       g.fillRect(a, 0, b - a, H);
     }
     // 파형
     if (peaks) {
-      g.fillStyle = "#8d8578";
+      g.fillStyle = "#759691";
       for (let i = 0; i < width; i++) {
         const s = v.from + (i / width) * v.span;
         const m = peakIn(peaks, s, s + v.span / width);
@@ -205,16 +205,16 @@ export default function CompareStrip(p: Props) {
     for (let b = 0; b < secs.length; b++) {
       const at = px(secs[b]);
       if (at < -200 || at > width + 1) continue;
-      g.fillStyle = "#d9d4ca";
+      g.fillStyle = "#cbded9";
       g.fillRect(Math.round(at), 0, 1, H);
       if (b < secs.length - 1 && at - lastLabel > 26 && at > -20) {
         const on = selection && b + 1 >= selection.bar && b + 1 <= selection.barEnd;
-        g.fillStyle = on ? "#8f4a1c" : "#6b6b6b";
+        g.fillStyle = on ? "#184b54" : "#526b70";
         g.fillText(String(b + 1), Math.max(2, at + 4), HEAD / 2 + 1);
         lastLabel = at;
       }
     }
-    g.fillStyle = "#e6e3de";
+    g.fillStyle = "#d8e5e2";
     g.fillRect(0, HEAD + waveH, width, 1);
     // 채보한 음 (멜로디가 맨 위에 그려지게 뒤에서부터)
     const rh = rollH / (range.b - range.a + 1);
@@ -251,7 +251,7 @@ export default function CompareStrip(p: Props) {
       const a = px(map.toSec(ghost.tick));
       const b = px(map.toSec(ghost.tick + ghost.length));
       const top = HEAD + waveH + (range.b - ghost.pitch) * rh;
-      g.fillStyle = infos.find((i) => i.role === editRole)?.color ?? "#b8632b";
+      g.fillStyle = infos.find((i) => i.role === editRole)?.color ?? "#245f68";
       g.beginPath();
       g.roundRect(a, top, Math.max(4, b - a - 1), nh, 2);
       g.fill();

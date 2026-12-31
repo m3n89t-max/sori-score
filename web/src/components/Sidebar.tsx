@@ -51,10 +51,13 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onDeleted, onClo
 
   return (
     <aside className="flex h-full w-72 flex-col border-r border-line bg-paper">
-      <div className="flex items-center justify-between px-4 pt-4 pb-2">
-        <div>
-          <div className="text-lg font-bold tracking-tight">{site.name}</div>
-          <div className="text-xs text-muted">{site.nameEn}</div>
+      <div className="flex items-center justify-between px-4 pt-5 pb-4">
+        <div className="flex items-center gap-3">
+          <span aria-hidden="true" className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent text-xl text-white">♫</span>
+          <div>
+            <div className="text-lg font-bold tracking-tight">{site.name}</div>
+            <div className="text-xs text-muted">{site.nameEn}</div>
+          </div>
         </div>
         {onClose && (
           <button onClick={onClose} aria-label="메뉴 닫기" className="rounded p-1 text-muted hover:bg-line">
@@ -66,7 +69,7 @@ export default function Sidebar({ activeJobId, onNew, onSelect, onDeleted, onClo
       <div className="px-3 pb-2">
         <button
           onClick={onNew}
-          className="w-full rounded-lg border border-accent bg-white px-3 py-2 text-sm font-medium text-accent-ink transition hover:bg-accent hover:text-white"
+          className="w-full rounded-xl border border-accent bg-white px-3 py-2.5 text-sm font-medium text-accent-ink transition hover:bg-accent hover:text-white"
         >
           ＋ 새 변환
         </button>
