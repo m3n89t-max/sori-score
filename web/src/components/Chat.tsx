@@ -901,7 +901,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
   );
 
   return (
-    <div className={`mx-auto flex min-h-full w-full max-w-3xl flex-col ${docked ? "px-3 pt-3" : `px-4 ${empty ? "justify-center py-10" : "py-6"}`}`}>
+    <div className={`mx-auto flex min-h-full w-full flex-col ${hero && !source ? "max-w-5xl px-5 py-8 sm:px-8 lg:justify-center lg:py-12" : `max-w-3xl ${docked ? "px-3 pt-3" : `px-4 ${empty ? "justify-center py-10" : "py-6"}`}`}`}>
       {wizard && (
         <StartWizard
           file={file && !file.score ? file : null}
@@ -950,6 +950,40 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
               </button>
             ))}
           </div>
+        </section>
+      ) : empty && !source ? (
+        <section className="home-intro mb-6 break-keep" aria-label="소리악보 시작하기">
+          <div className="home-hero-grid">
+            <div className="home-hero-copy">
+              <div className="home-kicker"><span aria-hidden="true" /> 음악을 위한 작은 작업실</div>
+              <h1>좋아하는 소리,<br /><span>나만의 악보로.</span></h1>
+              <p>음원이나 영상에서 악보를 만들고,<br className="hidden sm:block" /> 원하는 악기로 편곡해 보세요.</p>
+              <div className="home-actions">
+                <button type="button" onClick={() => setWizard({ startAt: "source" })} className="home-primary">
+                  악보 만들기 <span aria-hidden="true">↗</span>
+                </button>
+                <button type="button" onClick={() => inputRef.current?.click()} className="home-secondary">
+                  <span aria-hidden="true">＋</span> 파일 바로 올리기
+                </button>
+              </div>
+              <p className="home-formats">음원 · 동영상 · 악보 사진 · PDF · MusicXML</p>
+            </div>
+            <div className="home-art" aria-hidden="true">
+              <div className="home-art-top"><span>소리에서 악보까지</span><span>♫</span></div>
+              <div className="home-wave">
+                {[12, 22, 34, 19, 44, 62, 31, 49, 72, 40, 57, 26, 65, 38, 53, 24, 42, 68, 35, 49, 22, 39, 16].map((h, i) => <i key={i} style={{ height: `${h}%` }} />)}
+              </div>
+              <div className="home-art-line"><span>들리는 순간을</span><span>연주할 수 있도록</span></div>
+              <div className="home-staff"><span>♪</span><span>♩</span><span>♫</span><span>♪</span></div>
+              <div className="home-art-bottom"><span>듣고</span><span>다듬고</span><span>연주하기</span></div>
+            </div>
+          </div>
+          <div className="home-features" aria-label="소리악보로 할 수 있는 일">
+            <div><span>01</span><p><strong>소리를 악보로</strong><small>좋아하는 곡을 올려 시작해요</small></p></div>
+            <div><span>02</span><p><strong>원하는 편성으로</strong><small>혼자서도, 함께 연주할 때도</small></p></div>
+            <div><span>03</span><p><strong>듣고 직접 다듬기</strong><small>마디를 비교하고 편집해요</small></p></div>
+          </div>
+          <div className="home-chat-label"><span>무엇을 만들고 싶으세요?</span><span>파일이나 링크를 보내거나 편하게 물어보세요</span></div>
         </section>
       ) : empty ? (
         <section className="mb-6 break-keep text-center">
