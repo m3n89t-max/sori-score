@@ -787,6 +787,32 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
       {tab === "compare" && (
         <section aria-label="원음과 채보 견주어 듣기" className="shrink-0 space-y-1.5 border-b border-line bg-white px-2 py-2 sm:px-3">
           {strip(false)}
+          {data && starts.length > 1 && (
+            <form
+              key={`${selection?.bar ?? 1}:${selection?.barEnd ?? 1}:${starts.length}`}
+              className="flex flex-wrap items-center gap-2 rounded-lg bg-paper px-2 py-1.5 text-xs"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const values = new FormData(e.currentTarget);
+                const last = starts.length - 1;
+                const first = Math.max(1, Math.min(last, Number(values.get("from")) || 1));
+                const end = Math.max(first, Math.min(last, Number(values.get("to")) || first));
+                const next = { bar: first, barEnd: end };
+                setLoop(true);
+                setSelection(next);
+                setPicked(null);
+                if (map) setCursor(map.toSec(starts[first - 1]));
+                if (active) void start({ sel: next, loop: true });
+              }}
+            >
+              <span className="font-medium">구간 연습</span>
+              <label>시작 <input name="from" type="number" min={1} max={starts.length - 1} defaultValue={selection?.bar ?? 1} className="w-14 rounded border border-line bg-white px-1 py-1" /></label>
+              <label>끝 <input name="to" type="number" min={1} max={starts.length - 1} defaultValue={selection?.barEnd ?? 1} className="w-14 rounded border border-line bg-white px-1 py-1" /></label>
+              <span className="text-muted">마디 / 전체 {starts.length - 1}마디</span>
+              <button type="submit" className="rounded border border-line bg-white px-2 py-1 hover:border-accent">구간 선택 · 반복</button>
+              {selection && <button type="button" onClick={() => select(null)} className="text-muted underline">선택 해제</button>}
+            </form>
+          )}
           {transport(["alt", "orig", "score", "both"], setCompareMode, infos, selection && (
             <span className="flex flex-wrap items-center gap-1.5">
               {canRelisten && (

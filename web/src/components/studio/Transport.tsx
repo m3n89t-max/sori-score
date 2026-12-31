@@ -9,7 +9,7 @@ const MODES: { value: CompareMode; label: string; hint: string }[] = [
   { value: "score", label: "채보", hint: "악보의 음만 (원음과 같은 빠르기로)" },
   { value: "both", label: "같이", hint: "원음과 채보를 겹쳐서" },
 ];
-const RATES = [0.5, 0.75, 1];
+const RATES = [0.5, 0.6, 0.7, 0.75, 0.8, 0.9, 1];
 
 type Props = {
   play: "idle" | "loading" | "playing";
@@ -121,7 +121,7 @@ export default function Transport(p: Props) {
         </label>
       )}
       {infos.length > 1 && (
-        <div className="flex flex-wrap gap-1" role="group" aria-label="들을 파트">
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="들을 파트">
           {infos.map((i) => {
             const on = !muted.has(i.role);
             return (
@@ -143,6 +143,20 @@ export default function Transport(p: Props) {
               </button>
             );
           })}
+          <button type="button" onClick={() => p.onMuted(new Set())} disabled={muted.size === 0} className="rounded-full border border-line px-2 py-0.5 text-xs disabled:opacity-40">
+            모두 듣기
+          </button>
+          {infos.map((i) => (
+            <button
+              key={`solo-${i.role}`}
+              type="button"
+              aria-pressed={infos.every((other) => other.role === i.role ? !muted.has(other.role) : muted.has(other.role))}
+              onClick={() => p.onMuted(new Set(infos.filter((other) => other.role !== i.role).map((other) => other.role)))}
+              className="rounded-full border border-line bg-white px-2 py-0.5 text-xs hover:bg-paper aria-pressed:border-accent aria-pressed:text-accent-ink"
+            >
+              {i.label}만
+            </button>
+          ))}
         </div>
       )}
       {p.children}
