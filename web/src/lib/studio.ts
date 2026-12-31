@@ -270,7 +270,7 @@ export const isPlucked = (i?: { program: number } | null) => !!i && i.program >=
 
 export type PartInfo = { role: string; label: string; program: number; color: string; single: boolean; instrument?: string }; // single = 한 번에 한 음 (노래·관악기), instrument = 악기 이름 (총보면 없음)
 /** 역할별 색: 멜로디만 포인트 색, 나머지는 서로 구분되는 차분한 색 */
-const COLORS: Record<string, string> = { melody: "#b8632b", harmony: "#7a4fa3", accomp: "#2f6f9f", piano: "#2f6f9f", bass: "#2e7d5b", drums: "#8a8a8a" };
+const COLORS: Record<string, string> = { melody: "#245f68", harmony: "#7a4fa3", accomp: "#2f6f9f", piano: "#2f6f9f", bass: "#2e7d5b", drums: "#8a8a8a" };
 
 export function partInfos(d: PartsJson, arrangement: string, instrument: string, specs?: PartSpec[] | null): PartInfo[] {
   const seen: Record<string, number> = {};
