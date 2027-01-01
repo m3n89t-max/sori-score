@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { getJob, retryJob, type JobStatus } from "./api";
+import { ApiError, getJob, retryJob, type JobStatus } from "./api";
 import type { HistoryItem } from "./history";
 
 const POLL_MS = 3000;
@@ -16,31 +16,66 @@ export function useJob(item: HistoryItem, apiUrl: string, opts: { paused?: boole
   const [pollKey, setPollKey] = useState(0); // 바뀌면 폴링을 다시 시작
 
   useEffect(() => {
-    if (!item.accessKey || paused) return;
-    let alive = true;
+    const accessKey = item.accessKey;
+    if (!accessKey || paused) return;
+    let finished = false;
+    let request: AbortController | null = null;
     let timer: ReturnType<typeof setTimeout>;
+    const canPoll = () => !document.hidden && navigator.onLine;
     const tick = async () => {
+      if (finished || request || !canPoll()) return;
+      clearTimeout(timer);
+      const controller = new AbortController();
+      request = controller;
+      const timeout = setTimeout(() => controller.abort(), 12_000);
+      let delay = POLL_MS;
       try {
-        const s = await getJob(apiUrl, item.jobId, item.accessKey!);
-        if (!alive) return;
+        const s = await getJob(apiUrl, item.jobId, accessKey, controller.signal);
+        if (request !== controller) return;
         setErr(null);
         setStatus(s);
+        finished = s.status === "done" || s.status === "error";
+        delay = s.status === "arranging" || s.status === "rendering" ? POLL_EDIT_MS : POLL_MS;
         onStatus?.(s);
-        if (s.status !== "done" && s.status !== "error")
-          timer = setTimeout(tick, s.status === "arranging" || s.status === "rendering" ? POLL_EDIT_MS : POLL_MS);
       } catch (e) {
-        if (!alive) return;
-        setErr(e instanceof Error ? e.message : "상태를 읽지 못했습니다");
-        timer = setTimeout(tick, POLL_MS * 3); // 네트워크 문제면 느리게 재시도
+        if (request !== controller) return;
+        setErr(e instanceof ApiError && [401, 403, 404, 410].includes(e.status)
+          ? e.message
+          : "연결이 돌아오면 채보 상태를 다시 확인합니다.");
+        delay = POLL_MS * 3;
+      } finally {
+        clearTimeout(timeout);
+        if (request === controller) {
+          request = null;
+          if (!finished && canPoll()) timer = setTimeout(tick, delay);
+        }
       }
     };
+    const pause = () => {
+      clearTimeout(timer);
+      const pending = request;
+      request = null;
+      pending?.abort();
+    };
+    const onVisibility = () => {
+      if (document.hidden) pause();
+      else void tick();
+    };
+    const refresh = () => void tick();
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", refresh);
+    window.addEventListener("offline", pause);
+    window.addEventListener("pageshow", refresh);
     void tick();
     return () => {
-      alive = false;
-      clearTimeout(timer);
+      pause();
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", refresh);
+      window.removeEventListener("offline", pause);
+      window.removeEventListener("pageshow", refresh);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.jobId, item.accessKey, paused, pollKey, item.updatedAt]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 상태 콜백 변경만으로 폴링을 재시작하지 않는다
+  }, [apiUrl, item.jobId, item.accessKey, paused, pollKey, item.updatedAt]);
 
   const retry = useCallback(async () => {
     if (!item.accessKey) return;

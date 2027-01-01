@@ -38,10 +38,11 @@ export default function Home() {
   // 새로 고침하면 대화는 사라지므로, 진행 중이던 작업이 있으면 그 패널을 연다
   useEffect(() => {
     if (chosen !== undefined) return;
-    const running = items.find((h) => h.status === "running");
+    const running = items.find((h) => h.status === "running" && h.apiUrl && h.accessKey);
+    if (!running) return; // 회원 기록이 계정에서 늦게 들어와도 진행 중인 곡을 복원한다
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 외부 저장소(localStorage) 복원
-    setChosen(running ? running.jobId : null);
-    if (running) setMobileTab("score");
+    setChosen(running.jobId);
+    setMobileTab("score");
   }, [items, chosen]);
 
   const active = chosen ? items.find((h) => h.jobId === chosen) : null;
