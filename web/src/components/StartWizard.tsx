@@ -109,8 +109,8 @@ export default function StartWizard(p: Props) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-background" role="dialog" aria-modal="true" aria-label="단계별로 악보 만들기">
-      <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col px-5 pb-6 pt-5 md:pt-10">
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-paper" role="dialog" aria-modal="true" aria-label="단계별로 악보 만들기">
+      <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col bg-white px-5 pb-6 pt-5 shadow-sm sm:px-8 md:my-8 md:min-h-[calc(100%-4rem)] md:rounded-3xl md:pt-8">
         <div className="flex items-center gap-1.5" aria-hidden>
           {steps.map((s, k) => (
             <span key={s} className={`h-1 flex-1 rounded-full ${k <= i ? "bg-accent" : "bg-line"}`} />
@@ -118,7 +118,7 @@ export default function StartWizard(p: Props) {
         </div>
         <div className="mt-3 flex items-start justify-between gap-3">
           <div>
-            <p className="text-xs text-muted">{i + 1}단계</p>
+            <p className="text-xs font-medium text-accent-ink">소리악보 · {i + 1} / {steps.length}단계</p>
             <h2 ref={headRef} tabIndex={-1} className="mt-0.5 text-2xl font-bold tracking-tight outline-none md:text-3xl">
               {STEP_TITLE[step]}
             </h2>
@@ -147,7 +147,7 @@ export default function StartWizard(p: Props) {
                   const f = e.dataTransfer.files[0];
                   if (f) p.onPickFile(f);
                 }}
-                className={`flex w-full flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-8 text-center transition hover:border-accent ${use === "file" && src ? "border-accent bg-paper" : "border-line"}`}
+                className={`flex w-full flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-8 text-center transition hover:border-accent ${use === "file" && src ? "border-accent bg-paper" : "border-line bg-paper/40"}`}
               >
                 {p.file ? (
                   <>

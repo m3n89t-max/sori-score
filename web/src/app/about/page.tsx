@@ -52,14 +52,15 @@ export default function AboutPage() {
   };
 
   return (
-    <main className="mx-auto max-w-3xl px-5 py-10 md:py-14">
-      <nav className="mb-8 text-sm text-muted">
+    <main className="mx-auto max-w-3xl px-5 py-8 md:py-14">
+      <nav className="mb-8 border-b border-line pb-5 text-sm text-muted">
         <Link href="/" className="hover:text-accent-ink">
           ← {site.name}로 돌아가기
         </Link>
       </nav>
 
-      <h1 className="text-3xl font-bold tracking-tight">{site.name}는 음원을 악보로 바꿔 주는 무료 웹사이트입니다</h1>
+      <p className="mb-3 text-xs font-medium text-accent-ink">소리악보 사용 안내</p>
+      <h1 className="break-keep text-3xl font-bold leading-snug tracking-tight">{site.name}는 음원을 악보로 바꿔 주는 웹사이트입니다</h1>
       <p className="mt-4 leading-relaxed text-muted">
         귀로 따는 채보에 쓰던 시간을 줄이고, 좋아하는 곡을 내 악기·우리 합주단 편성으로 빠르게 편곡하기 위해 만들었습니다.
         악보는 읽지만 편곡은 어려운 연주자, 교회·학교 반주자, 합주단 지도자를 위한 도구입니다.
