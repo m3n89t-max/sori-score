@@ -4,7 +4,7 @@
    원곡의 박별 음 성분(`beat_chroma`)을 analysis.json 에 남긴다.
 2) `apply` 는 소리는 울리는데(activity ≥ ACTIVE) 음표가 안 걸친 박이 2박 넘게 이어진 곳(구멍)을 찾아
    (가) 곡 안에서 같은 흐름이 되풀이되는 마디(음 성분·코드가 닮은 곳)의 그 파트를 옮겨 오고
-   (나) 그런 곳이 없으면 바로 앞(없으면 뒤) 마디의 리듬·주법을 이어 가되 지금 코드에 맞춘다(베이스·반주·드럼만).
+   (나) 그런 곳이 없으면 드럼만 주변 마디의 리듬을 이어 간다. 이전 분석의 반주·베이스 패턴 채우기는 호환용이다.
    멜로디는 지어내지 않는다 — 되풀이되는 곳에서만 가져온다.
    정말 쉬는 곳(소리가 안 울림)은 채우지 않는다. 채운 곳은 an["filled"] 에 남는다.
 activity 가 없는 예전 analysis.json 은 건드리지 않는다.
@@ -217,7 +217,7 @@ def _fill_part(an: dict, part: str, ev: list, act: np.ndarray, chroma: np.ndarra
         if best:
             how, s = "repeat", best[1]
             src = [(t - s * TPB, min(l, tick(b) - (t - s * TPB)), list(ps)) for t, l, ps in notes_in(a + s, b + s)]
-        elif part != "melody":
+        elif drums or (part != "melody" and not an.get("preserve_heard_pitches")):
             for k in [-1, -2, -3, -4, 1, 2, 3, 4][: 2 * NEAR_BARS]:
                 s = k * bar
                 if a + s < 0 or b + s > n or cov[a + s:b + s].mean() < 0.8:

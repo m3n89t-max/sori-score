@@ -823,7 +823,9 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     ts = measure.time_signatures()
     segs = E.apply_chords(segs, edits, measure, off)        # 3-3: 코드 수정은 반주를 만들기 전에
 
-    gtr = R.guitar_events(an, level, segs) if present["guitar"] else []
+    preserve_heard_pitches = level == "faithful" and bool(an.get("preserve_heard_pitches")) and an.get("origin") != "sheet"
+    has_heard_guitar = bool(A.events(an, "guitar", level)) if preserve_heard_pitches else True
+    gtr = R.guitar_events(an, level, segs) if present["guitar"] and has_heard_guitar else []
     import accomp as AC
     import balance
     rewritten = False
@@ -839,7 +841,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     as_written = level == "faithful" and bool((an.get("sheet") or {}).get("video"))   # 영상 악보 그대로(3-9): 적힌 음을 코드에 맞춰 바꾸지 않는다
     # 통째로 들은 곡(피아노 독주·합주)은 들은 음 그대로: 코드에 맞춰 옮긴 음이 거의 다 틀렸다 (합주 17곡 정밀 81→86, 88→91)
     as_heard = level == "faithful" and (R.solo_piano(an) or R.is_ensemble(an))
-    if pno and not as_written and not as_heard:
+    if pno and not as_written and not as_heard and not preserve_heard_pitches:
         pno, _ = ch.clean_chords(pno, segs, scale)
     k = 0
     if voc:
@@ -855,10 +857,11 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     # 2-2: chord progression first, then snap stray notes to it
     moved_v = moved_b = dropped_g = 0
     if not as_written:
-        if not as_heard:
-            voc, moved_v = ch.snap_line(voc, segs, scale, max_len=2 * GRID)
-        bas, moved_b = ch.snap_line(bas, segs, scale, max_len=2 * GRID)
-        gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
+        if not preserve_heard_pitches:
+            if not as_heard:
+                voc, moved_v = ch.snap_line(voc, segs, scale, max_len=2 * GRID)
+            bas, moved_b = ch.snap_line(bas, segs, scale, max_len=2 * GRID)
+            gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
         if gtr and an.get("origin") != "sheet":
             gtr, n_far = fretted.reachable(gtr)
             dropped_g += n_far

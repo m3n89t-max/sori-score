@@ -215,6 +215,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
 
     an = {
         "version": VERSION,
+        "preserve_heard_pitches": True,   # 새 채보부터 적용. 기존 작업의 음 번호와 수정 기록은 유지한다
         "tpb": TPB,
         "sources": sorted(want),
         **({"heard": sorted(heard_parts)} if heard_parts else {}),   # 스템이 아니라 곡 전체에서 다악기 모델이 들은 파트
