@@ -732,14 +732,14 @@ export default function Studio({ item, chatOpen, onChatOpen, onMenu, onClose, on
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-paper/60">
       {header}
 
-      <nav aria-label="작업실" className="flex shrink-0 items-center border-b border-line bg-white px-1 sm:px-2">
+      <nav aria-label="작업실" className="flex shrink-0 items-center overflow-x-auto border-b border-line bg-white px-1 sm:px-2">
         {TABS.map((t) => (
           <button
             key={t.value}
             type="button"
             aria-current={tab === t.value ? "page" : undefined}
             onClick={() => openTab(t.value)}
-            className={`-mb-px whitespace-nowrap border-b-2 px-2.5 py-2 text-sm transition sm:px-4 ${
+            className={`-mb-px shrink-0 whitespace-nowrap border-b-2 px-3 py-3 text-sm transition sm:px-4 ${
               tab === t.value ? "border-accent font-medium text-accent-ink" : "border-transparent text-muted hover:text-foreground"
             }`}
           >

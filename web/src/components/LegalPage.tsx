@@ -5,12 +5,12 @@ import { operator, site } from "@/lib/site";
 /** 개인정보처리방침·이용약관 공통 틀 — 제목, 조항 목록, 시행일 */
 export function LegalPage({ title, intro, sections }: { title: string; intro: ReactNode; sections: { h: string; body: ReactNode }[] }) {
   return (
-    <main className="mx-auto max-w-3xl px-5 py-10 md:py-14">
-      <nav className="mb-8 flex gap-4 text-sm text-muted">
+    <main className="mx-auto max-w-3xl px-5 py-8 md:py-14">
+      <nav className="mb-8 flex flex-wrap gap-x-4 gap-y-2 border-b border-line pb-5 text-sm text-muted">
         <Link href="/" className="hover:text-accent-ink">
           ← {site.name}로 돌아가기
         </Link>
-        <Link href="/privacy" className="ml-auto hover:text-accent-ink">
+        <Link href="/privacy" className="sm:ml-auto hover:text-accent-ink">
           개인정보처리방침
         </Link>
         <Link href="/terms" className="hover:text-accent-ink">
@@ -18,6 +18,7 @@ export function LegalPage({ title, intro, sections }: { title: string; intro: Re
         </Link>
       </nav>
 
+      <p className="mb-3 text-xs font-medium text-accent-ink">소리악보 이용 안내</p>
       <h1 className="text-3xl font-bold tracking-tight">{title}</h1>
       <div className="mt-4 leading-relaxed text-muted">{intro}</div>
 
