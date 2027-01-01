@@ -702,7 +702,7 @@ class Bars(int):
 
     @property
     def name(self) -> str:
-        return "6/8" if self.compound else f"{self.main}/4"
+        return f"{self.main * 2}/8" if self.compound else f"{self.main}/4"
 
     def starts(self, until: int) -> list[int]:
         """틱 until 을 넘는 첫 마디까지의 마디 시작 틱."""
@@ -1145,6 +1145,8 @@ def guitar_events(an: dict, level: str, segs) -> list[Event]:
         tempo = float(an["grid"].get("tempo") or 120)
         gtr = drop_retriggers(gtr, min(RETRIGGER, int(RETRIGGER_SEC * tempo / 60 * TPB)))
     if not gtr:                       # 반주 기타가 없으면(리드시트 악보, 기타 없는 곡) 코드로 반주를 쓴다
+        if A.preserves_heard_pitches(an, level):
+            return []
         return per_meter(an, segs, lambda s, k, _: strum_pattern(s, k, 1.0, compound=bool(an["grid"].get("compound"))))
     if level == "easy" and parts_present(an)["vocals"]:
         dense = strum_density(gtr, an["grid"]["num_beats"])

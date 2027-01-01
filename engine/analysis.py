@@ -36,6 +36,11 @@ class GridInfo:
 SOURCES = ("vocals", "guitar", "bass", "drums", "piano")   # what a song can contain (pipeline 이 자동 감지)
 
 
+def preserves_heard_pitches(an: dict, level: str) -> bool:
+    """New faithful audio analyses keep heard pitches in every arrangement; old jobs keep their rules."""
+    return level == "faithful" and bool(an.get("preserve_heard_pitches")) and an.get("origin") != "sheet"
+
+
 def lead_in(grid, first: float) -> None:
     """박 추적이 첫 음보다 늦게 시작한 곡('살아있다는 느낌': 첫 음 0.2초, 첫 박 5.9초): 첫 박 간격으로 앞을 이어 전주의
     코드·세기도 듣게 한다. 앞에 붙인 만큼 origin 을 옮기므로 마디선과 틱은 그대로다."""

@@ -29,7 +29,7 @@ LOW = 36             # 왼손에 얹는 베이스의 가장 낮은 음 (C2)
 REACH = 12           # 그때 왼손이 한 번에 닿는 폭 (한 옥타브)
 
 
-def source(an: dict, segs, scale) -> tuple[str, list] | None:
+def source(an: dict, segs, scale, level: str = "faithful") -> tuple[str, list] | None:
     """(악기, 박자 정리된 들린 음)."""
     present = R.parts_present(an)
     bar = an["grid"]["num_beats"] * TPB
@@ -43,7 +43,7 @@ def source(an: dict, segs, scale) -> tuple[str, list] | None:
     name, ev = ("piano", pno) if pno and bars(pno) >= COVER * bars(gtr) else ("guitar", gtr)
     if name == "piano" and (R.solo_piano(an) or R.is_ensemble(an)):
         pass                        # 들은 음 그대로 (rhythm.solo_piano, 합주)
-    elif an.get("origin") != "sheet":
+    elif an.get("origin") != "sheet" and not A.preserves_heard_pitches(an, level):
         ev, _ = ch.clean_chords(ev, segs, scale)
     elif name == "guitar":          # 악보의 셋잇단: 두 손으로 나누면 적을 수 없는 길이가 생긴다 (선율도 같은 16분 격자)
         ev = R.clean_strums(ev, "faithful", coarse_long=False)
@@ -131,7 +131,7 @@ def solo(an: dict, level: str, segs, scale, sung: list | None, fit, written: lis
     """sung: 피아노 음역으로 옮긴 노래(또는 선율 악기) 멜로디. 없는 곡은 들린 연주의 맨 윗소리가 선율.
     fit: 코드로 반주를 쓸 때 선율을 오른손 음역으로 옮기는 함수. 들린 기타는 선율이 가운데 도 아래일 때만 한 옥타브 올린다.
     written: 코드로 쓴 왼손 반주. 들린 피아노·기타가 없거나 heard=False(반주법을 정함)일 때 쓴다."""
-    src = source(an, segs, scale) if heard else None
+    src = source(an, segs, scale, level) if heard else None
     name, ev = src or ("chords", [])
     if src is None and not sung:
         sung = fit(R.melody_line(an, level))
@@ -155,7 +155,8 @@ def solo(an: dict, level: str, segs, scale, sung: list | None, fit, written: lis
         lh = list(written)
     bass = R.bass_line(an, "faithful", segs) if R.parts_present(an)["bass"] and (src or level != "easy") else []
     if bass:
-        bass, _ = ch.snap_line(bass, segs, scale, max_len=2 * R.GRID)
+        if not A.preserves_heard_pitches(an, level):
+            bass, _ = ch.snap_line(bass, segs, scale, max_len=2 * R.GRID)
         bass = _bass_notes(bass, lh)
         on = {t for t, _, _ in bass}
         if src is None:                          # 들린 베이스가 있는 자리는 코드로 쓴 근음 대신 그 음

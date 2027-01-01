@@ -823,7 +823,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     ts = measure.time_signatures()
     segs = E.apply_chords(segs, edits, measure, off)        # 3-3: 코드 수정은 반주를 만들기 전에
 
-    preserve_heard_pitches = level == "faithful" and bool(an.get("preserve_heard_pitches")) and an.get("origin") != "sheet"
+    preserve_heard_pitches = A.preserves_heard_pitches(an, level)
     has_heard_guitar = bool(A.events(an, "guitar", level)) if preserve_heard_pitches else True
     gtr = R.guitar_events(an, level, segs) if present["guitar"] and has_heard_guitar else []
     import accomp as AC
@@ -1007,7 +1007,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
                           segs, ckey, bpm, measure, TPB, end, title, tab_path)
     parts_path = out.with_name(out.name + "_parts.json")
     E.write_parts(parts_path, roles, segs, ckey, measure, bpm, {"melody": -12} if k == 12 and voc else None)
-    return {"key": str(ckey), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
+    return {"key": str(keys[0][1]), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
             "parts": [p for p, ev in (("vocals", voc), ("piano", pno), ("guitar", gtr), ("bass", bas), ("drums", drm)) if ev],
             "lyrics": len(lyr), "lyrics_heard": bool(lyr) and not an.get("lyrics_sheet"), "taps": len(xs),
             "tab_gp5": str(tab_path) if tab_path else None, "parts_json": str(parts_path),

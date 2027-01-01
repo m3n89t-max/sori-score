@@ -555,6 +555,7 @@ def _band(an: dict, n: int, level: str, segs, gtr: list[Event], line: list[Event
     import accomp as AC
     import balance
     import rhythm as R
+    import analysis as A
     from ensemble import fold
     lead = solo(an, level, line)
     top = sorted(list(line) + lead, key=lambda e: e[0])
@@ -571,17 +572,19 @@ def _band(an: dict, n: int, level: str, segs, gtr: list[Event], line: list[Event
         info["bass"] = "heard"
     mid = split(rest, n - 1 - len(low)) if lens is None else split_lines(rest, n - 1 - len(low), lens)   # lens: 피아노
     vs = [top] + mid + low
-    if n >= 3:                                   # 맨 아래: 빈 곳은 코드의 근음
+    preserve = A.preserves_heard_pitches(an, level)
+    if n >= 3 and not preserve:                  # 이전 분석만 코드의 근음으로 빈 곳을 채운다
         vs[-1], info["bass_fill"] = fill_gaps(vs[-1], R.per_meter(an, segs, lambda s, k, _: _root_notes(s, k)), sounding, end)
     k = n - 2 if n >= 3 else 1                   # 반주를 맡은 성부 (3중주 2번, 4중주 3번, 2중주 2번)
-    written = AC.write(segs, an, "guitar", level, lo=45 if n >= 3 else 40)
-    vs[k], info["chord_fill"] = fill_gaps(vs[k], balance.keep_under(written, top, 40), sounding, end)
+    if not preserve:
+        written = AC.write(segs, an, "guitar", level, lo=45 if n >= 3 else 40)
+        vs[k], info["chord_fill"] = fill_gaps(vs[k], balance.keep_under(written, top, 40), sounding, end)
     if low:
         vs[k] = _above(vs[k], vs[-1])
     if lens is not None:
         vs = [vs[0]] + [ring(v, segs) for v in vs[1:]]
     info["added"] = 0
-    if n >= 4:                                   # 가운데 화음 성부는 긴 코드 음으로 받친다
+    if n >= 4 and not preserve:                  # 이전 분석만 가운데 화음 성부를 코드로 받친다
         vs, info["added"] = enrich(vs, segs, sounding)
         import chords as ch
         under = []                               # 사이에 낄 자리가 없어 못 받친 곳은 멜로디 아래 3~9반음의 코드 음
@@ -601,6 +604,7 @@ def heard_parts(an: dict, n: int, level: str, segs, lo: int, hi: int, measure=No
     나머지는 들린 기타·베이스. 음은 악기 음역(lo~hi)으로 옥타브만 옮기고, 잡기 어려운 화음은 가운데 음부터 뺀다."""
     import ensemble
     import rhythm as R
+    import analysis as A
     src = source_of(an) or "guitar"
     gtr, lens = (R.guitar_events(an, level, segs), None) if src == "guitar" else gather(R.piano_events(an, level))
     line = R.melody_line(an, level) if line is None else line
@@ -615,7 +619,9 @@ def heard_parts(an: dict, n: int, level: str, segs, lo: int, hi: int, measure=No
                 return R.bar_start(measure, R.bar_number(measure, t + off) + 1) - off
         if src == "piano":
             vs = [ring(v, segs) for v in vs]
-        vs, info["added"] = enrich(vs, segs, _active_fn(an, src), bar_ticks=bar_end)
+        info["added"] = 0
+        if not A.preserves_heard_pitches(an, level):
+            vs, info["added"] = enrich(vs, segs, _active_fn(an, src), bar_ticks=bar_end)
     out = []
     for i, v in enumerate(vs):
         ev = []
