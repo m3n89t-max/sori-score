@@ -398,8 +398,8 @@ export async function fetchSound(apiUrl: string, jobId: string, accessKey: strin
 }
 
 /** 3) 작업 상태 조회 — access_key 로 그 작업만 읽는다. */
-export async function getJob(apiUrl: string, jobId: string, accessKey: string): Promise<JobStatus> {
-  const res = await fetch(`${apiUrl}/jobs/${jobId}`, { headers: { "X-Access-Key": accessKey }, cache: "no-store" });
+export async function getJob(apiUrl: string, jobId: string, accessKey: string, signal?: AbortSignal): Promise<JobStatus> {
+  const res = await fetch(`${apiUrl}/jobs/${jobId}`, { headers: { "X-Access-Key": accessKey }, cache: "no-store", signal });
   if (!res.ok) throw new ApiError(await readError(res, "작업 상태를 읽지 못했습니다"), res.status);
   return res.json();
 }

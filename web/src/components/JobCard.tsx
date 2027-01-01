@@ -75,7 +75,7 @@ export default function JobCard({ item, apiUrl, uploadRatio, onStatus, compact, 
         {uploadRatio != null ? (
           <Bar label={`파일 올리는 중 ${Math.round(uploadRatio * 100)}%`} ratio={uploadRatio} />
         ) : !status ? (
-          <p className="text-muted">{err ?? "상태 확인 중…"}</p>
+          <p className="text-muted" role="status">{err ?? "상태 확인 중…"}</p>
         ) : status.status === "error" ? (
           <div className="flex flex-wrap items-start justify-between gap-3">
             <p className="text-red-600">
@@ -121,7 +121,7 @@ export default function JobCard({ item, apiUrl, uploadRatio, onStatus, compact, 
             ratio={status.progress / 100}
           />
         )}
-        {err && status && <p className="mt-2 text-xs text-muted">연결이 불안정합니다: {err}</p>}
+        {err && status && <p className="mt-2 text-xs text-muted" role="status">마지막 진행 상태를 표시하고 있어요. {err}</p>}
       </div>
     </article>
   );
