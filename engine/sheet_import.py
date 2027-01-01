@@ -283,7 +283,8 @@ def _read_music21(path: Path) -> dict:
                 ev.append((t, l, ps))
         if ev:
             parts.append({"name": name, "events": _merge(ev), "percussion": perc})
-    return {"parts": parts, "chords": chords, "num_beats": num_beats, "tempo": bpm, "key": key}
+    return {"parts": parts, "chords": chords, "num_beats": num_beats, "tempo": bpm, "key": key,
+            "time_signature": ts.ratioString if ts else None}
 
 
 def _read_gp5(path: Path) -> dict:
@@ -526,7 +527,8 @@ def build_sheet(sheet: dict, name: str, sources=None) -> dict:
         "tpb": TPB,
         "origin": "sheet",
         "sources": present if piano else sorted(set(present) | {"guitar"}),
-        "grid": {"beats": beats, "origin": 0, "num_beats": num_beats, "tab_shift": 0, "tempo": tempo},
+        "grid": {"beats": beats, "origin": 0, "num_beats": num_beats, "tab_shift": 0, "tempo": tempo,
+                 **({"compound": True} if sheet.get("time_signature") in ("6/8", "12/8") else {})},
         "melody": melody,
         "vocal_stats": {"noise_removed": 0, "octave_slips_fixed": 0},
         "guitar": {"easy": guitar, "faithful": guitar},

@@ -186,8 +186,12 @@ def bass_part(an, segs, scale, inst: Inst, level: str, beats_per_bar: int):
     hi = min(inst.hi, lo + 24)
     if level == "faithful" and R.parts_present(an)["bass"]:
         transcribed = R.clean_line(A.events(an, "bass"), level, max_gap=TPB // 2)
-        line, _ = ch.snap_line(transcribed, segs, scale, max_len=2 * GRID)
+        line = transcribed
+        if not A.preserves_heard_pitches(an, level):
+            line, _ = ch.snap_line(line, segs, scale, max_len=2 * GRID)
         return [(t, length, [fold(ps[0], lo, hi)]) for t, length, ps in line]
+    if A.preserves_heard_pitches(an, level):
+        return []
     step = 2 if beats_per_bar == 4 else beats_per_bar
     out = []
     for seg in segs:
@@ -220,6 +224,7 @@ def accomp_part(an, segs, line, inst: Inst, level: str, beats_per_bar: int, has_
     lo = inst.lo if lo is None else lo
     hi = inst.hi if hi is None else hi
     family = inst.family
+    preserve = A.preserves_heard_pitches(an, level)
     # 반주법(3-5): 정했거나 구간별로 바꿨으면 코드 진행으로 그 주법을 쓴다. auto 면 곡에 맞춰 고르되,
     # 기타 원곡 충실은 채보한 연주 그대로, 한 음 악기의 "길게"는 아래의 움직임 적은 긴 음.
     transcribed = family == "guitar" and level == "faithful" and R.parts_present(an).get("guitar")
@@ -227,6 +232,11 @@ def accomp_part(an, segs, line, inst: Inst, level: str, beats_per_bar: int, has_
         played = PH.accomp(an, segs, ch.Key(*an["key"]).scale, R.melody_line(an, level))
         if played:
             return played
+        if preserve:
+            return []
+    if preserve and family == "guitar" and style == "auto" and not style_at \
+            and not A.events(an, "guitar", "faithful"):
+        return []
     mono_block = family == "mono" and (style if style != "auto" else AC.choose(an, "mono")) == "block" and not style_at
     if not mono_block and (style != "auto" or style_at or not transcribed):
         gtr_tr = A.events(an, "guitar", "faithful") if R.parts_present(an).get("guitar") else []
@@ -237,7 +247,8 @@ def accomp_part(an, segs, line, inst: Inst, level: str, beats_per_bar: int, has_
         return balance.keep_under(written, line, lo)   # 3-7
     if inst.family == "guitar":
         gtr = R.guitar_events(an, level, segs)   # easy: chord-pattern strums, faithful: cleaned transcription
-        gtr, _ = ch.clean_chords(gtr, segs, ch.Key(*an["key"]).scale)
+        if not preserve:
+            gtr, _ = ch.clean_chords(gtr, segs, ch.Key(*an["key"]).scale)
         accomp, _, _ = ensemble.arrange(gtr, line, 3 if has_bass else 2, level, None)
         return accomp
     out, prev = [], None
@@ -324,7 +335,8 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
     measure = R.bars(an, off)                               # 곡 중간 박자표 바뀜까지
     segs = E.apply_chords(segs, edits, measure, off)        # 3-3
     melody = R.melody_line(an, level)            # 3-1: rhythm-cleaned; no vocal -> guitar top line
-    melody, _ = ch.snap_line(melody, segs, scale, max_len=2 * GRID)
+    if not A.preserves_heard_pitches(an, level):
+        melody, _ = ch.snap_line(melody, segs, scale, max_len=2 * GRID)
     has_bass = any(p["role"] == "bass" for p in parts)
 
     # 1) content per requested (role, instrument), sounding pitch
@@ -359,8 +371,9 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
         # 피아노 한 대: 코드로 새로 짓지 않고 들린 연주를 두 손으로 (piano_heard.py). 반주법을 정했으면 그 주법을 왼손에
         st = next((p.get("style", "auto") for p in parts if p["role"] == "accomp"), "auto")
         gtr_tr = A.events(an, "guitar", "faithful") if R.parts_present(an).get("guitar") else []
-        written = AC.write(segs, an, "piano", level, st, style_at,
-                           R.strum_density(gtr_tr, bpb) if gtr_tr and level != "easy" else None)
+        written = [] if A.preserves_heard_pitches(an, level) and st == "auto" and not style_at else AC.write(
+            segs, an, "piano", level, st, style_at,
+            R.strum_density(gtr_tr, bpb) if gtr_tr and level != "easy" else None)
         sung = melody_part(melody, CATALOG["piano"], level) if R.parts_present(an)["vocals"] else None
         hands = PH.solo(an, level, segs, scale, sung, lambda line: melody_part(line, CATALOG["piano"], level),
                         written, heard=st == "auto")
@@ -581,7 +594,8 @@ def build(an: dict, parts: list[dict], level: str, out, title: str = "소리악�
         fretted.write_gp5(tab_tracks, segs, key, bpm, measure, TPB, end, title, tab_path)
     parts_path = out.with_name(out.name + "_parts.json")
     E.write_parts(parts_path, roles, segs, key, measure, bpm)
-    return {"arrangement": "custom", "parts": parts, "tab_gp5": str(tab_path) if tab_path else None, "description": describe(parts), "key": str(key),
+    return {"arrangement": "custom", "parts": parts, "tab_gp5": str(tab_path) if tab_path else None, "description": describe(parts),
+            "key": str(keys[0][1]), "chord_key": str(key),
             "parts_json": str(parts_path), "edits": E.describe(edits),
             "tempo": bpm, "time_signature": R.bars(an).name, "measures": R.bar_number(measure, end) - 1, "chord_symbols": n_symbols,
             "chords": ch.to_json(segs, key, TPB), "as_heard": heard, "taps": len(xs),

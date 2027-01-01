@@ -131,8 +131,10 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     lo, hi = RANGE[level]
     k = mel.melody_shift(line, gtr, hi)
     line = mel.apply_shift(line, k, hi, 52)
-    line, moved_v = ch.snap_line(line, segs, scale, max_len=2 * GRID)
-    gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
+    moved_v = dropped_g = 0
+    if not A.preserves_heard_pitches(an, level):
+        line, moved_v = ch.snap_line(line, segs, scale, max_len=2 * GRID)
+        gtr, dropped_g = ch.clean_chords(gtr, segs, scale)
     import voices as VC
     heard = None
     if VC.wanted(an, level, [instrument]):      # 원곡 충실: 들린 음을 그대로 성부로 나눈다 (화음 선율을 짓지 않음)
@@ -200,7 +202,7 @@ def build_ensemble(an: dict, out, parts=3, instrument="guitar", level="easy", ti
     write_xml(score, out.with_suffix(".musicxml"))      # 슬라이드·이음줄·주법 표시도 여기서 이어진다
     parts_path = out.with_name(out.name + "_parts.json")
     E.write_parts(parts_path, {r: ev for r, ev in roles.items() if r in {q for q, _ in roles_named}}, segs, ckey, measure, bpm)
-    return {"key": str(ckey), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
+    return {"key": str(keys[0][1]), "chord_key": str(ckey), "chords": ch.to_json(segs, ckey, TPB), "chord_symbols": n_symbols,
             "snapped": {"melody": moved_v, "guitar_dropped": dropped_g}, "parts_json": str(parts_path),
             "edits": E.describe(edits), "as_heard": heard,
             "tempo": bpm, "time_signature": R.bars(an).name, "melody_octave_shift": k,

@@ -108,11 +108,12 @@ def find_staves(rgb: np.ndarray) -> list[Staff]:
     st = _staves(rgb, LINE_ROW)
     if not st:
         return st
-    for s in _staves(rgb, LINE_ROW_DENSE):        # 낮은 문턱으로 한 번 더: 이미 찾은 보표와 똑같이 생긴 것만
-        if all(s.bottom < o.top - o.space or s.top > o.bottom + o.space for o in st) and any(
-                abs(s.space - o.space) < 0.05 * o.space and abs(s.x0 - o.x0) < 4 * o.space
-                and abs(s.x1 - o.x1) < 4 * o.space for o in st):
-            st.append(s)
+    for threshold in (LINE_ROW_DENSE, 0.10):     # 빽빽한 왼손 화음에 가린 줄: 기존 보표와 간격·너비가 같은 것만
+        for s in _staves(rgb, threshold):
+            if all(s.bottom < o.top - o.space or s.top > o.bottom + o.space for o in st) and any(
+                    abs(s.space - o.space) < 0.05 * o.space and abs(s.x0 - o.x0) < 4 * o.space
+                    and abs(s.x1 - o.x1) < 4 * o.space for o in st):
+                st.append(s)
     return sorted(st, key=lambda s: s.top)
 
 
@@ -522,6 +523,7 @@ def join(strips: list[Strip], files: list[Path | None]) -> dict:
     names: Counter = Counter()
     sharps: list[int] = []
     beats_per_bar, bars_by_len = 4.0, Counter()
+    signature, signatures = None, Counter()
     chords: list[tuple[int, str]] = []
     check: list[int] = []
     unread, bpm, tick, bar_no = 0, None, 0, 0
@@ -536,7 +538,9 @@ def join(strips: list[Strip], files: list[Path | None]) -> dict:
             except Exception:  # noqa: BLE001 — 한 줄이 깨져도 나머지는 살린다
                 sc = None
         staves = list(sc.parts) if sc is not None else []
-        if not staves:
+        if not staves or len(staves) != getattr(s, "staves", len(staves)):
+            # A lost piano hand is not a valid one-part system. Its guessed meter
+            # must not replace the printed signature for all subsequent systems.
             unread += 1
             for _ in range(typical):
                 bar_no += 1
@@ -573,6 +577,7 @@ def join(strips: list[Strip], files: list[Path | None]) -> dict:
                 sig = ms[b].getElementsByClass(meter.TimeSignature).first() if b < len(ms) else None
                 if sig is not None:
                     beats_per_bar = float(sig.barDuration.quarterLength)
+                    signature = sig.ratioString
             length = max((float(ms[b].highestTime) for ms in raw if b < len(ms)), default=beats_per_bar)
             k = beats_per_bar / length if length > beats_per_bar + 0.01 else 1.0
             if abs(length - beats_per_bar) > 0.01 and bar_no > 1:
@@ -599,6 +604,8 @@ def join(strips: list[Strip], files: list[Path | None]) -> dict:
                     parts[i].append((tick + min(at, size - TPB // 8), max(TPB // 8, int(round(float(n.quarterLength) * k * 8)) * TPB // 8 if k != 1.0
                                                                                 else int(round(float(n.quarterLength) * TPB))), ps))
             bars_by_len[beats_per_bar] += 1
+            if signature:
+                signatures[signature] += 1
             tick += size
         times.append([tick0, tick, float(s.t0), float(s.t1)])
     if not any(parts):
@@ -620,6 +627,7 @@ def join(strips: list[Strip], files: list[Path | None]) -> dict:
     return {"parts": [{"name": label[i], "events": SI._merge(ev), "percussion": False} for i, ev in enumerate(parts) if ev],
             "chords": chords, "num_beats": int(round(num_beats)), "tempo": int(round(bpm)), "key": key, "piano": piano,
             "written_tempo": True,
+            "time_signature": signatures.most_common(1)[0][0] if signatures else None,
             "info": {"video": True, "systems": len(strips), "unread_systems": unread, "bars": bar_no, "check_bars": check,
                      "mixed_meter": len(bars_by_len) > 1, "times": times}}
 
@@ -690,6 +698,44 @@ def tab_join(strips: list[Strip]) -> dict:
                      "frets": fretted}}
 
 
+def retry_incomplete(strips: list[Strip], files: list[Path | None], work: Path) -> list[Path | None]:
+    """Retry a system at a smaller scale when OMR lost one of the visible staves.
+
+    Large, clear piano systems can be misread as a single Voice with merged bars.
+    Only replace the first reading when the retry recovers the expected staff count.
+    """
+    from music21 import converter
+    from PIL import Image
+    import sheet_import as SI
+
+    def count(path):
+        if path is None:
+            return 0
+        try:
+            return len(converter.parse(str(path)).parts)
+        except Exception:  # noqa: BLE001 — retry an unreadable system too
+            return 0
+
+    missing = [i for i, (s, f) in enumerate(zip(strips, files)) if count(f) != s.staves]
+    if not missing:
+        return files
+    inputs = []
+    directory = work / "smaller"
+    directory.mkdir(parents=True, exist_ok=True)
+    for i in missing:
+        with Image.open(strips[i].image) as im:
+            # 20px staff spacing -> 12px, without changing the printed content.
+            im = im.resize((max(1, round(im.width * 0.6)), max(1, round(im.height * 0.6))), Image.Resampling.LANCZOS)
+            dst = directory / strips[i].image.name
+            im.save(dst, dpi=(300, 300))
+            inputs.append(dst)
+    result = list(files)
+    for i, candidate in zip(missing, SI.recognize_each(inputs, work / "omr_smaller")):
+        if count(candidate) == strips[i].staves:
+            result[i] = candidate
+    return result
+
+
 def read(video: str | Path, work: str | Path) -> dict:
     """Score video -> sheet dict. Raises RuntimeError when there is no readable score on screen."""
     import sheet_import as SI
@@ -720,6 +766,7 @@ def read(video: str | Path, work: str | Path) -> dict:
             dst = s.image
         inputs.append(dst)
     files = SI.recognize_each(inputs, work / "omr")
+    files = retry_incomplete(strips, files, work)
     if sum(f is not None for f in files) < 0.5 * len(strips):
         raise RuntimeError("영상 속 악보가 흐려서 절반 넘게 읽지 못했습니다")
     return join(strips, files)
