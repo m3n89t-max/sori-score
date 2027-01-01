@@ -131,7 +131,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
   // 도구(올리기·수정·다시 듣기)를 처리하는 중인 수. 그동안 새 말을 보내면 도구 결과가 대화에서 빠지므로 막는다
   const [working, setWorking] = useState(0);
   // 단계별로 악보 만들기 (2026-12-22): 파일을 올리거나 링크만 보내면 열린다. AI 없이 버튼으로 골라 바로 시작
-  const [wizard, setWizard] = useState<{ startAt: "source" | "trim" | "instrument"; link?: string } | null>(null);
+  const [wizard, setWizard] = useState<{ startAt: "source" | "trim" | "instrument"; link?: string; focusLink?: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
@@ -907,6 +907,7 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
           file={file && !file.score ? file : null}
           looking={looking}
           link={wizard.link}
+          focusLink={wizard.focusLink}
           startAt={wizard.startAt}
           error={error}
           canRecord={canRecord}
@@ -964,6 +965,9 @@ export default function Chat({ onFirstMessage, source, viewing, onOpenJob, docke
                 </button>
                 <button type="button" onClick={() => inputRef.current?.click()} className="home-secondary">
                   <span aria-hidden="true">＋</span> 파일 바로 올리기
+                </button>
+                <button type="button" onClick={() => setWizard({ startAt: "source", focusLink: true })} className="home-secondary">
+                  <span aria-hidden="true">↗</span> 유튜브 링크로 시작
                 </button>
               </div>
               <p className="home-formats">음원 · 동영상 · 악보 사진 · PDF · MusicXML</p>
