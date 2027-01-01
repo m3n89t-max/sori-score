@@ -29,6 +29,7 @@ type Props = {
   file: WizardFile | null;
   looking: boolean; // 동영상 화면에 악보가 있는지 살피는 중
   link?: string;
+  focusLink?: boolean;
   startAt: "source" | "trim" | "instrument";
   error: string | null;
   canRecord: boolean;
@@ -60,6 +61,7 @@ export default function StartWizard(p: Props) {
   const [rights, setRights] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const headRef = useRef<HTMLHeadingElement>(null);
+  const linkRef = useRef<HTMLInputElement>(null);
 
   // 파일이 바뀌면 길이·구간·제목을 새로 (렌더 중에 맞춘다)
   const [seen, setSeen] = useState<File | null>(null);
@@ -71,7 +73,10 @@ export default function StartWizard(p: Props) {
     setUse("file");
   }
 
-  useEffect(() => headRef.current?.focus(), [step]);
+  useEffect(() => {
+    if (step === "source" && p.focusLink) linkRef.current?.focus();
+    else headRef.current?.focus();
+  }, [step, p.focusLink]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && p.onClose();
     window.addEventListener("keydown", onKey);
@@ -179,6 +184,7 @@ export default function StartWizard(p: Props) {
               <label className={`flex items-center gap-2 rounded-2xl border px-4 py-3 ${use === "link" && link ? "border-accent bg-paper" : "border-line"}`}>
                 <span aria-hidden>🔗</span>
                 <input
+                  ref={linkRef}
                   value={linkText}
                   onChange={(e) => {
                     setLinkText(e.target.value);
