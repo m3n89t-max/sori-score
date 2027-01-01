@@ -217,6 +217,7 @@ def fix(grid, heard: dict, stems: str | Path):
     old = np.asarray(grid.beats, float)
     if "drums" not in heard or len(old) < MIN_BEATS or grid.num_beats != 4 or getattr(grid, "compound", False):
         return grid
+    change = None
     if len(slips(old)):
         env = _envelope(heard)
         new = metronome(env, old)
@@ -225,11 +226,15 @@ def fix(grid, heard: dict, stems: str | Path):
             if new is not None and uneven(old):
                 new = keep_ends(new, old, heard["drums"])
         if new is not None:
-            grid = Grid(new, first_beat(_changes(Path(stems), new), new, grid, 4), 4, 0, [])
+            change = _changes(Path(stems), new)
+            grid = Grid(new, first_beat(change, new, grid, 4), 4, 0, [])
     if grid.meters:
         grid.meters = _false_meters(heard, grid)
     if "bass" in heard and not grid.meters:
-        k = rebar(_changes(Path(stems), grid.beats), _bass_changes(heard["bass"], grid.beats), grid.origin, 4)
+        # 새 박을 잡을 때 계산한 화음 변화는 마디선 판정에도 그대로 쓸 수 있다.
+        if change is None:
+            change = _changes(Path(stems), grid.beats)
+        k = rebar(change, _bass_changes(heard["bass"], grid.beats), grid.origin, 4)
         if k:
             grid = Grid(grid.beats, grid.origin + k, 4, grid.tab_shift, [])
     return grid
