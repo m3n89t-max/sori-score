@@ -392,6 +392,11 @@ def full_run(song: Path) -> None:
 def score_all(meta: dict, an: dict) -> dict:
     """정답(meta)에 견줘 채보 결과(an) 하나를 채점한다."""
     res: dict = {}
+    if meta.get("time_signature"):
+        import rhythm as R
+        # 3/4 and 6/8 both contain three quarter-note units. The older meter
+        # check alone cannot detect this audible/notational subdivision error.
+        res["박자표 표기"] = 100.0 if R.bars(an).name == meta["time_signature"] else 0.0
     if meta.get("chords"):
         res.update(score_chords(meta["chords"], an))
     if meta.get("timed"):

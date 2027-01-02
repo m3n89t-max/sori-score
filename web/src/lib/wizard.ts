@@ -96,8 +96,8 @@ export function methodText(c: Choice, m: Method): { title: string; body: string;
   if (m === "video") {
     return {
       title: "영상 속 악보 그대로",
-      body: "영상 화면에 나오는 악보를 읽어 그대로 옮기고, 악보에 없는 베이스·드럼·코드는 소리에서 더해요.",
-      hint: "악보가 화면에 또렷하게 나오는 연주 영상에 잘 맞아요. 영상 전체를 읽어요.",
+      body: "화면의 악보를 읽어요. 총보에서는 읽힌 보표와 리듬을 유지하고, 다른 편성은 선택한 악기에 맞게 옮겨요.",
+      hint: "인식 오류가 있을 수 있어 원본과 확인해 주세요. 악보가 또렷한 영상에 맞으며 영상 전체를 읽어요.",
     };
   }
   if (m === "medium" || m === "beginner") {

@@ -275,6 +275,9 @@ def rolled(notes: list[list]) -> tuple[list[list], list[float]]:
 
 def piano_events(notes: list[list], grid) -> list:
     """다악기 모델 음표 전부(드럼 제외) → 피아노 큰보표 이벤트 [(tick, 길이, [음...])], 같은 칸에서 시작하는 음은 화음."""
+    source = getattr(grid, "source_grid", None)
+    if source is not None:
+        return [(t // 2, max(60, length // 2), ps) for t, length, ps in piano_events(notes, source)]
     by: dict[int, dict[int, int]] = {}
     import subdivide
     notes = rolled([n for n in notes if n[3] != DRUM])[0]

@@ -313,7 +313,7 @@ def merge(sheet: dict, sound: dict) -> dict:
     sheet, sound = copy.deepcopy(sheet), copy.deepcopy(sound)
     R.fix_tempo(sound)
     al = align(sheet, sound)
-    key_shift = capo_shift(sheet, sound, al)
+    key_shift = 0 if sheet.get("preserve_written_notation") else capo_shift(sheet, sound, al)
     if key_shift:                                # 카포 악보: 소리를 적힌 조로 옮겨 맞춘다
         import edits as E
         sound = E.shift_analysis(sound, key_shift)
@@ -351,16 +351,17 @@ def merge(sheet: dict, sound: dict) -> dict:
     end = max((t + l for t, l, _ in _pitched(sheet)), default=0)
     end = (end // TPB + 1) * TPB
     added = []
-    repaired = _repair_bars(sheet, sound, scale, offset, end)
+    repaired = [] if sheet.get("preserve_written_notation") else _repair_bars(sheet, sound, scale, offset, end)
     if repaired:
         added.append("bars")
     have = lambda k: len(sheet.get(k) or []) >= MIN_PART   # noqa: E731
     for part in ("bass", "drums"):
-        if not have(part) and len(sound.get(part) or []) >= MIN_PART:
+        if not sheet.get("preserve_written_notation") and not have(part) and len(sound.get(part) or []) >= MIN_PART:
             sheet[part] = _move(sound[part], scale, offset, end)
             added.append(part)
     full_harmony = len(sheet.get("piano") or []) >= MIN_PART      # 피아노 악보: 화음이 다 적혀 있어 악보 음으로 정한 코드
-    if not (sheet.get("sheet") or {}).get("chord_symbols") and not full_harmony and sound.get("chords"):
+    if (not sheet.get("preserve_written_notation") and not (sheet.get("sheet") or {}).get("chord_symbols")
+            and not full_harmony and sound.get("chords")):
         # 멜로디·반주 악보에 코드 이름이 없으면 소리에서 뽑은 코드 ('겨울' 정답 대비: 소리 86%, 악보 음으로 짐작 38%)
         to = offset if callable(offset) else (lambda t: (t - offset) / scale)
         half = int(sheet["grid"]["num_beats"]) * TPB // 2

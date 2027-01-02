@@ -396,7 +396,7 @@ def drum_note(ps):
 HAND_SPAN = HD.SPAN   # 이보다 넓은 피아노 화음은 굴려 치는 표시
 
 
-def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None, part_cls=stream.Part, lyrics=None, rolled=()):
+def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None, part_cls=stream.Part, lyrics=None, rolled=(), timing_scale=1):
     """lyrics: {음표 시작 틱: 가사} (보컬 줄). rolled: 굴려 친 피아노 화음의 틱 (multi.rolled)."""
     part = part_cls(id=name)
     inst.partName = name
@@ -412,14 +412,18 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
     import marks as MK
     found = {} if drums else MK.for_events(events)          # 악센트·스타카토·손가락 번호 (set_mark)
     fine, gaps = [], []
-    if any(t % GRID for t, _, _ in events):                 # 32분·셋잇단 줄이 있는 성부 (subdivide)
+    minimum = GRID // timing_scale
+    if any(t * timing_scale % GRID for t, _, _ in events):  # 32분·셋잇단 줄이 있는 성부 (subdivide)
         import subdivide
-        fine, gaps = subdivide.spans(events, end_tick)
+        scaled = [(t * timing_scale, length * timing_scale, ps) for t, length, ps in events]
+        fine, gaps = subdivide.spans(scaled, end_tick * timing_scale)
+        fine = [length // timing_scale for length in fine]
+        gaps = [(t // timing_scale, length // timing_scale) for t, length in gaps]
     for t, length in gaps:
         part.insert(Fraction(t, TPB), note.Rest(quarterLength=Fraction(length, TPB)))
     for i, (t, length, ps) in enumerate(events):
         nxt = events[i + 1][0] if i + 1 < len(events) else end_tick
-        length = fine[i] if fine else max(GRID, min(length, nxt - t))
+        length = fine[i] if fine else max(minimum, min(length, nxt - t))
         q = Fraction(length, TPB)
         if drums:
             obj = drum_note(ps)
@@ -435,31 +439,31 @@ def build_part(name, inst, events, clef_obj, ts, end_tick, drums=False, ks=None,
         MK.attach(obj, t, ps, found)
         part.insert(Fraction(t, TPB), obj)
     # 마지막 마디까지 쉼표로 채움 — 끝 음이 아직 울리면 그 뒤부터 (겹치면 마지막 마디가 넘친다)
-    tail = min(TPB, end_tick - max(events[-1][0] + max(GRID, events[-1][1]), 0)) if events else TPB
+    tail = min(TPB, end_tick - max(events[-1][0] + max(minimum, events[-1][1]), 0)) if events else TPB
     if tail > 0:
         part.insert((end_tick - tail) / TPB, note.Rest(quarterLength=tail / TPB))
     part.makeRests(fillGaps=True, inPlace=True, timeRangeFromBarDuration=True)
     return part
 
 
-def _mark(bpm: float, compound: bool):
+def _mark(bpm: float, compound: bool, precise: bool = False):
     """빠르기표. 6/8 은 관례대로 점4분음표 기준(♩=108 → ♩.=72)."""
     if compound:
         from music21 import duration as m21duration
-        return m21tempo.MetronomeMark(number=int(round(bpm * 2 / 3)), referent=m21duration.Duration(1.5))
+        return m21tempo.MetronomeMark(number=bpm * 2 / 3 if precise else int(round(bpm * 2 / 3)), referent=m21duration.Duration(1.5))
     return m21tempo.MetronomeMark(number=bpm)
 
 
-def add_tempo(part, marks, compound: bool = False) -> None:
+def add_tempo(part, marks, compound: bool = False, precise: bool = False) -> None:
     """빠르기표 [(박, bpm)]. 이미 마디로 나뉜 파트(two_voice_part)는 그 마디 안에 넣는다 — 파트에 바로 넣으면
     MusicXML 로 나가지 않아 피아노 악보에 빠르기가 안 적히고 늘 120 으로 재생됐다."""
     bars = list(part.getElementsByClass(stream.Measure))
     for q, b in marks:
         home = next((m for m in reversed(bars) if m.offset <= q), None)
         if home is None:
-            part.insert(q, _mark(b, compound))
+            part.insert(q, _mark(b, compound, precise))
         else:
-            home.insert(q - home.offset, _mark(b, compound))
+            home.insert(q - home.offset, _mark(b, compound, precise))
 
 
 def sound_octave_lower(part) -> None:
@@ -473,14 +477,14 @@ def sound_octave_lower(part) -> None:
         n.transpose(-12, inPlace=True)
 
 
-def two_voice_part(name, inst, upper, lower, clef_obj, ts, end_tick, ks=None, part_cls=stream.PartStaff, rolled=()):
+def two_voice_part(name, inst, upper, lower, clef_obj, ts, end_tick, ks=None, part_cls=stream.PartStaff, rolled=(), timing_scale=1):
     """한 보표에 두 성부: upper(멜로디, 꼬리 위)와 lower(반주, 꼬리 아래). 반주가 없는 마디는 한 성부로.
     반주 성부의 쉼표는 숨긴다(손으로 쓴 피아노 악보처럼 멜로디 쉼표만 보이게)."""
     if not lower:
-        return build_part(name, inst, upper, clef_obj, ts, end_tick, ks=ks, part_cls=part_cls, rolled=rolled)
+        return build_part(name, inst, upper, clef_obj, ts, end_tick, ks=ks, part_cls=part_cls, rolled=rolled, timing_scale=timing_scale)
     import copy
-    pu = build_part(name, inst, upper, copy.deepcopy(clef_obj), ts, end_tick, ks=ks, rolled=rolled).makeNotation()
-    pl = build_part(name, copy.deepcopy(inst), lower, copy.deepcopy(clef_obj), ts, end_tick, ks=ks, rolled=rolled).makeNotation()
+    pu = build_part(name, inst, upper, copy.deepcopy(clef_obj), ts, end_tick, ks=ks, rolled=rolled, timing_scale=timing_scale).makeNotation()
+    pl = build_part(name, copy.deepcopy(inst), lower, copy.deepcopy(clef_obj), ts, end_tick, ks=ks, rolled=rolled, timing_scale=timing_scale).makeNotation()
     part = part_cls(id=name)
     inst.partName = name
     inst.partAbbreviation = name
@@ -885,7 +889,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         raise ValueError("만들 음표가 없습니다")
     end = max(e[0] + e[1] for e in allev)
     end = R.bar_start(measure, R.bar_number(measure, max(end - 1, 0)) + 1)      # 마디선에서 끝나면 빈 마디를 더하지 않는다
-    bpm = E.tempo(edits, grid.tempo)
+    bpm = E.tempo(edits, (an.get("printed_meter") or {}).get("quarter_tempo", grid.tempo))
 
     # the key the chords were extracted in (chord names match) + 곡 중간 조 바뀜 (악보에서 옮긴 곡은 적힌 조표 그대로라 안 함)
     keys = ch.key_sections(voc + gtr + pno + bas, ckey, measure, ch.shifted(segs, off)) \
@@ -924,24 +928,29 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
             sound_octave_lower(parts[-1])
     if pno and not own:   # 큰보표: 가운데 도(60)부터 오른손
         # 오른손: 멜로디(꼬리 위)와 반주(꼬리 아래)를 나눠 적는다 (rhythm.piano_melody — 편곡의 멜로디와 같은 규칙)
-        mel = {(t, ps[0]) for t, _, ps in R.piano_melody(pno, TPB)}
+        timing_scale = 2 if not an.get("piano_left") and (an.get("printed_meter") or {}).get("tracked_subdivision") == "eighth" else 1
+        hand_input = [(t * timing_scale, length * timing_scale, ps) for t, length, ps in pno]
+        mel = {(t, ps[0]) for t, _, ps in R.piano_melody(hand_input, TPB)}
         hands = R.written_hands(an, pno, off)
         if not hands and not R.is_ensemble(an):
-            mel = R.run_melody(pno, mel, TPB)
+            mel = R.run_melody(hand_input, mel, TPB)
         if hands:                                # 원본 악보의 보표 그대로, 멜로디는 오른손 보표에서만
             mel = {(t, ps[0]) for t, _, ps in R.piano_melody(hands[0], TPB)}
         ensemble = R.is_ensemble(an)
-        rh, lh = hands or (R.ensemble_hands(pno) if ensemble else R.split_hands(pno, TPB, mel))
+        rh, lh = hands or (R.ensemble_hands(hand_input) if ensemble else R.split_hands(hand_input, TPB, mel))
         rh_mel = [(t, l, [p for p in ps if (t, p) in mel]) for t, l, ps in rh]
         rh_acc = [(t, l, [p for p in ps if (t, p) not in mel]) for t, l, ps in rh]
         rh_mel, rh_acc = [e for e in rh_mel if e[2]], [e for e in rh_acc if e[2]]
         if not hands:                                        # 한 손에 안 닿는 음은 다른 손으로
             rh_acc, lh = HD.fit_hands(rh_acc, [e for e in lh if e[2]], rh_mel)
+        if timing_scale != 1:
+            rh_mel, rh_acc, lh = ([(t // timing_scale, length // timing_scale, ps) for t, length, ps in ev]
+                                  for ev in (rh_mel, rh_acc, lh))
         p_name = "합주" if ensemble else "피아노"
         waves = {t + off for t in an.get("rolled") or []} if level == "faithful" else set()      # 굴려 친 화음
-        ps_r = two_voice_part(p_name, instrument.Piano(), rh_mel, rh_acc, clef.TrebleClef(), ts, end, ks=ks, rolled=waves)
+        ps_r = two_voice_part(p_name, instrument.Piano(), rh_mel, rh_acc, clef.TrebleClef(), ts, end, ks=ks, rolled=waves, timing_scale=timing_scale)
         ps_l = build_part(p_name, instrument.Piano(), [e for e in lh if e[2]], clef.BassClef(), ts, end, ks=ks,
-                          part_cls=stream.PartStaff, rolled=waves)
+                          part_cls=stream.PartStaff, rolled=waves, timing_scale=timing_scale)
         parts += [ps_r, ps_l]
         groups.append(layout.StaffGroup([ps_r, ps_l], name=p_name, abbreviation="합주" if ensemble else "Pno.", symbol="brace", barTogether=True))
     if gtr:
@@ -961,7 +970,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         parts.append(build_part("베이스", instrument.ElectricBass(), bas, clef.Bass8vbClef(), ts, end, ks=ks))
     if drm:
         parts.append(build_part("드럼", instrument.UnpitchedPercussion(), drm, clef.PercussionClef(), ts, end, drums=True))
-    add_tempo(parts[0], R.tempo_marks(an, bpm, off), measure.compound)     # 곡 중간 빠르기 바뀜 (rhythm.fix_sections)
+    tempo_marks = [(0, bpm)] if an.get("printed_meter") else R.tempo_marks(an, bpm, off)
+    add_tempo(parts[0], tempo_marks, measure.compound, precise=bool(an.get("printed_meter")))
     segs = ch.shifted(segs, off)
     for p in parts:
         score.insert(0, p)
@@ -977,6 +987,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     add_ottava(score)
     TP.tidy(score)
     balance.write_midi(score, out.with_suffix(".mid"), TP.click_part(xs, score) if xs else None, xs)      # 3-7: 코드 이름을 넣기 전에 (넣은 뒤면 화음으로 울린다)
+    if (an.get("printed_meter") or {}).get("tracked_subdivision") == "eighth" and pno and not (voc or gtr or bas or drm):
+        balance.write_piano_events(out.with_suffix(".mid"), pno, bpm)
     # 임시표는 코드 이름을 넣기 전에 (넣은 뒤면 'C#m' 의 G# 이 마디 안 임시표로 세어져 뒤의 G 에 ♮ 가 붙는다),
     # 마디마다 따로 (앞 마디 D# 때문에 다음 마디 D 에 ♮ 를 붙이지 않게)
     for p in score.parts:

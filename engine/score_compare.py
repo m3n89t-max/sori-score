@@ -63,6 +63,13 @@ def read(path: str | Path) -> dict:
         s = s.toSoundingPitch()
     except Exception:  # noqa: BLE001
         pass
+    try:
+        # A tie continuation is not another attack, but its duration is part
+        # of the sustained note. Skipping continuations without joining them
+        # made the same performance score differently after re-barring.
+        s = s.stripTies(inPlace=False)
+    except Exception:  # noqa: BLE001 — malformed imported ties remain reviewable
+        pass
     tm = _tempo_map(s)
     parts = []
     for i, p in enumerate(s.parts):
@@ -114,10 +121,13 @@ HOP = 0.25
 def _frames(notes, end, hop=HOP, bass=True):
     """hop 초 칸마다 음이름 12 (+ 낮은 음(베이스) 음이름 12), 울린 길이로 무게."""
     import numpy as np
-    n = int(end / hop) + 2
+    # Equivalent tempo/duration fractions can differ by floating-point noise.
+    # Do not move an attack one whole comparison frame at an exact boundary.
+    frame = lambda t: int(np.floor(max(0.0, t) / hop + 1e-8))
+    n = frame(end) + 2
     F = np.zeros((24 if bass else 12, n))
     for t, m, d, _ in notes:
-        a, b = int(max(0, t) / hop), int(max(0, t + max(d, hop)) / hop) + 1
+        a, b = frame(t), frame(t + max(d, hop)) + 1
         F[m % 12, a:b] += 1
         if bass and m < 52:
             F[12 + m % 12, a:b] += 1

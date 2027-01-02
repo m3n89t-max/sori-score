@@ -526,6 +526,8 @@ def build_sheet(sheet: dict, name: str, sources=None) -> dict:
         "version": A.VERSION,
         "tpb": TPB,
         "origin": "sheet",
+        **({"written_xml": sheet["written_xml"], "written_parts": sheet["written_parts"],
+            "preserve_written_notation": True} if sheet.get("written_xml") else {}),
         "sources": present if piano else sorted(set(present) | {"guitar"}),
         "grid": {"beats": beats, "origin": 0, "num_beats": num_beats, "tab_shift": 0, "tempo": tempo,
                  **({"compound": True} if sheet.get("time_signature") in ("6/8", "12/8") else {})},

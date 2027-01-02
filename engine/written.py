@@ -81,9 +81,22 @@ def _pitches(n) -> list[int]:
     return sorted(p.midi for p in getattr(n, "pitches", ()))
 
 
-def _events(part, starts) -> list:
+def _events(part, starts, preserve: bool = False) -> list:
     """(틱, 길이, [음]) — 마디 안에서 같은 때 시작한 음은 하나로."""
     by: dict[int, list] = {}
+    if preserve:
+        try:
+            part = part.stripTies(inPlace=False)
+        except Exception:  # noqa: BLE001 — keep readable heads if a tie is malformed
+            pass
+        groups = {}
+        for m, s0 in zip(_measures(part), starts):
+            for o, n, _ in _items(m):
+                ps = _pitches(n)
+                if ps and not (n.tie is not None and n.tie.type in ("stop", "continue")):
+                    key = s0 + int(round(o * TPB)), int(round(float(n.quarterLength) * TPB))
+                    groups.setdefault(key, set()).update(ps)
+        return [(t, length, sorted(ps)) for (t, length), ps in sorted(groups.items())]
     for m, s0 in zip(_measures(part), starts):
         for o, n, _ in _items(m):
             ps = _pitches(n)
@@ -339,14 +352,17 @@ def build(an: dict, arrangement: str, instrument_key: str, out, title: str = "�
     starts, t = [], 0
     for m in first:
         starts.append(t)
-        t += int(round(float(m.duration.quarterLength or m.barDuration.quarterLength) * TPB))
+        length = m.barDuration.quarterLength if an.get("preserve_written_notation") else (m.duration.quarterLength or m.barDuration.quarterLength)
+        t += int(round(float(length) * TPB))
     off_bars = sorted({i + 1 for p in score.parts for i, m in enumerate(_measures(p))      # 박자표와 길이가 다른 마디
-                       if 0 < i < len(first) - 1 and abs(float(m.highestTime) - float(m.barDuration.quarterLength)) > 0.01})
+                       if (an.get("preserve_written_notation") or 0 < i < len(first) - 1)
+                       and abs(float(m.highestTime) - float(m.barDuration.quarterLength)) > 0.01})
     for p in score.parts:
         for i, m in enumerate(_measures(p)):
-            if _mend_tuplets(m):
-                off_bars = sorted({*off_bars, i + 1})
-            _squeeze(m)
+            if not an.get("preserve_written_notation"):
+                if _mend_tuplets(m):
+                    off_bars = sorted({*off_bars, i + 1})
+                _squeeze(m)
     if list(score.parts[0].recurse().getElementsByClass(m21tempo.MetronomeMark)):      # 빠르기표는 맨 위 파트에만
         for p in list(score.parts)[1:]:
             for x in list(p.recurse().getElementsByClass(m21tempo.MetronomeMark)):
@@ -364,10 +380,11 @@ def build(an: dict, arrangement: str, instrument_key: str, out, title: str = "�
         score.remove(old)
     score.insert(0, md)
 
-    evs = {r: _events(p, starts) for r, p in zip(roles, score.parts)}
+    evs = {r: _events(p, starts, bool(an.get("preserve_written_notation"))) for r, p in zip(roles, score.parts)}
     if not any(evs.values()):
         raise RuntimeError("악보에서 음표를 찾지 못했습니다")
-    score.write("musicxml", fp=str(out.with_suffix(".musicxml")))
+    score.write("musicxml", fp=str(out.with_suffix(".musicxml")),
+                makeNotation=not an.get("preserve_written_notation"))
     for c in list(score.recurse().getElementsByClass(harmony.ChordSymbol)):
         c.activeSite.remove(c)                            # 코드 이름은 소리 나지 않게 (balance.write_midi)
     try:

@@ -310,6 +310,8 @@ def _arrange_song(an: dict, out_base: Path, arrangement: str, instrument: str, l
     else:
         summary = _arrange(an, out_base, arrangement, instrument, levels.base(level), title, parts, rest, shift)
     summary["edits"] = E.describe(edits)
+    from engine_version import ENGINE_VERSION
+    summary["engine_version"] = ENGINE_VERSION
     if shift:
         summary["transpose"] = shift
         E.note_shift(summary.get("parts_json"), shift)
@@ -427,6 +429,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
             res = run(src, workdir, arrangement, instrument, level, title, device, progress, parts, chord_sheet, sources,
                       None, lyrics_sheet, multi_model)
             res["summary"]["video_score_failed"] = str(e)[:200]
+            res["summary"]["origin"] = "audio"
             return res
     if Path(src).suffix.lower() in SHEET_EXT | IMAGE_EXT:
         return run_sheet(src, workdir, arrangement, instrument, level, title, progress, parts, chord_sheet, sources, pages,
@@ -447,6 +450,13 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
 
     stage("extracting", "소리 추출")
     wav = extract_audio(src, work / "input.wav")
+    printed_meter = None
+    if level == "faithful" and src.suffix.lower() in VIDEO_EXT and not analysis_only:
+        try:
+            import video_sheet
+            printed_meter = video_sheet.read_meter(src, work / "printed_meter")
+        except Exception as e:  # noqa: BLE001 — a video need not contain notation
+            print(f"[pipeline] printed meter unavailable: {e!r}", file=sys.stderr)
 
     levels, faint = None, False
     if asked == ["guitar"]:
@@ -564,7 +574,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
                  multi_notes=None if (lead_notes or piano_notes) else notes, lead_notes=lead_notes,
                  piano_notes=piano_notes, words=words, guitar_notes=gtr_notes, heard_parts=heard_parts,
                  weak_low=weak, low_notes=low_notes,
-                 mix_beats=faint)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
+                 mix_beats=faint, printed_meter=printed_meter)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
     if multi_by in ("yourmt3", "basic_pitch", "yourmt3-lead"):   # 합주·멜로디 악기 곡의 군더더기 음 정리 (cleanup.py)
         import cleanup
         cleanup.clean_analysis(an)
@@ -616,6 +626,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
                         "filled": {k: v.get("notes", 0) for k, v in (an.get("filled") or {}).items()}, "ai_review": an.get("ai_review"), "verify": an.get("verify"), "stem_levels": levels, "multi": multi_by, "lead": an.get("lead"),
                         "engines": engines_used(srcs, multi_by, "ours-guitar" if gtr_notes else None, lead_by, heard_parts), "lyrics": len(an.get("lyrics") or []), "lyrics_sheet": an.get("lyrics_sheet"),
                         "tempo_fix": an.get("tempo_fix", 1.0),
+                        "printed_meter": an.get("printed_meter"),
                         "instrument": instrument, "level": level},
             "timings": secs}
 
@@ -657,7 +668,13 @@ def run_sheet(src: str | Path, workdir: str | Path, arrangement: str, instrument
         th = threading.Thread(target=hear, daemon=True)
         th.start()
         stage("extracting", "영상 속 악보 읽기 · 소리 채보")
-        sheet = VS.read(src, work)
+        try:
+            sheet = VS.read(src, work)
+        except Exception:
+            # Finish the in-flight GPU pass before starting audio fallback.
+            # Two concurrent passes in one container can exhaust GPU memory.
+            th.join()
+            raise
         stage("transcribing", "음표·코드 정리 · 악보와 소리 맞추기")
         an = SI.build_sheet(sheet, src.name, sources)
         th.join()

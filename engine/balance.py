@@ -13,6 +13,41 @@ LEVELS = {"melody": 112, "harmony": 78, "bass": 80, "drums": 66, "accomp": 68}
 MIN_GAP = 2          # 반주의 맨 위 음은 멜로디보다 적어도 이만큼(반음) 아래
 
 
+def write_piano_events(path: str | Path, events: list, bpm: float, tpb: int = 960) -> None:
+    """Export the performed piano events without notation-generated reattacks.
+
+    Splitting a chord over new barlines can make the notation library emit an
+    extra note-on at a tie continuation. The event timeline is authoritative.
+    """
+    import mido
+    by_pitch = {}
+    for t, length, ps in events:
+        for pitch in ps:
+            key = int(pitch), int(t)
+            by_pitch[key] = max(by_pitch.get(key, 0), int(length))
+    pitched = {}
+    for (pitch, t), length in by_pitch.items():
+        pitched.setdefault(pitch, []).append((t, length))
+    messages = []
+    for pitch, notes in pitched.items():
+        notes.sort()
+        for i, (t, length) in enumerate(notes):
+            end = min(t + length, notes[i + 1][0]) if i + 1 < len(notes) else t + length
+            if t < 0 or end <= t:
+                continue
+            messages += [(t, 1, pitch), (end, 0, pitch)]
+    mf = mido.MidiFile(ticks_per_beat=tpb)
+    track = mido.MidiTrack(); mf.tracks.append(track)
+    track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm)))
+    track.append(mido.MetaMessage("time_signature", numerator=6, denominator=8))
+    track.append(mido.Message("program_change", program=0))
+    last = 0
+    for t, on, pitch in sorted(messages):
+        track.append(mido.Message("note_on" if on else "note_off", note=pitch, velocity=90 if on else 0, time=t - last))
+        last = t
+    mf.save(str(path))
+
+
 def keep_under(accomp, line, lo: int = 40):
     """멜로디가 울리는 동안의 반주: 멜로디에 닿는 위쪽 음을 뺀다(화음은 2음 이상 남김, 한 음은 옥타브 아래로).
     멜로디 자체가 낮아(첼로 등) 반주 절반 이상이 아래로 들어갈 수 없으면 원래대로 둔다."""

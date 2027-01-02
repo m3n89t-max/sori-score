@@ -164,7 +164,7 @@ image = (
     .pip_install("pypdfium2==4.30.0")
     .pip_install("anthropic==2.22.0")
     .add_local_dir(str(ENGINE_DIR), remote_path=REMOTE_ENGINE,
-                   ignore=["__pycache__", "*.pyc", "weights", "*.wav", "*.mp3"])
+                   ignore=["__pycache__", "**/__pycache__/**", "*.pyc", "**/*.pyc", "tests", "weights", "*.wav", "*.mp3"])
 )
 
 # 합주곡 채보(3-8): 다악기 모델 YourMT3+ (Apache-2.0, 허깅페이스 스페이스). 의존성이 달라 이미지를 따로 둔다.
@@ -627,6 +627,7 @@ def process_job(job_id: str) -> dict:
         jobs_volume.commit()
         shutil.rmtree(work, ignore_errors=True)
         return _set_status(job_id, status="done", progress=100, message="완료", eta_seconds=0, files=files, sound=kept.exists(),
+                           origin=res["summary"].get("origin", st.get("origin", "audio")),
                            summary=res["summary"], timings=res["timings"], seconds=round(_now() - started, 1))
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
@@ -992,7 +993,10 @@ def api():
 
     @web.get("/health")
     def health():
-        return {"ok": True, "gpu": GPU or "cpu", "origins": origins}
+        import sys
+        sys.path.insert(0, REMOTE_ENGINE)
+        from engine_version import ENGINE_VERSION
+        return {"ok": True, "gpu": GPU or "cpu", "origins": origins, "engine_version": ENGINE_VERSION}
 
     @web.get("/quota/{quota_id}", dependencies=[Depends(auth)])
     def get_quota(quota_id: str):

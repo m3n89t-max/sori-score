@@ -291,12 +291,14 @@ def _limits(systems: list[list[Staff]], i: int, h: int) -> tuple[float, float]:
     return above, below
 
 
-def follow(video: str | Path, fps: float = FPS, tab: bool = False) -> list[Strip]:
+def follow(video: str | Path, fps: float = FPS, tab: bool = False, max_seconds: float | None = None) -> list[Strip]:
     """화면의 악보 줄을 시간을 따라 추적. tab=True 면 오선 대신 TAB(6줄) 보표만."""
     want = 6 if tab else 5
     active: list[Strip] = []
     done: list[Strip] = []
     for t, rgb in frames(video, fps):
+        if max_seconds is not None and t > max_seconds:
+            break
         systems = find_systems(rgb)
         if tab:                                   # 오선+TAB 한 단(레슨 영상)에서도 TAB 보표만 따로 (위아래 경계는 이웃 보표)
             systems = [[q] for q in sorted((q for sy in systems for q in sy), key=lambda q: q.top)]
@@ -413,16 +415,54 @@ def erase_digits(image: Path, out: Path) -> int:
     return n
 
 
-def extract(video: str | Path, out_dir: str | Path, fps: float = FPS, tab: bool = False) -> list[Strip]:
+def extract(video: str | Path, out_dir: str | Path, fps: float = FPS, tab: bool = False,
+            max_seconds: float | None = None) -> list[Strip]:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    strips = follow(video, fps, tab)
+    strips = follow(video, fps, tab, max_seconds)
     for i, s in enumerate(strips):
         s.image = out / f"s{i:03d}.png"
         # TAB 은 직접 읽으므로(tab_read) 줄이지 않는다: 작은 숫자가 뭉개지면 5·6, 0·1 을 헷갈린다
         clean(s, max(OUT_SPACE, s.space) if tab else OUT_SPACE).save(s.image, dpi=(300, 300))
         s.obs = []
     return strips
+
+
+def read_meter(video: str | Path, work: Path) -> str | None:
+    """Read corroborated compound signatures from the start of a score video.
+
+    No digit erasure: signature and tuplet numbers are musical material too.
+    Ordinary videos and conflicting readings leave the audio grid alone.
+    """
+    from collections import Counter
+    from music21 import converter, meter
+    from PIL import Image
+    import sheet_import as SI
+    strips = extract(video, work / "strips", fps=1.0, max_seconds=12)
+    if not strips:
+        return None
+    inputs = []
+    for i, s in enumerate(strips[:2]):
+        for scale in (0.6, 0.75):
+            with Image.open(s.image) as im:
+                dst = work / f"meter_{i}_{scale}.png"
+                im.resize((round(im.width * scale), round(im.height * scale)), Image.Resampling.LANCZOS).save(dst, dpi=(300, 300))
+                inputs.append(dst)
+    votes = Counter()
+    for f in SI.recognize_each(inputs, work / "omr", timeout=150):
+        if f is None:
+            continue
+        try:
+            sigs = {t.ratioString for t in converter.parse(str(f)).recurse().getElementsByClass(meter.TimeSignature)}
+            if len(sigs) == 1:
+                votes.update(sigs)
+        except Exception:  # noqa: BLE001 — visual evidence is optional
+            continue
+    if votes:
+        signature, n = votes.most_common(1)[0]
+        if signature == "6/8" and n >= 2 and n == sum(votes.values()):
+            return signature
+    return None
 
 
 # ---------- 8va / 8vb -----------------------------------------------------------------------------------------------
@@ -580,7 +620,7 @@ def join(strips: list[Strip], files: list[Path | None]) -> dict:
                     signature = sig.ratioString
             length = max((float(ms[b].highestTime) for ms in raw if b < len(ms)), default=beats_per_bar)
             k = beats_per_bar / length if length > beats_per_bar + 0.01 else 1.0
-            if abs(length - beats_per_bar) > 0.01 and bar_no > 1:
+            if abs(length - beats_per_bar) > 0.01 and (bar_no > 1 or length > beats_per_bar):
                 check.append(bar_no)
             size = int(round(beats_per_bar * TPB))
             for i, ms in enumerate(cooked):
@@ -754,22 +794,75 @@ def read(video: str | Path, work: str | Path) -> dict:
             return tab_join(tabs)
     if not strips:
         raise RuntimeError("영상에서 악보를 찾지 못했습니다")
-    plain = work / "omr_in"                   # 손가락 번호를 지운 사본으로 읽는다 (8va 선 찾기는 원래 그림으로)
-    plain.mkdir(parents=True, exist_ok=True)
-    inputs = []
-    for s in strips:
-        dst = plain / s.image.name
-        try:
-            erase_digits(s.image, dst)
-        except Exception as e:  # noqa: BLE001
-            print(f"[video_sheet] digit erase skipped: {e!r}")
-            dst = s.image
-        inputs.append(dst)
+    # Tuplet numbers and fingering digits cannot safely be distinguished by size.
+    # A literal video-score request must retain the printed marks.
+    inputs = [s.image for s in strips]
     files = SI.recognize_each(inputs, work / "omr")
     files = retry_incomplete(strips, files, work)
     if sum(f is not None for f in files) < 0.5 * len(strips):
         raise RuntimeError("영상 속 악보가 흐려서 절반 넘게 읽지 못했습니다")
-    return join(strips, files)
+    result = join(strips, files)
+    info = result["info"]
+    if info["unread_systems"] or len(info["check_bars"]) > info["bars"] * 0.25:
+        raise RuntimeError(f"영상 악보 {info['bars']}마디 중 {len(info['check_bars'])}마디의 리듬을 안정적으로 읽지 못했습니다. 원본 그대로의 채보 품질을 확인할 수 없습니다")
+    xml = join_notation(strips, files, work / "recognized.musicxml")
+    if xml is None:
+        raise RuntimeError("영상 악보의 보표를 모두 읽지 못해 원본 표기를 보존할 수 없습니다")
+    result["written_xml"] = xml
+    result["written_parts"] = max(s.staves for s in strips)
+    result["info"]["notation_preserved"] = True
+    return result
+
+
+def join_notation(strips: list[Strip], files: list[Path | None], out: Path) -> str | None:
+    """Keep OMR voices, ties, tuplets and individual durations across systems.
+
+    The event representation is still kept for other arrangements and alignment;
+    faithful output uses this notation instead of quantizing it a second time.
+    Incomplete systems cannot silently disappear from a literal copy.
+    """
+    import copy
+    from music21 import converter, layout, meter, stream
+    scores = []
+    for s, f in zip(strips, files):
+        if f is None:
+            return None
+        score = converter.parse(str(f))
+        if len(score.parts) != s.staves:
+            return None
+        scores.append(score)
+    count = len(scores[0].parts)
+    if any(len(s.parts) != count for s in scores):
+        return None
+    joined = stream.Score()
+    parts = []
+    for i, source in enumerate(scores[0].parts):
+        part = stream.PartStaff(id=f"staff{i + 1}") if isinstance(source, stream.PartStaff) else stream.Part(id=f"part{i + 1}")
+        part.partName = source.partName
+        joined.insert(0, part)
+        parts.append(part)
+    bar, at, length = 0, 0.0, 4.0
+    for score in scores:
+        rows = [list(p.getElementsByClass(stream.Measure)) for p in score.parts]
+        if len({len(ms) for ms in rows}) != 1:
+            return None
+        for b in range(len(rows[0])):
+            bar += 1
+            for ms in rows:
+                sig = ms[b].getElementsByClass(meter.TimeSignature).first()
+                if sig is not None:
+                    length = float(sig.barDuration.quarterLength)
+            for part, ms in zip(parts, rows):
+                m = copy.deepcopy(ms[b])
+                m.number, m.numberSuffix = bar, None
+                for el in list(m.recurse().getElementsByClass(layout.LayoutBase)):
+                    el.activeSite.remove(el)
+                part.insert(at, m)
+            at += length
+    if count == 2 and all(isinstance(p, stream.PartStaff) for p in parts):
+        joined.insert(0, layout.StaffGroup(parts, symbol="brace", barTogether=True))
+    joined.write("musicxml", fp=str(out), makeNotation=False)
+    return out.read_text(encoding="utf-8")
 
 
 if __name__ == "__main__":

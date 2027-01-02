@@ -211,6 +211,35 @@ def fix_rolls(grid, notes: list, audio: str):
     return _six_eight(big, odd)
 
 
+def from_printed(grid, notes: list, signature: str):
+    """Resolve quarter/eighth ambiguity using a visible signature AND bass pulse evidence.
+
+    A fast waltz alone is insufficient. Run before quantization so original note
+    times, not already rounded durations, are mapped onto the compound grid.
+    """
+    if signature != "6/8" or grid.compound or grid.num_beats != 3 or len(notes) < 80:
+        return grid
+    b = np.asarray(grid.beats, float)[int(grid.origin):]
+    candidates = []
+    for factor in (1, 2):
+        q = b[::factor]
+        if len(q) < MIN_BEATS:
+            continue
+        triple, beat = rolls([n[:3] for n in notes], q)
+        if triple >= ROLL and triple >= ROLL_OVER * beat:
+            candidates.append((triple / max(beat, 0.1), factor, q))
+    if not candidates:
+        return grid
+    _, factor, q = max(candidates, key=lambda x: x[0])
+    big = np.interp(np.arange(0, len(q) - 1, 1.5), np.arange(len(q)), q)
+    result = _six_eight(big, 0)
+    if factor == 2:
+        result.source_grid = grid
+    result.printed_meter = {"signature": signature, "tracked_subdivision": "eighth" if factor == 2 else "quarter",
+                            "quarter_tempo": grid.tempo / factor}
+    return result
+
+
 def fix(grid, stems: str | Path, heard: dict | None = None):
     """셋으로 나뉘는 곡이면 6/8 로 바로잡은 새 grid(박 = 4분음표, 큰 박 두 개에 세 개), 아니면 받은 그대로."""
     heard = _sources(Path(stems)) if heard is None else heard

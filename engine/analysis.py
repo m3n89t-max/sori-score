@@ -60,7 +60,8 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
           mix: str | Path | None = None, device: str = "cpu", multi_notes: list | None = None,
           lead_notes: list | None = None, piano_notes: list | None = None, words: list | None = None,
           guitar_notes: list | None = None, heard_parts: dict | None = None,
-          weak_low: list | None = None, low_notes: list | None = None, mix_beats: bool = False) -> dict:
+          weak_low: list | None = None, low_notes: list | None = None, mix_beats: bool = False,
+          printed_meter: str | None = None) -> dict:
     """sources: the parts the song has (subset of SOURCES). A stem that is not wanted, or whose file is missing
     (guitar solo: no separation), is simply empty. raw_gp5 None = no guitar: the beat grid then comes from the
     whole mix (mix). Vocals also get their lyrics (lyrics.py, Whisper) as "lyrics": [[tick, syllable], ...].
@@ -121,6 +122,8 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
             grid = compound.fix_thirds(grid, [n[0] for n in solo])
             if solo and multi_notes is None:      # 낮은 음이 1.5박마다 오는 3/4 → 6/8
                 grid = compound.fix_rolls(grid, solo, str(mix or stems / "input.wav"))
+            if piano_notes and multi_notes is None and printed_meter:
+                grid = compound.from_printed(grid, piano_notes, printed_meter)
         if alone and "drums" not in heard:         # 느려졌다 되돌아오는 독주: 박·마디 첫 박을 음표에서 다시
             grid = SO.barlines(grid, guitar_notes)
         grid.backbeat = steady.backbeat(heard, grid)
@@ -221,6 +224,8 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
     an = {
         "version": VERSION,
         "preserve_heard_pitches": True,   # 새 채보부터 적용. 기존 작업의 음 번호와 수정 기록은 유지한다
+        **({"printed_meter": grid.printed_meter} if getattr(grid, "printed_meter", None) else {}),
+        **({"raw_piano": [list(n) for n in piano_notes]} if piano_notes and getattr(grid, "printed_meter", None) else {}),
         "tpb": TPB,
         "sources": sorted(want),
         **({"heard": sorted(heard_parts)} if heard_parts else {}),   # 스템이 아니라 곡 전체에서 다악기 모델이 들은 파트
