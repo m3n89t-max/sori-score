@@ -451,10 +451,12 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
     stage("extracting", "소리 추출")
     wav = extract_audio(src, work / "input.wav")
     printed_meter = None
+    meter_evidence = None
     if level == "faithful" and src.suffix.lower() in VIDEO_EXT and not analysis_only:
         try:
             import video_sheet
-            printed_meter = video_sheet.read_meter(src, work / "printed_meter")
+            meter_evidence = video_sheet.read_meter(src, work / "printed_meter", details=True)
+            printed_meter = meter_evidence.get('signature') if meter_evidence else None
         except Exception as e:  # noqa: BLE001 — a video need not contain notation
             print(f"[pipeline] printed meter unavailable: {e!r}", file=sys.stderr)
 
@@ -574,7 +576,7 @@ def run(src: str | Path, workdir: str | Path, arrangement: str = "score", instru
                  multi_notes=None if (lead_notes or piano_notes) else notes, lead_notes=lead_notes,
                  piano_notes=piano_notes, words=words, guitar_notes=gtr_notes, heard_parts=heard_parts,
                  weak_low=weak, low_notes=low_notes,
-                 mix_beats=faint, printed_meter=printed_meter)   # 운지·멜로디·베이스·드럼·피아노·코드·가사
+                 mix_beats=faint, printed_meter=printed_meter, meter_evidence=meter_evidence)
     if multi_by in ("yourmt3", "basic_pitch", "yourmt3-lead"):   # 합주·멜로디 악기 곡의 군더더기 음 정리 (cleanup.py)
         import cleanup
         cleanup.clean_analysis(an)

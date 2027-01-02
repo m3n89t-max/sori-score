@@ -428,14 +428,14 @@ def extract(video: str | Path, out_dir: str | Path, fps: float = FPS, tab: bool 
     return strips
 
 
-def read_meter(video: str | Path, work: Path) -> str | None:
+def read_meter(video: str | Path, work: Path, details: bool = False):
     """Read corroborated compound signatures from the start of a score video.
 
     No digit erasure: signature and tuplet numbers are musical material too.
     Ordinary videos and conflicting readings leave the audio grid alone.
     """
     from collections import Counter
-    from music21 import converter, meter
+    from music21 import converter, meter, stream
     from PIL import Image
     import sheet_import as SI
     strips = extract(video, work / "strips", fps=1.0, max_seconds=12)
@@ -449,11 +449,16 @@ def read_meter(video: str | Path, work: Path) -> str | None:
                 im.resize((round(im.width * scale), round(im.height * scale)), Image.Resampling.LANCZOS).save(dst, dpi=(300, 300))
                 inputs.append(dst)
     votes = Counter()
-    for f in SI.recognize_each(inputs, work / "omr", timeout=150):
+    counts = []
+    for i, f in enumerate(SI.recognize_each(inputs, work / "omr", timeout=150)):
         if f is None:
             continue
         try:
-            sigs = {t.ratioString for t in converter.parse(str(f)).recurse().getElementsByClass(meter.TimeSignature)}
+            score = converter.parse(str(f))
+            sigs = {t.ratioString for t in score.recurse().getElementsByClass(meter.TimeSignature)}
+            if i < 2 and len(score.parts) == getattr(strips[0], 'staves', len(score.parts)):
+                sizes = {len(p.getElementsByClass(stream.Measure)) for p in score.parts}
+                if len(sizes) == 1:counts.append(next(iter(sizes)))
             if len(sigs) == 1:
                 votes.update(sigs)
         except Exception:  # noqa: BLE001 — visual evidence is optional
@@ -461,7 +466,11 @@ def read_meter(video: str | Path, work: Path) -> str | None:
     if votes:
         signature, n = votes.most_common(1)[0]
         if signature == "6/8" and n >= 2 and n == sum(votes.values()):
-            return signature
+            evidence = {'signature':signature}
+            if (len(strips)>1 and len(counts)==2 and counts[0]==counts[1] and
+                    0 < strips[1].t0-strips[0].t1 <= 2 and strips[0].t0 < 4):
+                evidence.update(opening_bars=counts[0],transition_seconds=strips[1].t0)
+            return evidence if details else signature
     return None
 
 

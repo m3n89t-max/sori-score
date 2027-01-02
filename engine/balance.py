@@ -13,7 +13,7 @@ LEVELS = {"melody": 112, "harmony": 78, "bass": 80, "drums": 66, "accomp": 68}
 MIN_GAP = 2          # 반주의 맨 위 음은 멜로디보다 적어도 이만큼(반음) 아래
 
 
-def write_piano_events(path: str | Path, events: list, bpm: float, tpb: int = 960) -> None:
+def write_piano_events(path: str | Path, events: list, bpm: float, tpb: int = 960, tempo_marks=None) -> None:
     """Export the performed piano events without notation-generated reattacks.
 
     Splitting a chord over new barlines can make the notation library emit an
@@ -38,12 +38,13 @@ def write_piano_events(path: str | Path, events: list, bpm: float, tpb: int = 96
             messages += [(t, 1, pitch), (end, 0, pitch)]
     mf = mido.MidiFile(ticks_per_beat=tpb)
     track = mido.MidiTrack(); mf.tracks.append(track)
-    track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm)))
     track.append(mido.MetaMessage("time_signature", numerator=6, denominator=8))
     track.append(mido.Message("program_change", program=0))
+    timeline = [(int(round(q*tpb)),-1,mido.MetaMessage('set_tempo',tempo=mido.bpm2tempo(b))) for q,b in (tempo_marks or [(0,bpm)])]
+    timeline += [(t,on,mido.Message('note_on' if on else 'note_off',note=pitch,velocity=90 if on else 0)) for t,on,pitch in sorted(messages)]
     last = 0
-    for t, on, pitch in sorted(messages):
-        track.append(mido.Message("note_on" if on else "note_off", note=pitch, velocity=90 if on else 0, time=t - last))
+    for t,order,message in sorted(timeline,key=lambda x:(x[0],x[1])):
+        track.append(message.copy(time=t-last))
         last = t
     mf.save(str(path))
 

@@ -61,7 +61,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
           lead_notes: list | None = None, piano_notes: list | None = None, words: list | None = None,
           guitar_notes: list | None = None, heard_parts: dict | None = None,
           weak_low: list | None = None, low_notes: list | None = None, mix_beats: bool = False,
-          printed_meter: str | None = None) -> dict:
+          printed_meter: str | None = None, meter_evidence: dict | None = None) -> dict:
     """sources: the parts the song has (subset of SOURCES). A stem that is not wanted, or whose file is missing
     (guitar solo: no separation), is simply empty. raw_gp5 None = no guitar: the beat grid then comes from the
     whole mix (mix). Vocals also get their lyrics (lyrics.py, Whisper) as "lyrics": [[tick, syllable], ...].
@@ -124,6 +124,9 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
                 grid = compound.fix_rolls(grid, solo, str(mix or stems / "input.wav"))
             if piano_notes and multi_notes is None and printed_meter:
                 grid = compound.from_printed(grid, piano_notes, printed_meter)
+                if getattr(grid, 'printed_meter', None) and meter_evidence:
+                    import piano_fidelity as PF
+                    grid = PF.regrid(grid, piano_notes, meter_evidence)
         if alone and "drums" not in heard:         # 느려졌다 되돌아오는 독주: 박·마디 첫 박을 음표에서 다시
             grid = SO.barlines(grid, guitar_notes)
         grid.backbeat = steady.backbeat(heard, grid)
@@ -245,6 +248,7 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         "bass": bass,
         "drums": drums,
         "piano": piano,
+        **({'piano_fidelity_v2':True,'piano_left':PF.left_hand(piano)} if getattr(grid,'piano_fidelity_v2',False) else {}),
         **({"rolled": sorted({grid.ticks(s) for s in rolls})} if rolls and (alone or piano_notes and "piano" in want) else {}),
         **({"tuning": tuned} if tuned and tuned != "standard" else {}),   # 물결표
         "lyrics": lyr,
@@ -254,6 +258,8 @@ def build(stems: str | Path, raw_gp5: str | Path | None, tab_dir: str | Path, so
         "key": [key.tonic, key.mode],
         "chord_alts": [getattr(s, "alts", []) for s in segs],   # 코드마다 후보 3개 [근음, 장·단, 점수] (review.py)
     }
+    if an.get('piano_fidelity_v2'):
+        PF.held_chords(an)
     rhythm.fix_tempo(an)      # 3-1: half/double tempo check, applied to every part at once
     rhythm.fix_sections(an)   # 곡 중간 빠르기 바뀜: 16분투성이 구간만 두 배로 (한 빠르기로 잡힌 박자 추적 보정)
     an["grid"]["meters"] = rhythm.repeat_meters(an) or an["grid"]["meters"]   # 4/4 속 3/4 네 마디 (여섯 박 되풀이)

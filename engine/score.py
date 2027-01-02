@@ -454,16 +454,19 @@ def _mark(bpm: float, compound: bool, precise: bool = False):
     return m21tempo.MetronomeMark(number=bpm)
 
 
-def add_tempo(part, marks, compound: bool = False, precise: bool = False) -> None:
+def add_tempo(part, marks, compound: bool = False, precise: bool = False, playback_before: float = 0) -> None:
     """빠르기표 [(박, bpm)]. 이미 마디로 나뉜 파트(two_voice_part)는 그 마디 안에 넣는다 — 파트에 바로 넣으면
     MusicXML 로 나가지 않아 피아노 악보에 빠르기가 안 적히고 늘 120 으로 재생됐다."""
     bars = list(part.getElementsByClass(stream.Measure))
     for q, b in marks:
+        mark = m21tempo.MetronomeMark(numberSounding=b) if q < playback_before else _mark(b, compound, precise)
+        if playback_before and q == playback_before:
+            mark.text = 'A tempo'
         home = next((m for m in reversed(bars) if m.offset <= q), None)
         if home is None:
-            part.insert(q, _mark(b, compound, precise))
+            part.insert(q, mark)
         else:
-            home.insert(q - home.offset, _mark(b, compound, precise))
+            home.insert(q - home.offset, mark)
 
 
 def sound_octave_lower(part) -> None:
@@ -926,7 +929,14 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         parts.append(build_part(v_name, v_inst, voc, clef.TrebleClef(), ts, end, ks=ks, lyrics=lyr))
         if k == 12:                 # 남자 노래: 보이는 자리는 그대로, 높이음자리표 아래 8 (한 옥타브 낮게 소리남) — 실음으로 적는다
             sound_octave_lower(parts[-1])
-    if pno and not own:   # 큰보표: 가운데 도(60)부터 오른손
+    if pno and not own and an.get('piano_fidelity_v2') and level=='faithful':
+        import piano_fidelity as PF
+        rh,lh = R.written_hands(an,pno,off)
+        ps_r = PF.staff('피아노',rh,clef.TrebleClef(),ts,end,ks)
+        ps_l = PF.staff('피아노',lh,clef.BassClef(),ts,end,ks)
+        parts += [ps_r,ps_l]
+        groups.append(layout.StaffGroup([ps_r,ps_l],name='피아노',abbreviation='Pno.',symbol='brace',barTogether=True))
+    elif pno and not own:   # 큰보표: 가운데 도(60)부터 오른손
         # 오른손: 멜로디(꼬리 위)와 반주(꼬리 아래)를 나눠 적는다 (rhythm.piano_melody — 편곡의 멜로디와 같은 규칙)
         timing_scale = 2 if not an.get("piano_left") and (an.get("printed_meter") or {}).get("tracked_subdivision") == "eighth" else 1
         hand_input = [(t * timing_scale, length * timing_scale, ps) for t, length, ps in pno]
@@ -970,8 +980,12 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
         parts.append(build_part("베이스", instrument.ElectricBass(), bas, clef.Bass8vbClef(), ts, end, ks=ks))
     if drm:
         parts.append(build_part("드럼", instrument.UnpitchedPercussion(), drm, clef.PercussionClef(), ts, end, drums=True))
-    tempo_marks = [(0, bpm)] if an.get("printed_meter") else R.tempo_marks(an, bpm, off)
-    add_tempo(parts[0], tempo_marks, measure.compound, precise=bool(an.get("printed_meter")))
+    rubato = (an.get('printed_meter') or {}).get('rubato_tempo_marks')
+    tempo_marks = [(q,b*bpm/an['printed_meter']['quarter_tempo']) for q,b in rubato] if rubato else [(0,bpm)] if an.get('printed_meter') else R.tempo_marks(an,bpm,off)
+    add_tempo(parts[0], tempo_marks, measure.compound, precise=bool(an.get("printed_meter")),playback_before=rubato[-1][0] if rubato else 0)
+    if rubato:
+        from music21 import expressions
+        parts[0].getElementsByClass(stream.Measure).first().insert(0,expressions.TextExpression('Rubato'))
     segs = ch.shifted(segs, off)
     for p in parts:
         score.insert(0, p)
@@ -988,7 +1002,7 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     TP.tidy(score)
     balance.write_midi(score, out.with_suffix(".mid"), TP.click_part(xs, score) if xs else None, xs)      # 3-7: 코드 이름을 넣기 전에 (넣은 뒤면 화음으로 울린다)
     if (an.get("printed_meter") or {}).get("tracked_subdivision") == "eighth" and pno and not (voc or gtr or bas or drm):
-        balance.write_piano_events(out.with_suffix(".mid"), pno, bpm)
+        balance.write_piano_events(out.with_suffix(".mid"), pno, bpm, tempo_marks=tempo_marks)
     # 임시표는 코드 이름을 넣기 전에 (넣은 뒤면 'C#m' 의 G# 이 마디 안 임시표로 세어져 뒤의 G 에 ♮ 가 붙는다),
     # 마디마다 따로 (앞 마디 D# 때문에 다음 마디 D 에 ♮ 를 붙이지 않게)
     for p in score.parts:

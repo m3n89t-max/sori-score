@@ -392,6 +392,21 @@ def full_run(song: Path) -> None:
 def score_all(meta: dict, an: dict) -> dict:
     """정답(meta)에 견줘 채보 결과(an) 하나를 채점한다."""
     res: dict = {}
+    if meta.get('piano_checks'):
+        import rhythm as R
+        ref=meta['piano_checks'];ev=R.piano_events(an,'faithful');measure=an['grid']['num_beats']*R.TPB
+        pitch,bar,offset=ref['first_bass']
+        t=min((t for t,l,ps in ev if pitch in ps),default=-measure)
+        res['반주 첫 박']=100.0 if t==(bar-1)*measure+offset else 0.0
+        rh,lh=R.written_hands(an,ev) or R.split_hands(ev)
+        held={p for t,l,ps in lh if t==0 and l>=measure for p in ps}
+        res['왼손 지속화음']=100.0 if set(ref['opening_left'])<=held else 0.0
+        starts=[min((t for t,l,ps in ev if p in ps),default=-1) for p in ref['distinct_opening']]
+        res['빠른 음 분리']=100.0 if len(set(starts))==len(starts) and min(starts)>=0 else 0.0
+        symbols=[]
+        for i in range(len(ref['opening_chords'])):
+            symbols.append(next((c[4] if len(c)>4 else '' for c in an['chords'] if c[0]<=i*measure<c[0]+c[1]),''))
+        res['도입부 코드']=100.0 if symbols==ref['opening_chords'] else 0.0
     if meta.get("time_signature"):
         import rhythm as R
         # 3/4 and 6/8 both contain three quarter-note units. The older meter

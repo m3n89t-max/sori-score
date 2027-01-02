@@ -1059,6 +1059,8 @@ def piano_events(an: dict, level: str) -> list[Event]:
     정리하면 왼손 음이 오른손의 다음 16분음표에서 잘려 '8분음표 + 쉼표'로 적혔다('비밀'·'썸머' 왼손).
     쉬운 버전은 한 손에 한 번에 4음까지."""
     import analysis as A
+    if an.get('piano_fidelity_v2') and level=='faithful':
+        return A.events(an,'piano')
     if level == "faithful" and (an.get("printed_meter") or {}).get("tracked_subdivision") == "eighth":
         # A tracker eighth becoming a notated eighth halves all tick values.
         # Clean in the original resolution first: cleaning the halved ticks on
