@@ -459,7 +459,7 @@ def add_tempo(part, marks, compound: bool = False, precise: bool = False, playba
     MusicXML 로 나가지 않아 피아노 악보에 빠르기가 안 적히고 늘 120 으로 재생됐다."""
     bars = list(part.getElementsByClass(stream.Measure))
     for q, b in marks:
-        mark = m21tempo.MetronomeMark(numberSounding=b) if q < playback_before else _mark(b, compound, precise)
+        mark = m21tempo.MetronomeMark(text='Rubato', numberSounding=b) if q < playback_before else _mark(b, compound, precise)
         if playback_before and q == playback_before:
             mark.text = 'A tempo'
         home = next((m for m in reversed(bars) if m.offset <= q), None)
@@ -983,9 +983,6 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     rubato = (an.get('printed_meter') or {}).get('rubato_tempo_marks')
     tempo_marks = [(q,b*bpm/an['printed_meter']['quarter_tempo']) for q,b in rubato] if rubato else [(0,bpm)] if an.get('printed_meter') else R.tempo_marks(an,bpm,off)
     add_tempo(parts[0], tempo_marks, measure.compound, precise=bool(an.get("printed_meter")),playback_before=rubato[-1][0] if rubato else 0)
-    if rubato:
-        from music21 import expressions
-        parts[0].getElementsByClass(stream.Measure).first().insert(0,expressions.TextExpression('Rubato'))
     segs = ch.shifted(segs, off)
     for p in parts:
         score.insert(0, p)
