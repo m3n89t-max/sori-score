@@ -749,9 +749,16 @@ def _tab_numbers(xml: Path, frets: dict[int, dict[int, tuple[int, int]]]) -> Non
     xml.write_text(head + ET.tostring(root, encoding="unicode"), encoding="utf-8")
 
 
-def print_version(score, path: Path, tab=None) -> Path:
+def print_version(score, path: Path, tab=None, quiet_rubato=False) -> Path:
     """PDF 용 MusicXML (화면용 MusicXML 은 그대로). tab: (tab_part 결과) 이면 맨 아래 기타 다음에 TAB 보표."""
     import copy as _copy
+    if quiet_rubato:
+        from music21 import expressions
+        score = _copy.deepcopy(score)
+        for mark in list(score.recurse().getElementsByClass(m21tempo.MetronomeMark)):
+            if mark.text == 'Rubato' and mark.number is None:
+                home = mark.activeSite
+                home.replace(mark, expressions.TextExpression('Rubato'))
     parts = list(score.parts)
     busiest = 0.0
     for p in parts:
@@ -1020,7 +1027,8 @@ def build_score(an: dict, level: str, out, title="소리악보", edits: list[dic
     try:                     # 인쇄용(PDF): 기타 아래 TAB 보표, 음 많은 곡은 한 줄 4마디 — 안 되면 화면용으로 PDF
         guitar_staff = gtr and not ((an.get("sheet") or {}).get("video") and voc)
         print_version(score, out.with_name(out.name + "_print.musicxml"),
-                      tab_part(gtr, level, ts, end, xs, slurs) if guitar_staff else None)
+                      tab_part(gtr, level, ts, end, xs, slurs) if guitar_staff else None,
+                      quiet_rubato=bool(rubato))
     except Exception as e:  # noqa: BLE001
         print(f"[score] print version skipped: {e!r}", flush=True)
     tab_path = None
